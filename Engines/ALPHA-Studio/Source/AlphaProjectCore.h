@@ -814,50 +814,91 @@ struct ProjectState
     double bpmAt (double bars) const
     {
         double bpmHere = bpm;
-        for (const auto& e : tempoEvents) if (bars >= e.bars) bpmHere = e.bpm;
+        double latestBar = -std::numeric_limits<double>::infinity();
+        for (const auto& e : tempoEvents)
+            if (std::isfinite (e.bars) && std::isfinite (e.bpm) && bars >= e.bars && e.bars >= latestBar)
+            {
+                latestBar = e.bars;
+                bpmHere = e.bpm;
+            }
         return clampValue (bpmHere, 20.0, 300.0);
     }
     SignatureEvent signatureAt (double bars) const
     {
         SignatureEvent here { 1.0, 4, 4 };
-        for (const auto& e : signatures) if (bars >= e.bars) here = e;
-        if (here.denominator <= 0) here.denominator = 4;
+        double latestBar = -std::numeric_limits<double>::infinity();
+        for (const auto& e : signatures)
+            if (std::isfinite (e.bars) && bars >= e.bars && e.bars >= latestBar)
+            {
+                latestBar = e.bars;
+                here = e;
+            }
+        if (here.numerator < 1) here.numerator = 4;
+        if (here.denominator <= 0 || (here.denominator & (here.denominator - 1)) != 0) here.denominator = 4;
         return here;
     }
+    // Nombre de noires contenues dans une mesure : 3/4 = 3, 6/8 = 3,
+    // 7/8 = 3,5. Le tempo BPM reste toujours exprimé en noires par minute.
+    double quarterNotesPerBarAt (double bars) const
+    {
+        const auto sig = signatureAt (bars);
+        return (double) sig.numerator * 4.0 / (double) sig.denominator;
+    }
     // Conversion réelle mesure → secondes en intégrant la carte de tempo.
+    // Conversion mesure → secondes : intègre chaque changement de tempo ET
+    // de signature. Les positions de mesure restent continues à travers les
+    // changements de signature ; une mesure peut donc contenir 3, 3,5, 4…
+    // noires selon son numérateur/dénominateur.
     double secondsAtBars (double bars) const
     {
-        if (tempoEvents.empty()) return (bars - 1.0) * 4.0 * 60.0 / bpm;
-        std::vector<TempoEvent> sorted = tempoEvents;
-        std::sort (sorted.begin(), sorted.end(), [] (const TempoEvent& a, const TempoEvent& b) { return a.bars < b.bars; });
-        double seconds = 0.0, cursor = sorted.front().bars, currentBpm = sorted.front().bpm;
-        for (size_t i = 1; i < sorted.size(); ++i)
+        if (! std::isfinite (bars) || bars <= 1.0) return 0.0;
+        double seconds = 0.0;
+        double cursor = 1.0;
+        constexpr double epsilon = 1.0e-10;
+        while (cursor + epsilon < bars)
         {
-            const double next = sorted[i].bars;
-            if (next >= bars) break;
-            seconds += (std::min (bars, next) - cursor) * 4.0 * 60.0 / clampValue (currentBpm, 20.0, 300.0);
-            cursor = std::max (cursor, next);
-            currentBpm = sorted[i].bpm;
+            double next = bars;
+            for (const auto& e : tempoEvents)
+                if (std::isfinite (e.bars) && e.bars > cursor + epsilon) next = std::min (next, e.bars);
+            for (const auto& e : signatures)
+                if (std::isfinite (e.bars) && e.bars > cursor + epsilon) next = std::min (next, e.bars);
+            const double currentBpm = bpmAt (cursor);
+            const double quarterNotes = quarterNotesPerBarAt (cursor);
+            seconds += (next - cursor) * quarterNotes * 60.0 / currentBpm;
+            if (next <= cursor + epsilon) break;
+            cursor = next;
         }
-        seconds += (bars - cursor) * 4.0 * 60.0 / clampValue (currentBpm, 20.0, 300.0);
-        return std::max (0.0, seconds);
+        return std::isfinite (seconds) ? std::max (0.0, seconds) : 0.0;
     }
+
+    // Conversion inverse secondes → mesure, avec exactement les mêmes
+    // frontières tempo/signature que secondsAtBars().
     double barsAtSeconds (double seconds) const
     {
-        if (tempoEvents.empty()) return 1.0 + seconds * bpm / (4.0 * 60.0);
-        std::vector<TempoEvent> sorted = tempoEvents;
-        std::sort (sorted.begin(), sorted.end(), [] (const TempoEvent& a, const TempoEvent& b) { return a.bars < b.bars; });
-        double remaining = seconds, cursor = sorted.front().bars, currentBpm = sorted.front().bpm;
-        for (size_t i = 1; i < sorted.size(); ++i)
+        if (! std::isfinite (seconds) || seconds <= 0.0) return 1.0;
+        double remaining = seconds;
+        double cursor = 1.0;
+        constexpr double epsilon = 1.0e-10;
+        for (int guard = 0; guard < 100000; ++guard)
         {
-            const double span = sorted[i].bars - cursor;
-            const double spanSeconds = span * 4.0 * 60.0 / clampValue (currentBpm, 20.0, 300.0);
-            if (remaining <= spanSeconds) return cursor + remaining * clampValue (currentBpm, 20.0, 300.0) / (4.0 * 60.0);
-            remaining -= spanSeconds;
-            cursor = sorted[i].bars;
-            currentBpm = sorted[i].bpm;
+            double next = std::numeric_limits<double>::infinity();
+            for (const auto& e : tempoEvents)
+                if (std::isfinite (e.bars) && e.bars > cursor + epsilon) next = std::min (next, e.bars);
+            for (const auto& e : signatures)
+                if (std::isfinite (e.bars) && e.bars > cursor + epsilon) next = std::min (next, e.bars);
+            const double currentBpm = bpmAt (cursor);
+            const double quarterNotes = quarterNotesPerBarAt (cursor);
+            const double secondsPerBar = quarterNotes * 60.0 / currentBpm;
+            if (! std::isfinite (next))
+                return cursor + remaining / secondsPerBar;
+            const double spanSeconds = (next - cursor) * secondsPerBar;
+            if (remaining < spanSeconds - epsilon)
+                return cursor + remaining / secondsPerBar;
+            remaining = std::max (0.0, remaining - spanSeconds);
+            cursor = next;
+            if (remaining <= epsilon) return cursor;
         }
-        return cursor + remaining * clampValue (currentBpm, 20.0, 300.0) / (4.0 * 60.0);
+        return cursor;
     }
 
     double projectLengthBars() const
