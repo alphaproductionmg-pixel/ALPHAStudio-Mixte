@@ -87,15 +87,29 @@
     }
     return typeof value === 'object' ? value : null;
   };
+  /* POINT 1 — alignement RÉEL sur les canaux publiés par le moteur : les
+     voies marker/vidéo/tempo/règle/arrangeur sont des canaux à part entière
+     du modèle (channelType dédié) ; les exclure ici décalait d'un cran
+     l'association ligne ↔ piste du snapshot dès qu'une telle voie existait
+     (clips commités sur la mauvaise piste, types mélangés). Seuls les
+     dossiers — regroupements purement locaux — restent hors de la liste,
+     comme dans nativeTrackIndex de windows.js. */
   const trackRows = () => (A.TRACKS || []).filter((t, i) => {
     if (i < 4 || !t) return false;
-    return ['folder', 'video', 'marker', 'tempo', 'ruler', 'arrange'].indexOf(t.kind) < 0;
+    return t.kind !== 'folder';
   });
+  /* POINT 1 — résolution par POSITION RÉELLE : l'id publié par le moteur est
+     unique (« native_N » avec N quelconque après suppressions/duplications) ;
+     le chiffre de l'id n'est plus jamais pris pour l'indice du canal — seule
+     la position dans l'état publié fait foi. */
   const nativeIndex = (id) => {
-    const match = /^native_(\d+)$/.exec(String(id || ''));
-    if (match) return Number(match[1]);
+    const key = String(id || '');
+    const list = (lastSnapshot && lastSnapshot.tracks) || [];
+    for (let i = 0; i < list.length; i++) if (String(list[i].id || '') === key) return i;
     const rows = trackRows();
-    for (let i = 0; i < rows.length; i++) if (rows[i].id === id) return i;
+    for (let i = 0; i < rows.length; i++) if (String(rows[i].id || '') === key) return i;
+    const match = /^native_(\d+)$/.exec(key);
+    if (match && Number(match[1]) < list.length) return Number(match[1]);
     return -1;
   };
   const selectedIndex = () => Math.max(0, nativeIndex(A.state && A.state.selectedTrack));
@@ -129,18 +143,40 @@
       offsetBars: clamp(c && c.offsetBars, 0, 100000, 0),
       loop: !!(c && c.loop)
     })).sort((a, b) => a.startBars - b.startBars);
-    out.id = 'native_' + i;
+    /* POINT 1 — l'ID UNIQUE du modèle est conservé (l'ancien id d'index
+       fabriqué entrait en collision après suppression/duplication). */
+    out.id = String(t.id || ('native_' + i));
     out.name = String(t.name || ('Audio ' + (i + 1)));
     out.colour = String(t.colour || '#4f7fa8');
     out.volumeDb = clamp(t.volumeDb, -60, 12, -6);
     out.pan = clamp(t.pan, -1, 1, 0);
     out.mute = !!t.mute; out.solo = !!t.solo; out.arm = !!t.arm;
     out.instrument = !!t.instrument;
-    out.bus = Math.round(clamp(t.bus, 0, 3, 0));
+    /* POINT 1 — clamp DYNAMIQUE : le projet peut déclarer plus de 4 bus. */
+    const busCount = Math.max(1, ((lastSnapshot && lastSnapshot.buses) || []).length);
+    out.bus = Math.round(clamp(t.bus, 0, busCount - 1, 0));
     out.sendDb = clamp(t.sendDb, -60, 12, 0);
     out.fx = clone(t.fx || {});
     out.midiNotes = clone(t.midiNotes || []);
     out.automation = clone(t.automation || []);
+    /* POINT 1 — identité et routage RÉELS du canal normalisés sans perte :
+       type exact, mono, inversion de phase, destination (Groupe/Bus),
+       canaux MIDI et entrée physique, départs auxiliaires validés. */
+    const NATIVE_CHANNEL_TYPES = ['audio', 'instrument', 'midi', 'group', 'fx', 'marker',
+      'folder', 'video', 'tempo', 'arrange', 'ruler'];
+    out.channelType = NATIVE_CHANNEL_TYPES.indexOf(t.channelType) >= 0 ? t.channelType : 'audio';
+    out.mono = !!t.mono;
+    out.phaseInvert = !!t.phaseInvert;
+    out.outputDevice = String(t.outputDevice || '');
+    out.midiChannel = Math.round(clamp(t.midiChannel, 1, 16, 1));
+    out.inputChannel = Math.round(clamp(t.inputChannel, 0, 64, 0));
+    out.sends = (Array.isArray(t.sends) ? t.sends : []).map((sd) => ({
+      bus: Math.round(clamp(sd && sd.bus, 0, Math.max(0, busCount - 1), 0)),
+      db: clamp(sd && sd.db, -60, 12, -60),
+      preFader: !!(sd && sd.preFader),
+      enabled: sd ? sd.enabled !== false : true,
+      targetTrack: Math.round(num(sd && sd.targetTrack, -1))
+    }));
     return out;
   }
   /* C1 — le projet renvoyé au moteur est un PASS-THROUGH du snapshot :
@@ -214,13 +250,14 @@
         };
       }).sort((a, b) => a.startBars - b.startBars);
       return Object.assign({}, src, {
-        id: 'native_' + i,
+        /* POINT 1 — id unique conservé de bout en bout (UI → modèle). */
+        id: src.id || String(t.id || ('native_' + i)),
         name: String(t.name || src.name),
         colour: String(t.color || t.colour || src.colour),
         volumeDb: clamp(t.db, -60, 12, src.volumeDb),
         pan: clamp(t.pan, -1, 1, src.pan),
         mute: !!t.mute, solo: !!t.solo, arm: !!t.rec,
-        instrument: t.kind === 'midi' || src.instrument,
+        instrument: t.kind === 'midi' || t.kind === 'instrument' || src.instrument,
         clips
       });
     });
@@ -353,6 +390,31 @@
     }));
   }
 
+  /* POINT 1 — commandes natives publiques pour les propriétés de canal
+     RÉELLES (utilisées par la table de mixage et l'inspecteur) : départ
+     auxiliaire avec niveau, état, prise pré/post-fader et cible réelle
+     (canal FX ou Groupe, sinon bus) ; conversion du type de canal
+     (audio/instrument/midi/group/fx, structurelle côté moteur) ; routage
+     réel (destination Groupe/Bus, canal MIDI, entrée physique). */
+  A.nativeSend = function (idx, sendIdx, patch) {
+    return send('setSend', Object.assign({ index: idx, sendIndex: sendIdx }, patch || {}));
+  };
+  A.nativeAddSend = function (idx, patch) {
+    return send('addSend', Object.assign({ index: idx }, patch || {}));
+  };
+  A.nativeRemoveSend = function (idx, sendIdx) {
+    return send('removeSend', { index: idx, sendIndex: sendIdx });
+  };
+  A.nativeSetType = function (idx, channelType) {
+    return send('setChannelType', { index: idx, channelType: channelType });
+  };
+  A.nativeRoute = function (idx, patch) {
+    return send('setTrackRouting', Object.assign({ index: idx }, patch || {}));
+  };
+  A.nativeBusRouting = function (idx, patch) {
+    return send('setBusRouting', Object.assign({ index: idx }, patch || {}));
+  };
+
   function applyDisplayMetrics(snapshot) {
     const root = document.documentElement;
     if (!root || !root.style || typeof root.style.setProperty !== 'function') return;
@@ -415,12 +477,25 @@
         solo: t.solo, arm: t.arm, colour: t.colour,
         clips: (t.clips || []).map(c => [c.id, c.name, c.media, c.startBars, c.lengthBars || c.lenBars, c.offsetBars])
       })));
+      /* POINT 1 — identité RÉELLE des canaux du projet : le type exact du
+         modèle (audio/instrument/midi/group/fx/marker/folder/video/tempo/
+         arrange/ruler) est conservé jusqu'à l'affichage ; plus aucune piste
+         n'est réduite à un type générique. L'id UNIQUE du modèle remplace
+         l'id d'index fabriqué. */
+      const NATIVE_KINDS = ['audio', 'instrument', 'midi', 'group', 'fx', 'marker', 'folder',
+        'video', 'tempo', 'arrange', 'ruler'];
       const nativeTracks = snapshot.tracks.map((t, i) => ({
-        id: 'native_' + i, kind: t.instrument ? 'midi' : 'audio', num: String(i + 1).padStart(2, '0'),
+        id: String(t.id || ('native_' + i)),
+        kind: NATIVE_KINDS.indexOf(t.kind) >= 0 ? t.kind : (NATIVE_KINDS.indexOf(t.channelType) >= 0 ? t.channelType : (t.instrument ? 'instrument' : 'audio')),
+        channelType: NATIVE_KINDS.indexOf(t.kind) >= 0 ? t.kind : (t.channelType || 'audio'),
+        num: String(i + 1).padStart(2, '0'),
         name: t.name || ('Audio ' + (i + 1)), h: 64,
         color: t.colour || '#4f7fa8', partColor: t.colour || '#8fb6d6',
         db: Number(t.volumeDb || 0), pan: Number(t.pan || 0),
-        mute: !!t.mute, solo: !!t.solo, rec: !!t.arm, mon: false, vol: 70
+        mute: !!t.mute, solo: !!t.solo, rec: !!t.arm,
+        mon: !!t.mono, phase: !!t.phaseInvert, out: String(t.outputDevice || ''),
+        midich: Number(t.midiChannel || 1), inch: Number(t.inputChannel || 0),
+        sends: Array.isArray(t.sends) ? clone(t.sends) : [], vol: 70
       }));
       const nativeParts = [];
       snapshot.tracks.forEach((t, ti) => (t.clips || []).forEach((clip, ci) => {
@@ -428,7 +503,8 @@
           id: String(clip.id || ('nativeClip_' + ti + '_' + ci)),
           nativeId: String(clip.id || ('nativeClip_' + ti + '_' + ci)),
           nativeClip: clone(clip),
-          track: 'native_' + ti,
+          /* POINT 1 — référence à l'ID UNIQUE du canal (modèle). */
+          track: String(t.id || ('native_' + ti)),
           name: clip.name || 'Audio',
           start: Number(clip.startBars || 1),
           len: Math.max(0.001, Number(clip.lengthBars !== undefined ? clip.lengthBars : clip.lenBars) || 1),

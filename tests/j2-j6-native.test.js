@@ -451,7 +451,14 @@ test('j2s — C1/C2 : replaceState préserve les sections moteur et le punch ré
   assert.equal(JSON.stringify(st.snapshots), JSON.stringify(rich.snapshots));
   assert.equal(JSON.stringify(st.recents), JSON.stringify(rich.recents));
   assert.equal(JSON.stringify(st.tracks[0].inserts), JSON.stringify(rich.tracks[0].inserts));
-  assert.equal(JSON.stringify(st.tracks[0].sends), JSON.stringify(rich.tracks[0].sends));
+  /* POINT 1 — les départs survivent au trajet complet, normalisés avec leur
+     cible réelle (targetTrack : -1 = bus, sinon canal FX/Groupe). */
+  assert.equal(JSON.stringify(st.tracks[0].sends),
+    JSON.stringify(rich.tracks[0].sends.map((sd) => ({
+      bus: sd.bus, db: sd.db, preFader: !!sd.preFader,
+      enabled: sd.enabled !== false,
+      targetTrack: sd.targetTrack !== undefined ? sd.targetTrack : -1
+    }))));
   assert.equal(st.tracks[0].channelType, 'instrument');
   assert.equal(st.tracks[0].height, 123);
   assert.equal(st.tracks[0].frozen, true);

@@ -468,6 +468,11 @@ struct SendState
     double db = -60.0;
     bool preFader = false;
     bool enabled = true;
+    /* POINT 1 — cible réelle du départ : -1 = bus (champ « bus »),
+       >= 0 = indice d'une piste FX ou Groupe qui reçoit le départ.
+       Le moteur câble réellement le départ dans le graphe (pré- ou
+       post-fader) vers cette cible. */
+    int targetTrack = -1;
 };
 // Insert réel : référence un greffon analysé sur le disque (VST3/VST/LV2/AU),
 // conserve son état binaire et les valeurs réelles de ses paramètres.
@@ -552,6 +557,10 @@ struct TrackState
     std::string id, name = "Audio", colour = "#4f7fa8";
     double volumeDb = -6.0, pan = 0.0;
     bool mute = false, solo = false, arm = false, instrument = false;
+    /* POINT 1 — propriétés de canal réelles appliquées par le moteur :
+       mono (somme L+R du canal) et inversion de phase (polarité). */
+    bool mono = false;
+    bool phaseInvert = false;
     int bus = 0;
     double sendDb = 0.0;
     std::vector<AudioClip> clips;
@@ -591,6 +600,7 @@ struct BusState
     std::string name = "Bus";
     double volumeDb = 0.0, pan = 0.0;
     bool mute = false;
+    bool mono = false;              // POINT 1 — somme mono réelle du bus
     // ---- modèle étendu : bus réels avec routage de sortie et inserts
     std::string channelType = "group";
     std::string outputDevice = "Sortie principale";
@@ -923,6 +933,7 @@ inline JsonValue sendsToJson (const std::vector<SendState>& sends)
         e["db"] = JsonValue (s.db);
         e["preFader"] = JsonValue (s.preFader);
         e["enabled"] = JsonValue (s.enabled);
+        e["targetTrack"] = JsonValue (s.targetTrack);
         a.array.push_back (e);
     }
     return a;
@@ -938,6 +949,7 @@ inline std::vector<SendState> sendsFromJson (const JsonValue& j)
         s.db = clampValue (jNumber (e, "db", -60.0), -60.0, 12.0);
         s.preFader = jBool (e, "preFader", false);
         s.enabled = jBool (e, "enabled", true);
+        s.targetTrack = std::max (-1, jInt (e, "targetTrack", -1));
         out.push_back (s);
     }
     return out;
@@ -1068,6 +1080,8 @@ inline JsonValue stateToJson (const ProjectState& s)
         e["solo"] = JsonValue (t.solo);
         e["arm"] = JsonValue (t.arm);
         e["instrument"] = JsonValue (t.instrument);
+        e["mono"] = JsonValue (t.mono);
+        e["phaseInvert"] = JsonValue (t.phaseInvert);
         e["bus"] = JsonValue (t.bus);
         e["sendDb"] = JsonValue (t.sendDb);
         e["fx"] = fxToJson (t.fx);
@@ -1142,6 +1156,7 @@ inline JsonValue stateToJson (const ProjectState& s)
         e["volumeDb"] = JsonValue (b.volumeDb);
         e["pan"] = JsonValue (b.pan);
         e["mute"] = JsonValue (b.mute);
+        e["mono"] = JsonValue (b.mono);
         e["channelType"] = JsonValue (b.channelType);
         e["outputDevice"] = JsonValue (b.outputDevice);
         e["outputChannel"] = JsonValue (b.outputChannel);
@@ -1427,7 +1442,9 @@ inline ProjectState stateFromJson (const JsonValue& j)
         t.solo = jBool (e, "solo", false);
         t.arm = jBool (e, "arm", false);
         t.instrument = jBool (e, "instrument", false);
-        t.bus = static_cast<int> (clampValue (static_cast<double> (jInt (e, "bus", 0)), 0.0, 3.0));
+        t.mono = jBool (e, "mono", false);
+        t.phaseInvert = jBool (e, "phaseInvert", false);
+        t.bus = std::max (0, jInt (e, "bus", 0));
         t.sendDb = clampValue (jNumber (e, "sendDb", 0.0), -60.0, 12.0);
         t.fx = fxFromJson (e.get ("fx"));
         t.channelType = jString (e, "channelType", t.instrument ? "instrument" : "audio");
@@ -1496,6 +1513,7 @@ inline ProjectState stateFromJson (const JsonValue& j)
         b.volumeDb = clampValue (jNumber (e, "volumeDb", 0.0), -60.0, 12.0);
         b.pan = clampValue (jNumber (e, "pan", 0.0), -1.0, 1.0);
         b.mute = jBool (e, "mute", false);
+        b.mono = jBool (e, "mono", false);
         b.channelType = jString (e, "channelType", "group");
         b.outputDevice = jString (e, "outputDevice", "Sortie principale");
         b.outputChannel = std::max (0, jInt (e, "outputChannel", 0));
@@ -2254,19 +2272,28 @@ private:
         ProjectState::assignMarkerIds (s);
         return true;
     }
+    /* POINT 1 — identifiant de piste unique GARANTI : parcourt les ids
+       existants et continue après le plus grand suffixe « native_N ».
+       Utilisé par addTrack ET duplicateTrack : après plusieurs suppressions
+       puis duplications, la taille du vecteur peut retomber sur un indice
+       déjà attribué — le balayage du maximum rend la collision impossible. */
+    static std::string newTrackId (const ProjectState& s)
+    {
+        int maxN = -1;
+        for (const auto& other : s.tracks)
+        {
+            const std::string& oid = other.id;
+            if (oid.rfind ("native_", 0) == 0)
+                maxN = std::max (maxN, std::atoi (oid.c_str() + 7));
+        }
+        return "native_" + std::to_string (maxN + 1);
+    }
     static bool addTrack (ProjectState& s, const JsonValue& p, std::string&)
     {
         TrackState t;
         // AUDIT v6 (A121bis) : identifiant unique garanti — après suppression,
         // la taille du vecteur peut réutiliser un indice déjà attribué.
-        int maxN = -1;
-        for (const auto& other : s.tracks)
-        {
-            const std::string oid = other.id;
-            if (oid.rfind ("native_", 0) == 0)
-                maxN = std::max (maxN, std::atoi (oid.c_str() + 7));
-        }
-        t.id = "native_" + std::to_string (maxN + 1);
+        t.id = newTrackId (s);
         t.name = jString (p, "name", "Audio " + std::to_string (s.tracks.size() + 1));
         t.bus = jInt (p, "bus", 0);
         // AUDIT v6 (A96) : le type choisi dans l'interface est réellement
@@ -2290,7 +2317,15 @@ private:
         const int i = jInt (p, "index", -1);
         if (! indexValid (s, i, err)) return false;
         TrackState copy = s.tracks[static_cast<size_t> (i)];
-        copy.id = "native_" + std::to_string (s.tracks.size());
+        /* POINT 1 — collision corrigée : l'id de la copie vient du générateur
+           unique (avant : « native_ » + taille du vecteur, qui retombe sur un
+           id existant après suppressions/duplications répétées). Les clips
+           copiés reçoivent aussi un id unique : deux clips homonymes dans
+           deux pistes pouvaient faire cibler le mauvais événement côté UI. */
+        copy.id = newTrackId (s);
+        const std::string suffix = "-" + copy.id.substr (7);
+        for (auto& c : copy.clips)
+            if (! c.id.empty()) c.id += suffix;
         copy.name += " copie";
         copy.arm = false;
         s.tracks.insert (s.tracks.begin() + i + 1, copy);
@@ -2309,9 +2344,14 @@ private:
         else if (field == "arm") t.arm = v.type == JsonValue::Type::Bool ? v.boolean : static_cast<bool> (v.number);
         else if (field == "volumeDb") t.volumeDb = clampValue (jNumber (p, "value", t.volumeDb), -60.0, 12.0);
         else if (field == "pan") t.pan = clampValue (jNumber (p, "value", t.pan), -1.0, 1.0);
-        else if (field == "bus") t.bus = static_cast<int> (clampValue (jNumber (p, "value", t.bus), 0.0, 3.0));
+        else if (field == "bus") t.bus = static_cast<int> (clampValue (jNumber (p, "value", t.bus), 0.0,
+                                                                        std::max (0.0, static_cast<double> (s.buses.size()) - 1.0)));
         else if (field == "sendDb") t.sendDb = clampValue (jNumber (p, "value", t.sendDb), -60.0, 12.0);
         else if (field == "instrument") t.instrument = v.type == JsonValue::Type::Bool ? v.boolean : static_cast<bool> (v.number);
+        /* POINT 1 — mono et phase : propriétés de canal réelles, appliquées
+           par le moteur sur le processeur de fader du canal. */
+        else if (field == "mono") t.mono = v.type == JsonValue::Type::Bool ? v.boolean : static_cast<bool> (v.number);
+        else if (field == "phaseInvert") t.phaseInvert = v.type == JsonValue::Type::Bool ? v.boolean : static_cast<bool> (v.number);
         else { err = "Champ de piste inconnu : " + field; return false; }
         return true;
     }
@@ -2325,6 +2365,7 @@ private:
         else if (field == "volumeDb") b.volumeDb = clampValue (jNumber (p, "value", b.volumeDb), -60.0, 12.0);
         else if (field == "pan") b.pan = clampValue (jNumber (p, "value", b.pan), -1.0, 1.0);
         else if (field == "mute") b.mute = jBool (p, "value", b.mute);
+        else if (field == "mono") b.mono = jBool (p, "value", b.mono);
         else { err = "Champ de bus inconnu : " + field; return false; }
         return true;
     }
@@ -2620,6 +2661,8 @@ private:
                 if (keepT ("solo"))              nt.solo              = ot.solo;
                 if (keepT ("arm"))               nt.arm               = ot.arm;
                 if (keepT ("instrument"))        nt.instrument        = ot.instrument;
+                if (keepT ("mono"))              nt.mono              = ot.mono;
+                if (keepT ("phaseInvert"))       nt.phaseInvert       = ot.phaseInvert;
                 if (keepT ("bus"))               nt.bus               = ot.bus;
                 if (keepT ("sendDb"))            nt.sendDb            = ot.sendDb;
                 if (keepT ("fx"))                nt.fx                = ot.fx;
@@ -2768,6 +2811,20 @@ private:
         send.db = clampValue (jNumber (p, "db", -6.0), -60.0, 12.0);
         send.preFader = jBool (p, "preFader", false);
         send.enabled = jBool (p, "enabled", true);
+        /* POINT 1 — cible piste FX/Groupe : un départ ne peut cibler qu'une
+           piste FX ou Groupe existante (sinon c'est un bus). Une cible
+           invalide est refusée sans effet, jamais ignorée silencieusement. */
+        const int target = jInt (p, "targetTrack", -1);
+        if (target >= 0)
+        {
+            if (target >= static_cast<int> (s.tracks.size()))
+            { err = "Piste cible du départ introuvable"; return false; }
+            const auto& ct = s.tracks[static_cast<size_t> (target)].channelType;
+            if (ct != "fx" && ct != "group")
+            { err = "Un départ ne peut cibler qu'une piste FX ou Groupe (piste visée : " + ct + ")"; return false; }
+            if (target == i) { err = "Un départ ne peut pas cibler sa propre piste"; return false; }
+            send.targetTrack = target;
+        }
         s.tracks[static_cast<size_t> (i)].sends.push_back (send);
         return true;
     }
@@ -2784,12 +2841,39 @@ private:
         else if (field == "bus") send.bus = static_cast<int> (clampValue (readValueNumber (p, "value", static_cast<double> (send.bus)), 0.0, std::max (0.0, static_cast<double> (s.buses.size()) - 1.0)));
         else if (field == "preFader") send.preFader = jBool (p, "value", send.preFader);
         else if (field == "enabled") send.enabled = jBool (p, "value", send.enabled);
+        else if (field == "targetTrack")
+        {
+            const int target = static_cast<int> (readValueNumber (p, "value", static_cast<double> (send.targetTrack)));
+            if (target >= 0)
+            {
+                if (target >= static_cast<int> (s.tracks.size())) { err = "Piste cible du départ introuvable"; return false; }
+                const auto& ct = s.tracks[static_cast<size_t> (target)].channelType;
+                if (ct != "fx" && ct != "group") { err = "Un départ ne peut cibler qu'une piste FX ou Groupe (piste visée : " + ct + ")"; return false; }
+                if (target == i) { err = "Un départ ne peut pas cibler sa propre piste"; return false; }
+            }
+            send.targetTrack = std::max (-1, target);
+        }
         else if (field.empty())
         {
             if (p.has ("db")) send.db = clampValue (jNumber (p, "db", send.db), -60.0, 12.0);
             if (p.has ("bus")) send.bus = static_cast<int> (clampValue (static_cast<double> (jInt (p, "bus", send.bus)), 0.0, std::max (0.0, static_cast<double> (s.buses.size()) - 1.0)));
             if (p.has ("preFader")) send.preFader = jBool (p, "preFader", send.preFader);
             if (p.has ("enabled")) send.enabled = jBool (p, "enabled", send.enabled);
+            if (p.has ("targetTrack"))
+            {
+                /* POINT 1 — même validation sur le chemin direct (payload sans
+                   field) que sur le chemin field/value : un départ ne peut
+                   cibler qu'un canal FX ou Groupe, jamais sa propre piste. */
+                const int target = std::max (-1, jInt (p, "targetTrack", send.targetTrack));
+                if (target >= 0)
+                {
+                    if (target >= static_cast<int> (s.tracks.size())) { err = "Piste cible du départ introuvable"; return false; }
+                    const auto& ct = s.tracks[static_cast<size_t> (target)].channelType;
+                    if (ct != "fx" && ct != "group") { err = "Un départ ne peut cibler qu'une piste FX ou Groupe (piste visée : " + ct + ")"; return false; }
+                    if (target == i) { err = "Un départ ne peut pas cibler sa propre piste"; return false; }
+                }
+                send.targetTrack = target;
+            }
         }
         else { err = "Champ de départ inconnu : " + field; return false; }
         return true;

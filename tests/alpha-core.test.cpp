@@ -1,7 +1,9 @@
 // Tests C++17 du noyau de projet J2→J6, sans JUCE et sans dépendance.
 #include "../Engines/ALPHA-Studio/Source/AlphaProjectCore.h"
 
+#include <algorithm>
 #include <cassert>
+#include <vector>
 #include <cmath>
 #include <iostream>
 #include <string>
@@ -1134,6 +1136,137 @@ static void testCycle2C4C8Transport()
                  "  tempo cohérent, bascules transport réelles et validées : PASS\n";
 }
 
+
+/* ==================================================================
+   POINT 1 — architecture des pistes et des canaux (modèle) :
+   ids uniques après suppressions/duplications, types de canaux réels,
+   mono/phase, départs pré/post-fader avec cible FX/Groupe validée,
+   persistance .alphaproj complète et fusion C1 des nouveaux champs.
+   ================================================================== */
+static void testPoint1TracksAndChannels()
+{
+    ProjectCore core;
+
+    // ---- 1. ids uniques : suppressions + duplications en cascade ----
+    assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("A") } })));
+    assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("B") } })));
+    assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("C") } })));
+    const std::string idA = core.state.tracks[0].id, idC = core.state.tracks[2].id;
+    assert (core.command ("removeTrack", commandPayload ({ { "index", JsonValue (1) } })));   // taille retombe à 2
+    assert (core.command ("duplicateTrack", commandPayload ({ { "index", JsonValue (0) } }))); // avant : id = "native_2" = collision avec C ?
+    assert (core.command ("duplicateTrack", commandPayload ({ { "index", JsonValue (0) } })));
+    assert (core.state.tracks.size() == 4);
+    {   // aucun id dupliqué, même après suppressions/duplications répétées
+        std::vector<std::string> ids;
+        for (const auto& t : core.state.tracks) ids.push_back (t.id);
+        std::sort (ids.begin(), ids.end());
+        assert (std::unique (ids.begin(), ids.end()) == ids.end());
+        assert (std::find (ids.begin(), ids.end(), idA) != ids.end());
+        assert (std::find (ids.begin(), ids.end(), idC) != ids.end());
+    }
+    // les clips dupliqués ne partagent plus leurs ids avec l'original
+    assert (core.command ("addClip", commandPayload ({ { "trackIndex", JsonValue (0) }, { "name", JsonValue ("Prise.wav") },
+                                                       { "media", JsonValue ("Media/Prise.wav") }, { "startBars", JsonValue (1.0) }, { "lenBars", JsonValue (2.0) } })));
+    const std::string clipId = core.state.tracks[0].clips[0].id;
+    assert (! clipId.empty());
+    assert (core.command ("duplicateTrack", commandPayload ({ { "index", JsonValue (0) } })));
+    assert (core.state.tracks.size() == 5);
+    assert (core.state.tracks[1].clips.size() == 1);
+    assert (core.state.tracks[1].clips[0].id != clipId);            // id de clip unique
+    assert (core.state.tracks[1].id != core.state.tracks[0].id);    // id de piste unique
+
+    // ---- 2. types de canaux réels (audio/midi/instrument/group/fx) ----
+    assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("GRP") }, { "channelType", JsonValue ("group") } })));
+    const int grp = (int) core.state.tracks.size() - 1;
+    assert (core.state.tracks[(size_t) grp].channelType == "group");
+    assert (! core.state.tracks[(size_t) grp].instrument);
+    assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("RVB") }, { "channelType", JsonValue ("fx") } })));
+    const int fx = (int) core.state.tracks.size() - 1;
+    assert (core.state.tracks[(size_t) fx].channelType == "fx");
+    // conversion group/fx : clips réellement retirés, armement désactivé
+    assert (core.command ("addClip", commandPayload ({ { "trackIndex", JsonValue (grp) }, { "name", JsonValue ("X.wav") },
+                                                       { "media", JsonValue ("Media/X.wav") }, { "startBars", JsonValue (1.0) }, { "lenBars", JsonValue (1.0) } })));
+    assert (core.state.tracks[(size_t) grp].clips.size() == 1);
+    assert (core.command ("setChannelType", commandPayload ({ { "index", JsonValue (grp) }, { "type", JsonValue ("group") } })));
+    assert (core.state.tracks[(size_t) grp].clips.empty());          // un groupe ne porte pas de clips
+    assert (! core.state.tracks[(size_t) grp].arm);
+    // type invalide refusé sans effet
+    assert (! core.command ("setChannelType", commandPayload ({ { "index", JsonValue (grp) }, { "type", JsonValue ("video") } })));
+    assert (core.state.tracks[(size_t) grp].channelType == "group");
+
+    // ---- 3. mono + inversion de phase : propriétés de canal réelles ----
+    assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (0) }, { "field", JsonValue ("mono") }, { "value", JsonValue (true) } })));
+    assert (core.state.tracks[0].mono);
+    assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (0) }, { "field", JsonValue ("phaseInvert") }, { "value", JsonValue (true) } })));
+    assert (core.state.tracks[0].phaseInvert);
+    assert (core.command ("setBus", commandPayload ({ { "index", JsonValue (1) }, { "field", JsonValue ("mono") }, { "value", JsonValue (true) } })));
+    assert (core.state.buses[1].mono);
+    assert (! core.command ("setTrack", commandPayload ({ { "index", JsonValue (0) }, { "field", JsonValue ("inconnu") }, { "value", JsonValue (1.0) } })));
+
+    // ---- 4. départs pré/post-fader avec cible réelle (bus OU piste FX/Groupe) ----
+    assert (core.command ("addSend", commandPayload ({ { "index", JsonValue (0) }, { "bus", JsonValue (1) }, { "db", JsonValue (-6.0) },
+                                                       { "preFader", JsonValue (true) }, { "enabled", JsonValue (true) } })));
+    assert (core.state.tracks[0].sends.size() == 1);
+    assert (core.state.tracks[0].sends[0].preFader);
+    assert (core.state.tracks[0].sends[0].targetTrack == -1);
+    assert (core.command ("addSend", commandPayload ({ { "index", JsonValue (0) }, { "targetTrack", JsonValue (fx) }, { "db", JsonValue (-12.0) } })));
+    assert (core.state.tracks[0].sends.size() == 2);
+    assert (core.state.tracks[0].sends[1].targetTrack == fx);
+    // cible invalide (piste audio) refusée sans effet
+    assert (! core.command ("addSend", commandPayload ({ { "index", JsonValue (0) }, { "targetTrack", JsonValue (0) } })));
+    assert (core.state.tracks[0].sends.size() == 2);
+    // pré → post, niveau, activation, cible modifiables
+    assert (core.command ("setSend", commandPayload ({ { "index", JsonValue (0) }, { "sendIndex", JsonValue (0) }, { "field", JsonValue ("preFader") }, { "value", JsonValue (false) } })));
+    assert (! core.state.tracks[0].sends[0].preFader);
+    assert (core.command ("setSend", commandPayload ({ { "index", JsonValue (0) }, { "sendIndex", JsonValue (0) }, { "db", JsonValue (-3.5) }, { "enabled", JsonValue (false) } })));
+    assert (std::abs (core.state.tracks[0].sends[0].db + 3.5) < 1e-9);
+    assert (! core.state.tracks[0].sends[0].enabled);
+    assert (! core.command ("setSend", commandPayload ({ { "index", JsonValue (0) }, { "sendIndex", JsonValue (0) }, { "field", JsonValue ("targetTrack") }, { "value", JsonValue (1.0) } })));  // piste 1 = audio → refusé
+    assert (core.command ("setSend", commandPayload ({ { "index", JsonValue (0) }, { "sendIndex", JsonValue (0) }, { "field", JsonValue ("targetTrack") }, { "value", JsonValue ((double) fx) } })));
+    assert (core.state.tracks[0].sends[0].targetTrack == fx);
+    assert (core.command ("removeSend", commandPayload ({ { "index", JsonValue (0) }, { "sendIndex", JsonValue (1) } })));
+    assert (core.state.tracks[0].sends.size() == 1);
+
+    // ---- 5. persistance .alphaproj complète des nouveaux champs ----
+    {
+        ProjectCore reload;
+        assert (reload.load (core.serialize()));
+        assert (reload.state.tracks.size() == core.state.tracks.size());
+        assert (reload.state.tracks[0].mono);
+        assert (reload.state.tracks[0].phaseInvert);
+        assert (reload.state.tracks[(size_t) grp].channelType == "group");
+        assert (reload.state.tracks[(size_t) fx].channelType == "fx");
+        assert (reload.state.buses[1].mono);
+        assert (reload.state.tracks[0].sends.size() == 1);
+        assert (reload.state.tracks[0].sends[0].targetTrack == fx);
+        assert (! reload.state.tracks[0].sends[0].preFader);
+        std::vector<std::string> ids;
+        for (const auto& t : reload.state.tracks) ids.push_back (t.id);
+        std::sort (ids.begin(), ids.end());
+        assert (std::unique (ids.begin(), ids.end()) == ids.end());   // ids conservés et uniques
+    }
+
+    // ---- 6. fusion C1 : clés absentes conservées, clés présentes appliquées ----
+    {
+        JsonValue uiDoc (JsonValue::Type::Object);
+        JsonValue st (JsonValue::Type::Object);
+        JsonValue tracks (JsonValue::Type::Array);
+        JsonValue t0 (JsonValue::Type::Object);
+        t0["mono"] = JsonValue (false);          // intention réelle : repasser en stéréo
+        tracks.array.push_back (t0);             // piste 1+ : aucune clé → tout conservé
+        st["tracks"] = tracks;
+        uiDoc["state"] = st;
+        assert (core.command ("replaceState", uiDoc));
+        assert (! core.state.tracks[0].mono);                 // clé présente → appliquée
+        assert (core.state.tracks[0].phaseInvert);            // clé absente → conservée
+        assert (core.state.tracks[0].sends.size() == 1);      // départs conservés
+        assert (core.state.tracks[(size_t) fx].channelType == "fx");
+    }
+
+    std::cout << "point 1 (pistes/canaux) : ids uniques après suppressions+duplications, types réels,\n"
+                 "  mono/phase, départs pré/post-fader avec cible FX validée, persistance et fusion : PASS\n";
+}
+
 int main()
 {
     testJ2JsonAndProject();
@@ -1146,6 +1279,7 @@ int main()
     testAuditDisponibilite();
     testSyncC1C3();
     testCycle2C4C8Transport();
-    std::cout << "OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 (C4/C6/C8/transport) : 10 groupes de tests PASS.\n";
+    testPoint1TracksAndChannels();
+    std::cout << "OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 + point 1 (pistes/canaux) : 11 groupes de tests PASS.\n";
     return 0;
 }

@@ -2050,9 +2050,25 @@
       }
       if (kind === 'ruler') { ACTIONS.addRulerTrack(); return; }
       const nm = NAMES[kind] || NAMES.audio;
+      const realKind = (kind === 'arranger' ? 'arrange' : kind);
+      /* POINT 1 — création RÉELLE du canal dans le moteur : les types audio,
+         instrument, MIDI, groupe et FX (et leurs variantes mixées) créent une
+         piste native avec le type exact (channelType transmis au modèle, puis
+         appliqué au graphe : rendu différencié, sommation de groupe, MIDI…).
+         La ligne affichée vient ensuite de l'état publié par le moteur — plus
+         de piste fantôme locale qui se désynchronisait au premier snapshot. */
+      const NATIVE_KINDS = ['audio', 'instrument', 'midi', 'group', 'fx', 'sampler', 'automation'];
+      if (NATIVE_KINDS.indexOf(realKind) >= 0) {
+        const name = nm[0].toUpperCase() + ' ' + (TRACKS.filter((t) => t.kind === realKind).length + 1);
+        nativeCheckedSay('addTrack', { name: name, channelType: realKind },
+          'Canal « ' + name + ' » créé dans le moteur (type ' + nm[0].toLowerCase() + ').', 'Ajouter une piste');
+        return;
+      }
+      /* Voies d'affichage non sonores (dossier, tempo, vidéo, arrangement) :
+         créées localement, elles conservent leur identité de type complète. */
       const id = kind + (TRACKS.length + 1);
       const track = {
-        id: id, kind: (kind === 'arranger' ? 'arrange' : kind === 'tempo' ? 'tempo' : kind === 'video' ? 'video' : kind),
+        id: id, kind: realKind,
         num: String(TRACKS.filter((t) => t.num).length + 1).padStart(2, '0'),
         name: nm[0].toUpperCase() + ' ' + (TRACKS.filter((t) => t.kind === kind).length + 1),
         h: kind === 'folder' ? 26 : 64, color: nm[1], partColor: nm[2],

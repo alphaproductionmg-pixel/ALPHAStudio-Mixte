@@ -47,15 +47,19 @@
     const st = deviceState();
     const idx = Number(st.selectedTrack);
     if (isFinite(idx) && idx >= 0) return idx;
-    const m = /^native_(\d+)$/.exec(String((A.state && A.state.selectedTrack) || ''));
-    return m ? Number(m[1]) : 0;
+    /* POINT 1 — id unique : la position réelle dans l'état publié fait foi,
+       le chiffre d'un id « native_N » n'est plus pris pour un indice. */
+    const sel = String((A.state && A.state.selectedTrack) || '');
+    const list = st.tracks || [];
+    for (let i = 0; i < list.length; i++) if (String(list[i].id || '') === sel) return i;
+    const m = /^native_(\d+)$/.exec(sel);
+    return (m && Number(m[1]) < list.length) ? Number(m[1]) : 0;
   };
   /* AUDIT v6 (A108) : indice natif d'une piste de l'interface. Les pistes du
      moteur sont publiées sous l'identifiant « native_N » ; à défaut on retombe
      sur la position réelle de la piste dans l'état publié par le moteur. */
   const nativeTrackIndex = (id) => {
-    const m = /^native_(\d+)$/.exec(String(id || ''));
-    if (m) return Number(m[1]);
+    /* POINT 1 — id unique : position réelle d'abord, jamais le chiffre de l'id. */
     const list = deviceState().tracks || [];
     const name = ((A.trackById && A.trackById(id)) || {}).name;
     for (let i = 0; i < list.length; i++)
@@ -932,19 +936,42 @@
     const t = curId === 'master'
       ? { id: 'master', name: 'STÉRÉO OUT', kind: 'group', color: '#4d5c6b', db: -0.8, num: 'M' }
       : (A.trackById(curId) || A.trackById('voix'));
+    /* POINT 1 — état initialisé depuis l'ÉTAT RÉEL du canal : départs
+       auxiliaires du projet (niveau dB, prise pré/post-fader, cible FX/Groupe
+       ou bus), mono et inversion de phase appliqués par le moteur. */
+    const realTrack = (t.id === 'master' ? {} : ((deviceState().tracks || []).filter((x) => String(x.id || '') === String(t.id || ''))[0] || {}));
+    const realBuses = deviceState().buses || [];
+    const realSends = Array.isArray(realTrack.sends) ? realTrack.sends : [];
+    const sendLabel = (sd, i) => {
+      const tgt = Number(sd && sd.targetTrack);
+      if (tgt >= 0) {
+        const tt = (deviceState().tracks || [])[tgt];
+        if (tt) return 'FX ' + (i + 1) + ' · ' + String(tt.name || 'Cible');
+      }
+      const b = realBuses[Math.max(0, Number(sd && sd.bus) || 0)];
+      return 'FX ' + (i + 1) + ' · ' + String((b && b.name) || ('Bus ' + String.fromCharCode(65 + (Math.max(0, Number(sd && sd.bus) || 0)))));
+    };
     const st = {
       bands: eqBands(t).map((x) => ({ f: x.f, g: x.g, q: x.q, on: x.on, byp: false })),
       ins: ['Comp Alpha VCA', 'De-esser Pro', 'EQ Alpha', 'Réverb Space', 'Delay Echo', 'Aucun', 'Aucun', 'Aucun'],
-      sends: [['FX 1 · Réverb Space', 42, 'post'], ['FX 2 · Delay Echo', 16, 'post'],
-              ['FX 3 · Chorus Alpha', 0, 'pré'], ['FX 4 · Aucun', 0, 'pré'],
-              ['FX 5 · Aucun', 0, 'pré'], ['FX 6 · Aucun', 0, 'pré'],
-              ['FX 7 · Aucun', 0, 'pré'], ['FX 8 · Aucun', 0, 'pré']],
+      sends: [],
       preset: 'Voix lead',
       curve: true,
       pan: PAN[t.id] || 0,
       db: typeof t.db === 'number' ? t.db : 0,
-      mute: !!t.mute, solo: !!t.solo
+      mute: !!t.mute, solo: !!t.solo,
+      mono: !!t.mon, phase: !!t.phase
     };
+    for (let si = 0; si < 8; si++) {
+      const sd = realSends[si];
+      if (sd) {
+        const dbv = Number(sd.db);
+        const pct = dbv > -60 ? Math.max(0, Math.min(100, (dbv + 18) / 0.2)) : 0;
+        st.sends.push([sendLabel(sd, si), Math.round(pct), sd.preFader ? 'pré' : 'post', {
+          targetTrack: Number(sd.targetTrack), bus: Number(sd.bus) || 0, enabled: sd.enabled !== false
+        }]);
+      } else st.sends.push(['FX ' + (si + 1) + ' · Aucun', 0, 'pré', null]);
+    }
     const COLS = ['#e8c14b', '#7fc0dd', '#9fd48a', '#d98fb0'];
     const fmin = 30, fmax = 18000, gmax = 18;
     function drawEq() {
@@ -1107,7 +1134,7 @@
       '<span style="width:6px;height:26px;background:' + t.color + ';border:1px solid rgba(0,0,0,.3);border-radius:1px"></span>' +
       '<div><div style="font-size:11px;font-weight:700;letter-spacing:.4px;color:#24231e">' + esc(t.name) + '</div>' +
       '<div style="font-size:8px;color:#565550;letter-spacing:.4px">' +
-      (t.kind === 'audio' ? 'Piste audio · Stéréo' : t.kind === 'midi' ? 'Piste MIDI · Stéréo' : t.kind === 'group' ? 'Piste groupe · Stéréo' : 'Piste FX · Stéréo') +
+      ({ audio: 'Piste audio', instrument: 'Piste instrument', midi: 'Piste MIDI', group: 'Piste groupe', fx: 'Piste FX', marker: 'Piste marqueur', folder: 'Dossier', video: 'Piste vidéo', tempo: 'Piste tempo', arrange: 'Piste arrangement', ruler: 'Règle' }[t.channelType || t.kind] || 'Piste audio') + (st.mono ? ' · Mono' : ' · Stéréo') +
       ' — canal ' + (t.num || '—') + '</div></div>' +
       '<span style="flex:1"></span>' +
       '<span class="w-field" style="height:20px" data-chdb>' + dbTxt(st.db) + ' dB</span>' +
@@ -1116,15 +1143,19 @@
       '<div data-pane="canal">' +
       '<div class="cs-card"><h4>Entrée / sortie</h4><div class="c">' +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' +
-      '<div><span class="cs-lbl">Entrée</span><div class="cs-select"><span>Alpha ASIO — IN ' + (t.kind === 'midi' ? 'MIDI 1' : '1 (Mic Alpha C12)') + '</span><i class="arr"></i></div></div>' +
-      '<div><span class="cs-lbl">Sortie</span><div class="cs-select"><span>Stéréo Out</span><i class="arr"></i></div></div>' +
+      '<div><span class="cs-lbl">Entrée</span><div class="cs-select" data-chact="input" style="cursor:pointer"><span>' +
+      ((t.channelType === 'midi' || t.channelType === 'instrument') ? ('Canal MIDI ' + (t.midich || 1)) : ('IN ' + ((t.inch || 0) + 1) + '–' + ((t.inch || 0) + 2))) +
+      '</span><i class="arr"></i></div></div>' +
+      '<div><span class="cs-lbl">Sortie</span><div class="cs-select" data-chact="output" style="cursor:pointer"><span>' + esc(String(t.out || 'Sortie principale')) + '</span><i class="arr"></i></div></div>' +
       '</div>' +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">' +
       '<div><span class="cs-lbl">Gain d’entrée</span><div class="cs-row"><div class="cs-hbar"><i style="--v:46%"></i><u style="left:46%"></u></div><span class="cs-val">+0,0 dB</span></div></div>' +
       '<div><span class="cs-lbl">Largeur stéréo</span><div class="cs-row"><div class="cs-hbar"><i style="--v:100%"></i><u style="left:100%"></u></div><span class="cs-val">100 %</span></div></div>' +
       '</div>' +
       '<div class="cs-row" style="margin-top:8px;gap:5px">' +
-      '<button class="w-btn" data-chtog="phase">Phase Ø</button><button class="w-btn on" data-chtog="listen">Écoute</button>' +
+      '<button class="w-btn' + (st.phase ? ' on' : '') + '" data-chtog="phase">Phase Ø</button>' +
+      '<button class="w-btn' + (st.mono ? ' on' : '') + '" data-chtog="mono" title="Somme mono réelle du canal (moteur)">Mono</button>' +
+      '<button class="w-btn on" data-chtog="listen">Écoute</button>' +
       '<button class="w-btn' + (st.mute ? ' on' : '') + '" data-chtog="mute">Mute</button>' +
       '<button class="w-btn' + (st.solo ? ' on' : '') + '" data-chtog="solo">Solo</button>' +
       '<span style="flex:1"></span><span class="w-lbl">Lire l’automatisation</span>' +
@@ -1163,7 +1194,9 @@
       '<button class="w-btn" data-chact="assignfx">Affecter FX…</button></div>' +
       '</div>' +
       '<div class="cs-card"><h4>Routage</h4><div class="c"><div class="cs-row">' +
-      '<span class="cs-lbl" style="margin:0">Destination</span><div class="cs-select" style="max-width:200px"><span>Stéréo Out</span><i class="arr"></i></div>' +
+      '<span class="cs-lbl" style="margin:0">Type</span><div class="cs-select" data-chact="type" style="max-width:130px;cursor:pointer"><span>' +
+      ({ audio: 'Audio', instrument: 'Instrument', midi: 'MIDI', group: 'Groupe', fx: 'FX' }[t.channelType || 'audio'] || 'Audio') + '</span><i class="arr"></i></div>' +
+      '<span class="cs-lbl" style="margin:0">Destination</span><div class="cs-select" data-chact="output" style="max-width:200px;cursor:pointer"><span>' + esc(String(t.out || 'Sortie principale')) + '</span><i class="arr"></i></div>' +
       '<span style="flex:1"></span><span class="w-lbl">Voie d’automatisation</span></div></div></div>' +
       '</div>' +
       /* bande de canal : panoramique, fader, meter, boutons — présente sur tous les onglets */
@@ -1176,7 +1209,7 @@
       '<div class="db" data-chstripdb>' + dbTxt(st.db) + '</div>' +
       '<div class="bt"><span class="tiny' + (st.mute ? ' on-m' : '') + '" data-chtog="mute">M</span><span class="tiny' + (st.solo ? ' on-s' : '') + '" data-chtog="solo">S</span></div>' +
       '<div class="bt"><span class="tiny" data-chtog="r">R</span><span class="tiny" data-chtog="w">W</span></div>' +
-      '<div class="rt">Stéréo Out</div>' +
+      '<div class="rt">' + esc(String(t.out || 'Sortie principale')) + '</div>' +
       '</div>' +
       '</div>' +
       '<div class="aw-foot"><span>VST Audio Channel Settings — modifiez le canal sélectionné</span><span style="flex:1"></span>' +
@@ -1214,10 +1247,14 @@
           const pre = String(x[2]) === 'pré';
           const existing = ((deviceState().tracks || [])[ti] || {}).sends || [];
           const busCount = Math.max(1, (deviceState().buses || []).length);
+          /* POINT 1 — la cible réelle du départ (canal FX/Groupe) est
+             transmise avec le niveau et la prise pré/post-fader. */
+          const tgt = x[3] ? Number(x[3].targetTrack) : -1;
+          const busIdx = x[3] ? Number(x[3].bus) || 0 : (i % busCount);
           if (i < existing.length)
-            nativeSend('setSend', { index: ti, sendIndex: i, db: db, preFader: pre, enabled: pct > 0 });
+            nativeSend('setSend', { index: ti, sendIndex: i, db: db, preFader: pre, enabled: pct > 0, targetTrack: tgt >= 0 ? tgt : -1 });
           else
-            nativeSend('addSend', { index: ti, bus: i % busCount, db: db, preFader: pre, enabled: pct > 0 });
+            nativeSend('addSend', { index: ti, bus: busIdx, db: db, preFader: pre, enabled: pct > 0, targetTrack: tgt >= 0 ? tgt : -1 });
         };
         const commitStrip = () => {
           const ti = chIndex();
@@ -1454,6 +1491,57 @@
             /* Affectation réelle : ouvre le navigateur de greffons natif. */
             nativeSend('pluginBrowser', { trackIndex: Math.max(0, chIndex()) });
             A.showToast('Navigateur de greffons ouvert : choisissez le module réellement analysé à affecter.', 'Réglages de canal');
+          } else if (k === 'type' || k === 'output' || k === 'input') {
+            /* POINT 1 — menus RÉELS du canal : type (structurel côté moteur :
+               audio/instrument/midi/group/fx), destination (Sortie principale,
+               bus du projet ou Groupe réel) et entrée (paire physique ou canal
+               MIDI). Chaque choix est écrit dans le projet via les commandes
+               natives vérifiées setChannelType / setTrackRouting. */
+            const ti = chIndex();
+            if (ti < 0) { A.showToast('Le canal maître n’a pas de type de piste : il reste la somme stéréo du projet.', 'Réglages de canal'); return; }
+            const old = document.getElementById('chRoute');
+            if (old) { old.remove(); return; }
+            const items = [];
+            if (k === 'type') {
+              [['audio', 'Audio'], ['instrument', 'Instrument'], ['midi', 'MIDI'], ['group', 'Groupe'], ['fx', 'FX']]
+                .forEach((e) => items.push({ label: e[1], run: () => nativeCheckedSay('setChannelType', { index: ti, channelType: e[0] },
+                  'Canal « ' + t.name + ' » converti en ' + e[1] + ' — appliqué au moteur (rendu, clips et routage).', 'Réglages de canal') }));
+            } else if (k === 'output') {
+              items.push({ label: 'Sortie principale', run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: '' },
+                'Destination de « ' + t.name + ' » : sortie principale (via son bus).', 'Réglages de canal') });
+              (deviceState().buses || []).forEach((bb, bi) => items.push({ label: 'Bus ' + String(bb.name || String.fromCharCode(65 + bi)),
+                run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: String(bb.name || '') },
+                  'Destination de « ' + t.name + ' » : bus « ' + (bb.name || '') + ' ».', 'Réglages de canal') }));
+              (deviceState().tracks || []).forEach((tt2, gi) => {
+                if (gi !== ti && (tt2.channelType === 'group' || tt2.kind === 'group'))
+                  items.push({ label: 'Groupe ' + String(tt2.name || ''), run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: String(tt2.name || '') },
+                    '« ' + t.name + ' » sommée dans le Groupe « ' + (tt2.name || '') + ' ».', 'Réglages de canal') });
+              });
+            } else {
+              const isMidi = (t.channelType === 'midi' || t.channelType === 'instrument');
+              if (isMidi) {
+                for (let c = 1; c <= 16; c++) items.push({ label: 'Canal MIDI ' + c, run: () => nativeCheckedSay('setTrackRouting', { index: ti, midiChannel: c },
+                  'Canal MIDI de sortie de « ' + t.name + ' » : ' + c + '.', 'Réglages de canal') });
+              } else {
+                const ins = Number((deviceState().inputChannels || deviceState().physicalInputs) || 8);
+                for (let c = 0; c < Math.max(2, ins) - 1; c += 2) items.push({ label: 'IN ' + (c + 1) + '–' + (c + 2), run: () => nativeCheckedSay('setTrackRouting', { index: ti, inputChannel: c },
+                  'Entrée d’enregistrement de « ' + t.name + ' » : paire physique IN ' + (c + 1) + '–' + (c + 2) + '.', 'Réglages de canal') });
+              }
+            }
+            const m = document.createElement('div');
+            m.id = 'chRoute';
+            m.style.cssText = 'position:fixed;z-index:9300;background:linear-gradient(#4a4f54,#3a3f44);border:1px solid #22262a;' +
+              'border-radius:3px;padding:3px;box-shadow:0 6px 18px rgba(0,0,0,.55);font:9px/1.6 Verdana,Tahoma,sans-serif;color:#e2e7ea;min-width:190px;max-height:300px;overflow:auto';
+            m.innerHTML = items.map((it, ii) => '<div data-rt="' + ii + '">' + esc(it.label) + '</div>').join('');
+            const r = b.getBoundingClientRect();
+            m.style.left = r.left + 'px'; m.style.top = (r.bottom + 2) + 'px';
+            document.body.appendChild(m);
+            m.querySelectorAll('div[data-rt]').forEach((d) => {
+              d.style.cssText = 'padding:2px 8px;border-radius:2px;cursor:default';
+              d.addEventListener('mouseenter', () => { d.style.background = '#3f6c98'; });
+              d.addEventListener('mouseleave', () => { d.style.background = 'transparent'; });
+              d.addEventListener('click', () => { m.remove(); items[+d.dataset.rt].run(); });
+            });
           }
         }));
 
@@ -1461,6 +1549,21 @@
           const k = b.dataset.chtog;
           if (k === 'mute') { st.mute = !st.mute; t.mute = st.mute; }
           if (k === 'solo') { st.solo = !st.solo; t.solo = st.solo; }
+          /* POINT 1 — inversion de phase et mono RÉELLES : écrites dans le
+             projet (setTrack phaseInvert/mono), appliquées par le moteur
+             (inversion pré-inserts sur la source, somme L+R sur le fader). */
+          if (k === 'phase') {
+            st.phase = !st.phase; t.phase = st.phase;
+            const ti = chIndex();
+            if (ti >= 0) nativeCheckedSay('setTrack', { index: ti, field: 'phaseInvert', value: st.phase },
+              'Phase de « ' + t.name + ' » : ' + (st.phase ? 'inversée (Ø)' : 'normale') + ' — appliquée au moteur.', 'Réglages de canal');
+          }
+          if (k === 'mono') {
+            st.mono = !st.mono; t.mon = st.mono;
+            const ti = chIndex();
+            if (ti >= 0) nativeCheckedSay('setTrack', { index: ti, field: 'mono', value: st.mono },
+              'Canal « ' + t.name + ' » : ' + (st.mono ? 'somme mono réelle' : 'stéréo') + ' — appliquée au moteur.', 'Réglages de canal');
+          }
           if (k === 'mute') b.classList.toggle('on-m', st.mute);
           else if (k === 'solo') b.classList.toggle('on-s', st.solo);
           else b.classList.toggle('on');
