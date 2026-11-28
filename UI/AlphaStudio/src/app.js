@@ -2773,13 +2773,16 @@
          informations du projet (setProjectInfo) à la position du curseur. */
       const bars = Number(state.pos) || 1;
       const seconds = secondsAtBar (bars);
-      const hh = Math.floor(seconds / 3600), mm = Math.floor((seconds % 3600) / 60);
-      const ss = Math.floor(seconds % 60), ff = Math.round((seconds - Math.floor(seconds)) * 25);
+      const fps = Math.max(1, Math.round(Number(state.userFps) || 25));
+      const totalFrames = Math.max(0, Math.round(seconds * fps));
+      const wholeSeconds = Math.floor(totalFrames / fps);
+      const hh = Math.floor(wholeSeconds / 3600), mm = Math.floor((wholeSeconds % 3600) / 60);
+      const ss = wholeSeconds % 60, ff = totalFrames % fps;
       const tc = [hh, mm, ss, ff].map((x) => String(x).padStart(2, '0')).join(':');
       const b = window.ALPHA_NATIVE;
       if (b && b.sendChecked)
         nativeCheckedSay('setProjectInfo', { startTimecode: tc },
-          'Timecode de départ réglé sur ' + tc + ' (position du curseur, 25 i/s).', 'Timecode');
+          'Timecode de départ réglé sur ' + tc + ' (position du curseur, ' + fps + ' i/s).', 'Timecode');
       else toast('Timecode calculé ' + tc + ' — moteur natif hors ligne : valeur non écrite dans le projet.', 'Timecode');
     },
     quantize: () => {
