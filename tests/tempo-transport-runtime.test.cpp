@@ -9,11 +9,18 @@ int main()
 {
     constexpr double rate = 48000.0;
     alpha::ProjectState project;
+    project.tempoMode = "track";
     project.tempoEvents = { { 1.0, 120.0 }, { 5.0, 60.0 }, { 5.5, 90.0 } };
     project.signatures = { { 1.0, 4, 4 }, { 4.0, 7, 8 } };
 
     const auto segments = alpha::buildTempoSegments (project, rate);
     assert (segments.size() == 4);
+    project.tempoMode = "fixed";
+    project.fixedTempo = 100.0;
+    const auto fixedSegments = alpha::buildTempoSegments (project, rate);
+    assert (fixedSegments.size() == 2); // les événements Track sont conservés mais inactifs
+    assert (std::abs (fixedSegments[0].bpm - 100.0) < 1.0e-9);
+    project.tempoMode = "track";
 
     Transport transport;
     transport.sampleRate.store (rate);
