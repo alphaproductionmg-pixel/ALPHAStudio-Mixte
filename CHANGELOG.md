@@ -18,8 +18,10 @@
 - Cette section décrit les changements de la branche isolée
   `work/option-7-tempo-signatures`. La suite interne actuelle est verte
   (80 tests JavaScript, 11 groupes C++ et test autonome du transport exécuté).
-  La compilation Windows/installation de la dernière version du code est en
-  cours ; le test audio matériel et l'intégration vers `arena` restent en attente.
+  La compilation MSVC, l'installateur 0.5.2 et le test silencieux
+  installation/désinstallation sont PASS (run `46140117251`, artefact
+  `ALPHAStudio-Setup-0.5.2-x64`). Le test audio matériel et l'intégration
+  vers `arena` restent en attente.
 
 ---
 
@@ -41,7 +43,7 @@ une machine Windows réelle avec médias et plugins VST3).
 
 ## 0.5.2 — 28 novembre 2026 (Option 7 : tempo et signatures)
 
-Statut : **candidat de validation** sur la branche isolée
+Statut : **build 0.5.2 validé par la CI Windows** sur la branche isolée
 `work/option-7-tempo-signatures`. La validation audio sur une machine
 Windows réelle reste nécessaire avant intégration dans `arena`.
 
@@ -58,7 +60,7 @@ Windows réelle reste nécessaire avant intégration dans `arena`.
   carte réelle et la cadence du projet.
 - Tests internes : 80/80 tests JavaScript, 11 groupes C++ et test autonome
   du transport exécuté avec succès. Compilation Windows, installateur 0.5.2
-  et installation/désinstallation silencieuses à confirmer par la CI finale.
+  et installation/désinstallation silencieuses PASS (run `46140117251`).
 - Aucun merge vers `arena` avant validation audio réelle.
 
 ## Non publié — après 0.5.1 (POINT 1 : architecture réelle des pistes et canaux)
