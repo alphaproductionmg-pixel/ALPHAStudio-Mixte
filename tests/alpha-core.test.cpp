@@ -440,14 +440,19 @@ static void testAuditV6ExtendedModel()
     assert (std::abs (tempoModes.state.secondsAtBarsFixedTempo (5.0, 100.0) - 9.6) < 1e-9);
     assert (tempoModes.command ("setTempo", commandPayload ({ { "bpm", JsonValue (110.0) } })));
     assert (tempoModes.state.tempoEvents.size() == 2);
+    assert (tempoModes.command ("addTempoEvent", commandPayload ({ { "bars", JsonValue (5.0) }, { "bpm", JsonValue (66.0) } })));
+    assert (tempoModes.state.bpm == 110.0); // éditer la carte inactive ne modifie pas le tempo fixe
+    assert (tempoModes.state.tempoEvents.size() == 3);
     assert (tempoModes.command ("setTempoMode", commandPayload ({ { "mode", JsonValue ("track") } })));
-    assert (tempoModes.state.tempoEvents.size() == 2);
+    assert (tempoModes.state.tempoEvents.size() == 3);
     assert (std::abs (tempoModes.state.bpmAt (4.0) - 72.0) < 1e-9);
+    assert (std::abs (tempoModes.state.bpmAt (6.0) - 66.0) < 1e-9);
     assert (! tempoModes.command ("setTempo", commandPayload ({ { "bpm", JsonValue (301.0) } })));
     ProjectCore tempoModesReload;
     assert (tempoModesReload.load (tempoModes.serialize()));
-    assert (tempoModesReload.state.tempoEvents.size() == 2);
+    assert (tempoModesReload.state.tempoEvents.size() == 3);
     assert (std::abs (tempoModesReload.state.tempoEvents[1].bpm - 72.0) < 1e-9);
+    assert (std::abs (tempoModesReload.state.tempoEvents[2].bpm - 66.0) < 1e-9);
 
     // --- changements de mesure réels
     assert (core.command ("addSignature", commandPayload ({ { "bars", JsonValue (9.0) }, { "numerator", JsonValue (3) }, { "denominator", JsonValue (4) } })));
