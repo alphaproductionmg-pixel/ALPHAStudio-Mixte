@@ -3005,7 +3005,7 @@
     quickControls: () => WIN('qcontrols'),
     report: () => {
       const b = window.ALPHA_NATIVE;
-      if (!b || !b.sendChecked) { toast('Rapport : version ' + (state.version || '0.5.1') + ' — le moteur natif est requis pour l’export du diagnostic.', 'Aide'); return; }
+      if (!b || !b.sendChecked) { toast('Rapport : version ' + (state.version || '0.5.2') + ' — le moteur natif est requis pour l’export du diagnostic.', 'Aide'); return; }
       nativeChecked('exportPerf').then((r) => {
         toast(r.ok
           ? 'Rapport : export du journal de diagnostic commandé (version, périphériques, performances) — choisissez où l’enregistrer.'
