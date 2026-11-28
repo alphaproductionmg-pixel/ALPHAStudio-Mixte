@@ -171,7 +171,7 @@ struct Transport
         currentBar.store (bars, std::memory_order_relaxed);
         barStartSamples.store (sampleAtBars (bar), std::memory_order_relaxed);
     }
-};};
+};
 
 namespace alpha
 {
