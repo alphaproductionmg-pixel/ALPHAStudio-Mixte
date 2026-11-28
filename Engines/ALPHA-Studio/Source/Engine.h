@@ -88,6 +88,7 @@ struct Transport
     std::atomic<uint64_t> tempoMapRevision { 0 };
     // Copie privée du thread audio, rafraîchie au début de chaque callback.
     TempoMapSnapshot audioTempoMap;
+    uint64_t audioTempoMapRevision = std::numeric_limits<uint64_t>::max(); // thread audio uniquement
 
     void publishTempoMap (const std::vector<TempoSegment>& segments)
     {
@@ -113,6 +114,7 @@ struct Transport
         {
             const auto before = tempoMapRevision.load (std::memory_order_acquire);
             if (before & 1u) continue;
+            if (before == audioTempoMapRevision) return true;
             const int count = jlimit (1, maxTempoSegments, publishedTempoCount.load (std::memory_order_relaxed));
             TempoMapSnapshot next;
             next.count = count;
@@ -130,6 +132,7 @@ struct Transport
             if (before == after && ! (after & 1u))
             {
                 audioTempoMap = next;
+                audioTempoMapRevision = after;
                 return true;
             }
         }
