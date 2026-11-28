@@ -237,11 +237,10 @@ python3 UI/AlphaStudio/build.py
 
 ## Option 7 — tempo et signatures (branche isolée)
 
-- Commit de code vérifié : `5ba6bc01fc5f4ee2e19cbc76cbb16e4fc87213d3`.
-- Tests JavaScript/J1 : **71/71 PASS** (run CI `46135684360`).
-- Suite interne C++17, tests du noyau, contrôle syntaxique JUCE et compilation syntaxique du banc `engine-behaviour.test.cpp` : **PASS** (job interne du run `46135684417`).
-- Le test comportemental `testTempoTransport` couvre le suivi du BPM, la signature 7/8, les conversions mesure/échantillons et le mode FIX ; le CI l'a compilé en syntaxe, mais ne l'a pas exécuté.
-- Compilation Windows/MSVC : **PASS**. Génération de l'installateur Inno Setup 0.5.1 : **PASS**. Publication de l'exécutable et de l'interface : **PASS**. Test silencieux installation/désinstallation : **PASS** (run CI `46135684417`).
-- Une erreur précédente de surcharge JUCE sur `jmax<int64>` a été corrigée en `std::max<int64>`. Le contrôle C++17/JUCE passe depuis cette correction.
-- Branche : `work/option-7-tempo-signatures`. Aucun merge vers `arena` effectué pour ne pas toucher au travail de l'option 1.
-
+- Branche de travail : `work/option-7-tempo-signatures`. Aucun merge vers `arena`.
+- Suite interne CI : **80/80 tests JavaScript PASS**, **11 groupes C++17 PASS**, tests du noyau, contrôle syntaxique JUCE et compilation syntaxique de `engine-behaviour.test.cpp` PASS (run `46139015496`).
+- Test C++ autonome `tests/tempo-transport-runtime.test.cpp` : **compilé et exécuté**. Résultat : `OK — transport tempo/métrique temps réel, automation, frontières de temps.`
+- Le test autonome vérifie le constructeur partagé `buildTempoSegments`, la position fractionnaire, les changements de BPM pendant la lecture, le découpage aux frontières, les signatures, le calcul des temps et la conservation de la carte Track en mode fixe.
+- `tests/engine-behaviour.test.cpp` reste compilé en syntaxe, mais son banc complet n'est pas exécuté dans la CI. Le test audio matériel du métronome et de l'automation reste à effectuer sur une machine Windows avec périphérique audio.
+- Compilation Windows/MSVC et génération de l'installateur : **en cours de validation** dans le run `46139015496`. Aucun résultat positif ne sera annoncé avant sa conclusion.
+- Aucune fusion ni modification de la branche `arena` ; l'intégration sera demandée seulement après validation complète de l'option 7 et du test Windows réel.
