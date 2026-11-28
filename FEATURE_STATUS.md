@@ -104,6 +104,6 @@
 | Métronome : durée du temps et accent selon la métrique | Implémenté dans le moteur | Compilation/test CI en cours |
 | Boucles en mode TRACK/FIX | Recalculées selon la conversion du mode | Compilation/test CI en cours |
 | Affichage de la carte de tempo | Courbe réelle depuis snapshot moteur | Test JS/CI |
-| Édition UI des événements tempo/signature | À vérifier et compléter | Pas encore validée |
+| Édition UI des événements tempo/signature | Éditeur ajouté : ajout/remplacement/suppression confirmés par le moteur | Tests JS/CI en cours |
 | Tests matériels audio Windows | Non exécutés | Nécessitent la machine utilisateur |
 
