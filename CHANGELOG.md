@@ -39,6 +39,28 @@ une machine Windows réelle avec médias et plugins VST3).
 
 ---
 
+## 0.5.2 — 28 novembre 2026 (Option 7 : tempo et signatures)
+
+Statut : **candidat de validation** sur la branche isolée
+`work/option-7-tempo-signatures`. La validation audio sur une machine
+Windows réelle reste nécessaire avant intégration dans `arena`.
+
+- Carte de tempo pré-calculée depuis le modèle du projet, publiée par séquence
+  atomique et lue depuis un instantané privé du thread audio.
+- Changements de tempo et de métrique appliqués pendant la lecture ; blocs
+  temps réel et hors ligne découpés aux frontières tempo/métrique et de boucle.
+- Position musicale fractionnaire exacte pour l'automation ; métronome aligné
+  sur les frontières de temps, avec accent de mesure et enveloppe continue.
+- Mode fixe qui conserve la carte Track ; l'édition de cette carte inactive
+  ne modifie pas le BPM fixe actif.
+- Signatures limitées aux mesures entières et aux dénominateurs 2, 4, 8 et 16.
+- Conversions mesure/secondes/échantillons et timecode UI alignées sur la
+  carte réelle et la cadence du projet.
+- Tests internes : 80/80 tests JavaScript, 11 groupes C++ et test autonome
+  du transport exécuté avec succès. Compilation Windows, installateur 0.5.2
+  et installation/désinstallation silencieuses à confirmer par la CI finale.
+- Aucun merge vers `arena` avant validation audio réelle.
+
 ## Non publié — après 0.5.1 (POINT 1 : architecture réelle des pistes et canaux)
 
 Phase de correction POINT 1 (commits `ed7d378`, `9f7ba7f` et docs) : les six
