@@ -2028,7 +2028,6 @@ public:
         for (auto& t : tracks) { t->source->setPrecountEnd (0); t->source->clearLiveNotes(); }
         transport.metronome.store (recSavedMetro);
         String err;
-        const double bpm = transport.bpm.load(), rate = sr();
         int imported = 0;
         for (auto& lane : recLanes)
         {
@@ -2295,7 +2294,6 @@ public:
     }
     void syncClipsFromCore()
     {
-        const double bpm = core.state.bpm, rate = sr();
         for (size_t ti = 0; ti < tracks.size() && ti < core.state.tracks.size(); ++ti)
         {
             auto* source = tracks[ti]->source;
@@ -2336,7 +2334,7 @@ public:
     {
         alpha::ProjectState s = core.state;
         s.tracks.clear();
-        const double bpm = transport.bpm.load(), rate = sr();
+        const double bpm = transport.bpm.load();
         s.bpm = bpm;
         s.masterDb = masterDb;
         s.looping = transport.looping.load();
@@ -4321,8 +4319,6 @@ public:
         const double thresh = Decibels::decibelsToGain (thresholdDb);
         const int minClose = jmax (1, (int) (minCloseMs * rate / 1000.0));
         const int minOpen  = jmax (1, (int) (minOpenMs  * rate / 1000.0));
-        const double bpm = transport.bpm.load();
-
         int silentStart = -1, silentLen = 0, openLen = n;
         for (int pos = 0; pos + win <= n; pos += win)
         {
@@ -6181,7 +6177,6 @@ public:
             // entièrement silencieux sont retirés et les suivants décalés.
             const int ti = alpha::jInt (p, "trackIndex", core.state.selectedTrack);
             if (ti < 0 || ti >= (int) core.state.tracks.size()) { lastStatus = TR ("Piste invalide"); return lastStatus; }
-            const double rate = jmax (8000.0, sr()), bpm = transport.bpm.load();
             std::vector<std::pair<double, double>> gaps;   // (début, fin) en mesures
             if (ti < (int) tracks.size())
             {
