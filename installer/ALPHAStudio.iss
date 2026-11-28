@@ -1,12 +1,12 @@
-; ALPHA Studio 0.5.1 — installateur Windows x64, Inno Setup 6.
+; ALPHA Studio 0.5.2 — installateur Windows x64, Inno Setup 6.
 ; Le dossier payload/ est créé par GitHub Actions après la compilation JUCE.
 ; Le runtime WebView2 Evergreen est amorcé uniquement s'il n'est pas déjà présent.
 
 #define MyAppName "ALPHA Studio"
-#define MyAppVersion "0.5.1"
+#define MyAppVersion "0.5.2"
 #define MyAppPublisher "ALPHA"
 #define MyAppExeName "ALPHA Studio.exe"
-#define MySetupBase "ALPHAStudio-Setup-0.5.1-x64"
+#define MySetupBase "ALPHAStudio-Setup-0.5.2-x64"
 
 [Setup]
 AppId={{B5D9F4A2-8B0B-4E5F-9A1B-6D6D1B8E7C42}
@@ -29,10 +29,10 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
-VersionInfoVersion=0.5.1.0
+VersionInfoVersion=0.5.2.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=0.5.1.0
+VersionInfoProductVersion=0.5.2.0
 
 [Languages]
 Name: "french"; MessagesFile: "compiler:Languages\French.isl"
