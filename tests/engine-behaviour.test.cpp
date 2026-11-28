@@ -20,6 +20,7 @@
    ============================================================================ */
 #include "Engines/ALPHA-Studio/Source/Engine.h"
 #include <cstdio>
+#include <cmath>
 #include <thread>
 #include <chrono>
 #include <atomic>
@@ -492,12 +493,610 @@ static void testTrackArchitecture (AlphaEngine& e)
 }
 
 
+// T13 — CORRECTIONS POINT 1 (défaut prioritaire) : un commit d'interface
+// (replaceState) RÉORDONNÉ, PARTIEL, INCOMPLET ou contenant une nouvelle piste
+// conserve l'identité de chaque canal de bout en bout — modèle, objets du
+// moteur, connexions RÉELLES du graphe et état publié. Aucune propriété n'est
+// versée sur un autre canal, aucune référence disparue n'est réintroduite.
+static void testReplaceStateIdentity (AlphaEngine& e)
+{
+    auto busHead = [&e] (const String& busId) -> AudioProcessorGraph::NodeID {
+        for (size_t i = 0; i < e.buses.size(); ++i)
+            if (e.buses[i]->busId == busId) return e.busHeadOf (e.buses[i].get());
+        return AudioProcessorGraph::NodeID (0);
+    };
+    auto idxCore = [&e] (const String& id) -> int {
+        for (size_t i = 0; i < e.core.state.tracks.size(); ++i)
+            if (e.core.state.tracks[i].id == id.toStdString()) return (int) i;
+        return -1;
+    };
+
+    CHECK (cmd (e, "addTrack", "{\"name\":\"Dossier\",\"channelType\":\"folder\"}").isEmpty(), "T13 dossier créé");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"G\",\"channelType\":\"group\"}").isEmpty(), "T13 groupe créé");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"A\"}").isEmpty(), "T13 piste A créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"B\"}").isEmpty(), "T13 piste B créée");
+    CHECK ((int) e.tracks.size() == 4, "T13 quatre canaux côté moteur");
+    const String idD = e.tracks[0]->id, idG = e.tracks[1]->id, idA = e.tracks[2]->id, idB = e.tracks[3]->id;
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":2,\"parent\":\"" + idD + "\",\"outputTrackId\":\"" + idG + "\",\"bus\":2}").isEmpty(),
+           "T13 A : dossier + destination groupe + bus");
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":3,\"bus\":1}").isEmpty(), "T13 B : bus");
+    const String busA = e.tracks[2]->busId, busB = e.tracks[3]->busId;
+    CHECK (busA.isNotEmpty() && busB.isNotEmpty() && busA != busB, "T13 bus distincts par identité stable");
+    CHECK (countConn (e.graph, e.tracks[2]->faderId, e.tracks[1]->tapId) == 2, "T13 A→G réellement câblé avant le commit");
+
+    // ---- 1. commit RÉORDONNÉ (ordre B, A, G, D) avec un seul champ édité ----
+    const String doc1 = "{\"state\":{\"format\":\"ALPHAPROJ\",\"tracks\":["
+        "{\"id\":\"" + idB + "\",\"volumeDb\":-12},"
+        "{\"id\":\"" + idA + "\",\"volumeDb\":-13},"
+        "{\"id\":\"" + idG + "\",\"volumeDb\":-14},"
+        "{\"id\":\"" + idD + "\",\"volumeDb\":-15}]}}";
+    CHECK (cmd (e, "replaceState", doc1).isEmpty(), "T13 commit d'interface réordonné accepté");
+    CHECK ((int) e.tracks.size() == 4, "T13 quatre canaux après le commit");
+    CHECK (e.tracks[0]->id == idB && e.tracks[1]->id == idA && e.tracks[2]->id == idG && e.tracks[3]->id == idD,
+           "T13 ordre du document appliqué au moteur");
+    CHECK (e.tracks[3]->channelType == "folder" && e.tracks[2]->channelType == "group"
+           && e.tracks[1]->channelType == "audio",
+           "T13 types restés sur LEUR canal (aucun type versé sur un autre)");
+    CHECK (e.tracks[1]->parent == idD, "T13 A a conservé SON dossier côté moteur");
+    CHECK (e.tracks[1]->outputTrackId == idG, "T13 A a conservé SA destination côté moteur");
+    CHECK (e.tracks[1]->busId == busA && e.tracks[0]->busId == busB, "T13 chaque canal sur SON bus");
+    CHECK (e.tracks[3]->name == "Dossier" && e.tracks[1]->name == "A", "T13 noms restés sur LEUR canal");
+    CHECK (idxCore (idA) == 1 && e.core.state.tracks[1].parent == idD.toStdString(), "T13 appartenance dans le modèle");
+    CHECK (e.core.state.tracks[1].outputTrackId == idG.toStdString(), "T13 destination dans le modèle");
+    CHECK (std::abs (e.core.state.tracks[1].volumeDb + 13.0) < 1e-9
+           && std::abs (e.core.state.tracks[0].volumeDb + 12.0) < 1e-9,
+           "T13 chaque édition appliquée à SON canal");
+    CHECK (countConn (e.graph, e.tracks[1]->faderId, e.tracks[2]->tapId) == 2,
+           "T13 A→G recâblé après le commit réordonné (2 canaux)");
+    CHECK (busHead (busA) != AudioProcessorGraph::NodeID (0) && busHead (busB) != AudioProcessorGraph::NodeID (0),
+           "T13 nœuds de bus retrouvés par identité stable après le commit");
+    {
+        std::string errParse;
+        const auto sj = alpha::JsonValue::parse (e.stateJson(), errParse);
+        CHECK (errParse.empty(), "T13 état publié analysable");
+        CHECK ((int) sj.get("tracks").array.size() == 4, "T13 les 4 canaux publiés à l'interface");
+        CHECK (sj.get("tracks").array[1].has ("id")
+               && alpha::jString (sj.get("tracks").array[1], "id") == idA.toStdString(),
+               "T13 identité publiée pour chaque canal");
+        CHECK (alpha::jString (sj.get("tracks").array[1], "parent") == idD.toStdString(),
+               "T13 appartenance publiée après le commit");
+    }
+
+    // ---- 2. commit PARTIEL : ni parent, ni outputTrackId, ni busId, ni type ----
+    const String doc2 = "{\"state\":{\"format\":\"ALPHAPROJ\",\"tracks\":["
+        "{\"id\":\"" + idB + "\",\"name\":\"B renommée\"},"
+        "{\"id\":\"" + idA + "\",\"name\":\"A renommée\"},"
+        "{\"id\":\"" + idG + "\"},"
+        "{\"id\":\"" + idD + "\"}]}}";
+    CHECK (cmd (e, "replaceState", doc2).isEmpty(), "T13 commit partiel accepté");
+    CHECK (e.tracks[1]->parent == idD && e.tracks[1]->outputTrackId == idG, "T13 structure conservée (clés absentes)");
+    CHECK (e.tracks[1]->busId == busA && e.tracks[0]->busId == busB, "T13 bus conservés (clés absentes)");
+    CHECK (e.tracks[1]->name == "A renommée" && e.tracks[0]->name == "B renommée", "T13 renommage appliqué à SON canal");
+    CHECK (std::abs (e.core.state.tracks[1].volumeDb + 13.0) < 1e-9, "T13 niveau conservé (clé absente)");
+    CHECK (countConn (e.graph, e.tracks[1]->faderId, e.tracks[2]->tapId) == 2, "T13 A→G toujours câblé après le commit partiel");
+
+    // ---- 3. commit INCOMPLET : les canaux non listés sont CONSERVÉS ----
+    const String doc3 = "{\"state\":{\"format\":\"ALPHAPROJ\",\"tracks\":["
+        "{\"id\":\"" + idA + "\",\"volumeDb\":-21},"
+        "{\"id\":\"" + idD + "\"}]}}";
+    CHECK (cmd (e, "replaceState", doc3).isEmpty(), "T13 commit incomplet accepté");
+    CHECK ((int) e.tracks.size() == 4, "T13 aucun canal supprimé par un document incomplet");
+    CHECK (idxById (e, idB) >= 0 && idxById (e, idG) >= 0, "T13 les canaux non listés existent toujours");
+    CHECK (std::abs (e.core.state.tracks[(size_t) idxCore (idA)].volumeDb + 21.0) < 1e-9, "T13 édition appliquée");
+    CHECK (e.tracks[(size_t) idxById (e, idA)]->parent == idD, "T13 appartenance intacte");
+    CHECK (countConn (e.graph, e.tracks[(size_t) idxById (e, idA)]->faderId,
+                      e.tracks[(size_t) idxById (e, idG)]->tapId) == 2,
+           "T13 A→G toujours câblé après un document incomplet");
+    {
+        std::string errParse;
+        const auto sj = alpha::JsonValue::parse (e.stateJson(), errParse);
+        CHECK (errParse.empty(), "T13 état publié analysable (document incomplet)");
+        bool publie = false;
+        for (const auto& n : sj.get ("structureIssues").array)
+            if (n.string.find ("incomplet") != std::string::npos) publie = true;
+        CHECK (publie, "T13 écart du document d'interface publié (structureIssues), jamais silencieux");
+    }
+
+    // ---- 4. NOUVELLE piste déclarée par le document (sans identifiant) ----
+    const String doc4 = "{\"state\":{\"format\":\"ALPHAPROJ\",\"tracks\":["
+        "{\"id\":\"" + idA + "\"},"
+        "{\"id\":\"" + idD + "\"},"
+        "{\"id\":\"" + idG + "\"},"
+        "{\"id\":\"" + idB + "\"},"
+        "{\"name\":\"Nouvelle\",\"channelType\":\"audio\"}]}}";
+    const int noeudsAvant = e.graph.getNumNodes();
+    CHECK (cmd (e, "replaceState", doc4).isEmpty(), "T13 document avec une nouvelle piste accepté");
+    CHECK ((int) e.tracks.size() == 5, "T13 nouvelle piste créée côté moteur");
+    const String idN = e.tracks[4]->id;
+    CHECK (idN.isNotEmpty() && idN != idA && idN != idB && idN != idG && idN != idD, "T13 identité unique de la nouvelle piste");
+    CHECK (e.tracks[4]->parent.isEmpty() && e.tracks[4]->outputTrackId.isEmpty(),
+           "T13 aucune propriété d'un autre canal versée sur la nouvelle piste");
+    CHECK (e.graph.getNumNodes() > noeudsAvant, "T13 nœuds réels créés dans le graphe pour la nouvelle piste");
+
+    // ---- 5. référence DISPARUE : jamais réintroduite, réparation publiée ----
+    CHECK (cmd (e, "removeTrack", "{\"index\":" + String (idxById (e, idG)) + "}").isEmpty(), "T13 groupe G supprimé");
+    CHECK (idxById (e, idG) < 0, "T13 groupe réellement supprimé du moteur");
+    const String doc5 = "{\"state\":{\"format\":\"ALPHAPROJ\",\"tracks\":["
+        "{\"id\":\"" + idA + "\",\"parent\":\"" + idG + "\",\"outputTrackId\":\"" + idG + "\"},"
+        "{\"id\":\"" + idD + "\"},"
+        "{\"id\":\"" + idB + "\"},"
+        "{\"id\":\"" + idN + "\"}]}}";
+    CHECK (cmd (e, "replaceState", doc5).isEmpty(), "T13 document périmé accepté (sans corruption)");
+    const int iA = idxById (e, idA);
+    CHECK (iA >= 0 && e.tracks[(size_t) iA]->outputTrackId.isEmpty(), "T13 destination disparue non réintroduite (moteur)");
+    CHECK (e.core.state.tracks[(size_t) idxCore (idA)].outputTrackId.empty(), "T13 destination disparue non réintroduite (modèle)");
+    CHECK (idxById (e, idG) < 0, "T13 le canal supprimé n'est pas recréé par le document");
+    for (size_t i = 0; i < e.tracks.size(); ++i)
+        CHECK (e.tracks[i]->parent != idG && e.tracks[i]->outputTrackId != idG, "T13 aucune référence au canal supprimé");
+    {
+        std::string errParse;
+        const auto sj = alpha::JsonValue::parse (e.stateJson(), errParse);
+        CHECK (errParse.empty(), "T13 état publié analysable (document périmé)");
+        bool repare = false;
+        for (const auto& n : sj.get ("structureIssues").array)
+            if (n.string.find ("inexistante") != std::string::npos || n.string.find ("supprimée") != std::string::npos)
+                repare = true;
+        CHECK (repare, "T13 réparation de la référence disparue publiée à l'interface");
+    }
+    pump (e, 4);                     // le graphe modifié traite réellement des blocs
+    const int iA2 = idxById (e, idA);
+    CHECK (iA2 >= 0 && countFrom (e.graph, e.tracks[(size_t) iA2]->faderId) > 0,
+           "T13 après pompage du graphe : la piste A reste réellement câblée");
+    CHECK ((int) e.tracks.size() == 4, "T13 aucun canal perdu pendant le pompage");
+    std::printf ("  T13 replaceState par identité stable (moteur réel + graphe) : PASS\n");
+}
+
+
+// T14 — CORRECTIONS POINT 1 §4 : synchronisation modèle ↔ moteur PAR IDENTITÉ.
+// Chaque canal du projet doit rester attaché au MÊME objet du moteur (donc aux
+// mêmes nœuds du graphe, aux mêmes greffons chargés et aux mêmes voies de
+// prise) quand une piste ou un bus du milieu est supprimé ou quand la liste est
+// réordonnée. Mesuré sur les identifiants de nœuds RÉELS du graphe et sur les
+// fichiers de prise réellement écrits — aucune vérification de chaîne de
+// caractères dans le code source.
+static void testEngineIdentitySync (AlphaEngine& e)
+{
+    auto nodeIds = [&e] (const String& trackId) -> String {
+        const int i = idxById (e, trackId);
+        if (i < 0) return "absent";
+        return String ((int64) e.tracks[(size_t) i]->srcId.uid) + "/" + String ((int64) e.tracks[(size_t) i]->tapId.uid)
+             + "/" + String ((int64) e.tracks[(size_t) i]->faderId.uid);
+    };
+    auto busNodes = [&e] (const String& busId) -> String {
+        for (size_t i = 0; i < e.buses.size(); ++i)
+            if (e.buses[i]->busId == busId)
+                return String ((int64) e.buses[i]->id.uid) + "/" + String ((int64) e.buses[i]->tapId.uid);
+        return "absent";
+    };
+
+    e.graph.prepareToPlay (e.sr(), 512);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"T1\",\"channelType\":\"audio\"}").isEmpty(), "T14 piste T1 créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"T2\",\"channelType\":\"audio\"}").isEmpty(), "T14 piste T2 créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"T3\",\"channelType\":\"audio\"}").isEmpty(), "T14 piste T3 créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"T4\",\"channelType\":\"audio\"}").isEmpty(), "T14 piste T4 créée");
+    CHECK ((int) e.tracks.size() == 4, "T14 quatre objets piste côté moteur");
+    const String id1 = e.tracks[0]->id, id2 = e.tracks[1]->id, id3 = e.tracks[2]->id, id4 = e.tracks[3]->id;
+    const String n1 = nodeIds (id1), n2 = nodeIds (id2), n3 = nodeIds (id3), n4 = nodeIds (id4);
+    CHECK (n1 != n2 && n2 != n3 && n3 != n4 && n1 != "absent", "T14 chaque canal a ses propres nœuds");
+
+    // ---- 1. suppression d'une piste AU MILIEU : les objets suivent leur canal
+    CHECK (cmd (e, "removeTrack", "{\"index\":1}").isEmpty(), "T14 piste du milieu supprimée");
+    CHECK ((int) e.tracks.size() == 3 && idxById (e, id2) < 0, "T14 le bon canal a disparu");
+    CHECK (nodeIds (id1) == n1, "T14 T1 a gardé SON objet moteur (mêmes nœuds)");
+    CHECK (nodeIds (id3) == n3, "T14 T3 a gardé SON objet moteur après suppression au milieu");
+    CHECK (nodeIds (id4) == n4, "T14 T4 a gardé SON objet moteur après suppression au milieu");
+    CHECK (e.tracks[0]->id == id1 && e.tracks[1]->id == id3 && e.tracks[2]->id == id4,
+           "T14 ordre du moteur aligné sur le modèle");
+
+    // ---- 2. réordonnancement : l'objet de chaque canal le suit
+    CHECK (cmd (e, "moveTrack", "{\"index\":2,\"toIndex\":0}").isEmpty(), "T14 déplacement de T4 en tête");
+    CHECK (e.tracks[0]->id == id4 && e.tracks[1]->id == id1 && e.tracks[2]->id == id3, "T14 ordre appliqué");
+    CHECK (nodeIds (id4) == n4 && nodeIds (id1) == n1 && nodeIds (id3) == n3,
+           "T14 chaque canal a suivi son propre objet dans le nouvel ordre");
+    CHECK (cmd (e, "moveTrack", "{\"index\":0,\"toIndex\":2}").isEmpty(), "T14 remise dans l'ordre initial");
+    CHECK (nodeIds (id1) == n1 && nodeIds (id3) == n3 && nodeIds (id4) == n4, "T14 identité conservée au retour");
+
+    // ---- 3. bus : suppression d'un bus AU MILIEU, les autres gardent leur objet
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":2,\"bus\":3}").isEmpty(), "T14 T4 affectée au bus 4");
+    const String b0 = e.buses[0]->busId, b1 = e.buses[1]->busId, b2 = e.buses[2]->busId, b3 = e.buses[3]->busId;
+    const String nb0 = busNodes (b0), nb1 = busNodes (b1), nb2 = busNodes (b2), nb3 = busNodes (b3);
+    CHECK (nb0 != nb1 && nb1 != nb2 && nb2 != nb3 && nb0 != "absent", "T14 chaque bus a ses propres nœuds");
+    const String idT4 = id4;
+    CHECK (cmd (e, "removeBus", "{\"id\":\"" + b1 + "\"}").isEmpty(), "T14 bus du milieu supprimé");
+    CHECK ((int) e.buses.size() == 3, "T14 trois bus restants");
+    CHECK (busNodes (b0) == nb0, "T14 le bus 1 a gardé SON objet moteur");
+    CHECK (busNodes (b2) == nb2, "T14 le bus 3 a gardé SON objet moteur après suppression au milieu");
+    CHECK (busNodes (b3) == nb3, "T14 le bus 4 a gardé SON objet moteur après suppression au milieu");
+    CHECK (busNodes (b1) == "absent", "T14 le bus supprimé n'a plus d'objet");
+    {   // la piste affectée au bus supprimé est recâblée sur un bus réel
+        const int iT4 = idxById (e, idT4);
+        CHECK (iT4 >= 0 && e.tracks[(size_t) iT4]->busId != b1 && e.tracks[(size_t) iT4]->busId.isNotEmpty(),
+               "T14 piste réaffectée à un bus existant");
+        int trouve = -1;
+        for (size_t k = 0; k < e.buses.size(); ++k) if (e.buses[k]->busId == e.tracks[(size_t) iT4]->busId) trouve = (int) k;
+        CHECK (trouve >= 0, "T14 le bus de la piste existe réellement côté moteur");
+        CHECK (trouve >= 0 && countConn (e.graph, e.tracks[(size_t) iT4]->faderId, e.busHeadOf (e.buses[(size_t) trouve].get())) == 2,
+               "T14 piste réellement recâblée sur son nouveau bus (2 canaux)");
+    }
+
+    // ---- 4. voies d'enregistrement : la piste supprimée détache SA voie,
+    //         les prises des canaux survivants restent sur LEUR canal.
+    CHECK (cmd (e, "setTrack", "{\"index\":0,\"field\":\"arm\",\"value\":true}").isEmpty(), "T14 T1 armée");
+    CHECK (cmd (e, "setTrack", "{\"index\":1,\"field\":\"arm\",\"value\":true}").isEmpty(), "T14 T3 armée");
+    CHECK (cmd (e, "setTrack", "{\"index\":2,\"field\":\"arm\",\"value\":true}").isEmpty(), "T14 T4 armée");
+    const String errRec = e.startRecording();
+    CHECK (errRec.isEmpty(), "T14 enregistrement armé sur trois voies indépendantes");
+    CHECK (e.recordingLaneCount() == 3, "T14 trois voies d'enregistrement réelles");
+    pump (e, 60);
+    CHECK (e.recordingLaneBytes (0) > 0 && e.recordingLaneBytes (2) > 0, "T14 octets réellement écrits");
+    String voieDeT3;
+    for (int i = 0; i < e.recordingLaneCount(); ++i)
+        if (e.recordingLaneTrackId (i) == id3) voieDeT3 = e.recordingLaneFile (i);
+    CHECK (voieDeT3.isNotEmpty(), "T14 voie de T3 identifiée par son canal");
+    // suppression de T3 (au milieu) PENDANT la prise
+    CHECK (cmd (e, "removeTrack", "{\"index\":1}").isEmpty(), "T14 piste en cours de prise supprimée");
+    CHECK (e.recordingLaneCount() == 2, "T14 la voie de la piste supprimée est détachée");
+    bool voieSupprimee = false;
+    for (int i = 0; i < e.recordingLaneCount(); ++i)
+    {
+        CHECK (e.recordingLaneTrackId (i).isNotEmpty(), "T14 chaque voie restante pointe sur un canal réel");
+        if (e.recordingLaneTrackId (i) == id3) voieSupprimee = true;
+    }
+    CHECK (! voieSupprimee, "T14 aucune voie ne référence le canal supprimé");
+    String voieDeT1, voieDeT4;
+    for (int i = 0; i < e.recordingLaneCount(); ++i)
+    {
+        if (e.recordingLaneTrackId (i) == id1) voieDeT1 = e.recordingLaneFile (i);
+        if (e.recordingLaneTrackId (i) == id4) voieDeT4 = e.recordingLaneFile (i);
+    }
+    CHECK (voieDeT1.isNotEmpty() && voieDeT4.isNotEmpty() && voieDeT1 != voieDeT4,
+           "T14 les canaux survivants ont conservé LEUR fichier de prise");
+    pump (e, 40);                                  // le graphe tourne pendant la prise
+    CHECK (e.stopRecording().isEmpty(), "T14 arrêt de l'enregistrement sans erreur");
+    CHECK (e.recordingLaneCount() == 0, "T14 voies libérées après l'arrêt");
+    {   // les prises sont importées sur LES BONS canaux
+        const int iT1 = idxById (e, id1), iT4 = idxById (e, id4);
+        CHECK (iT1 >= 0 && iT4 >= 0, "T14 les deux canaux survivants existent");
+        const int cT1 = e.core.state.tracks[(size_t) iT1].clips.empty() ? 0 : (int) e.core.state.tracks[(size_t) iT1].clips.size();
+        const int cT4 = e.core.state.tracks[(size_t) iT4].clips.empty() ? 0 : (int) e.core.state.tracks[(size_t) iT4].clips.size();
+        CHECK (cT1 >= 1 && cT4 >= 1, "T14 prise importée sur CHACUN des canaux survivants");
+        CHECK (nodeIds (id1) == n1 && nodeIds (id4) == n4, "T14 identité des objets conservée après la prise");
+        File (voieDeT3).deleteFile();
+        File (voieDeT1).deleteFile();
+        File (voieDeT4).deleteFile();
+    }
+    // ---- 5. réorganisation des bus depuis l'interface (replaceState) : les
+    //         objets du moteur suivent l'identité, pas la position.
+    {
+        std::vector<String> idsBus, noeudsBus;
+        for (size_t i = 0; i < e.buses.size(); ++i) { idsBus.push_back (e.buses[i]->busId); noeudsBus.push_back (busNodes (e.buses[i]->busId)); }
+        CHECK (idsBus.size() >= 3, "T14 au moins trois bus à réorganiser");
+        String doc = "{\"state\":{\"format\":\"ALPHAPROJ\",\"buses\":[";
+        for (size_t i = idsBus.size(); i-- > 0;)
+        {
+            if (i + 1 < idsBus.size()) doc += ",";
+            doc += "{\"id\":\"" + idsBus[i] + "\"}";       // ordre inversé, aucun autre champ déclaré
+        }
+        doc += "]}}";
+        CHECK (cmd (e, "replaceState", doc).isEmpty(), "T14 réorganisation des bus acceptée");
+        CHECK ((int) e.core.state.buses.size() == (int) idsBus.size(), "T14 aucun bus perdu par la réorganisation");
+        for (size_t i = 0; i < idsBus.size(); ++i)
+            CHECK (alphaString (e.core.state.buses[i].id) == idsBus[idsBus.size() - 1 - i], "T14 ordre du modèle inversé");
+        CHECK ((int) e.buses.size() == (int) idsBus.size(), "T14 même nombre d'objets bus côté moteur");
+        for (size_t i = 0; i < idsBus.size(); ++i)
+            CHECK (e.buses[i]->busId == idsBus[idsBus.size() - 1 - i], "T14 ordre du moteur aligné sur le modèle");
+        for (size_t i = 0; i < idsBus.size(); ++i)
+            CHECK (busNodes (idsBus[i]) == noeudsBus[i], "T14 chaque bus a conservé SON objet moteur après réorganisation");
+        // le routage des pistes suit : chaque piste reste câblée sur SON bus
+        for (size_t i = 0; i < e.tracks.size(); ++i)
+        {
+            int k = -1;
+            for (size_t b = 0; b < e.buses.size(); ++b) if (e.buses[b]->busId == e.tracks[i]->busId) k = (int) b;
+            CHECK (k >= 0, "T14 le bus de la piste existe après réorganisation");
+            CHECK (k >= 0 && countConn (e.graph, e.tracks[i]->faderId, e.busHeadOf (e.buses[(size_t) k].get())) == 2,
+                   "T14 piste toujours câblée sur son propre bus (2 canaux)");
+        }
+    }
+    std::printf ("  T14 synchronisation moteur/modèle par identité (pistes, bus, prises) : PASS\n");
+}
+
+
+// T15 — CORRECTIONS POINT 1 §4 : quand les listes du moteur et du modèle
+// divergent (canal retiré du graphe sans commande du modèle, chargement
+// asynchrone), la recopie moteur → modèle et la sauvegarde .alpha restent
+// attachées à l'IDENTITÉ du canal. Vérifié sur les valeurs réelles du modèle
+// (hauteur, verrouillage, périphérique d'entrée, notes MIDI) et après un
+// rechargement complet du fichier.
+static void testEngineModelDivergence (AlphaEngine& e)
+{
+    auto modelIndex = [&e] (const String& id) -> int {
+        for (size_t i = 0; i < e.core.state.tracks.size(); ++i)
+            if (alphaString (e.core.state.tracks[i].id) == id) return (int) i;
+        return -1;
+    };
+    auto engineIndex = [&e] (const String& id) -> int {
+        for (size_t i = 0; i < e.tracks.size(); ++i) if (e.tracks[i]->id == id) return (int) i;
+        return -1;
+    };
+
+    e.graph.prepareToPlay (e.sr(), 512);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"A\",\"channelType\":\"instrument\"}").isEmpty(), "T15 piste A créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"B\",\"channelType\":\"audio\"}").isEmpty(), "T15 piste B créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"C\",\"channelType\":\"instrument\"}").isEmpty(), "T15 piste C créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"D\",\"channelType\":\"instrument\"}").isEmpty(), "T15 piste D créée");
+    CHECK (cmd (e, "setMidiNotes", "{\"trackIndex\":0,\"notes\":[{\"startBars\":1.0,\"lenBars\":0.5,\"pitch\":60,\"velocity\":100,\"on\":true}]}").isEmpty(), "T15 note de A");
+    CHECK (cmd (e, "setMidiNotes", "{\"trackIndex\":2,\"notes\":[{\"startBars\":1.0,\"lenBars\":0.5,\"pitch\":72,\"velocity\":100,\"on\":true}]}").isEmpty(), "T15 note de C");
+    CHECK (cmd (e, "setMidiNotes", "{\"trackIndex\":3,\"notes\":[{\"startBars\":1.0,\"lenBars\":0.5,\"pitch\":84,\"velocity\":100,\"on\":true}]}").isEmpty(), "T15 note de D");
+    CHECK ((int) e.core.state.tracks.size() == 4 && (int) e.tracks.size() == 4, "T15 quatre canaux des deux côtés");
+
+    const String idA = e.tracks[0]->id, idB = e.tracks[1]->id, idC = e.tracks[2]->id, idD = e.tracks[3]->id;
+    // propriétés du modèle NON portées par le moteur : seule l'entrée du canal
+    // identifié peut les conserver.
+    for (size_t i = 0; i < e.core.state.tracks.size(); ++i)
+    {
+        e.core.state.tracks[i].height = 70.0 + 10.0 * (double) i;
+        e.core.state.tracks[i].locked = (i % 2 == 0);
+        e.core.state.tracks[i].inputDevice = "Entrees " + std::to_string (i);
+        e.core.state.tracks[i].transposeSemitones = (int) i;
+    }
+    const double hA = 70.0, hC = 90.0, hD = 100.0;
+
+    // ---- 1. divergence réelle : le canal B est retiré du moteur sans commande
+    e.removeTrack (e.tracks[1].get());
+    CHECK ((int) e.tracks.size() == 3 && (int) e.core.state.tracks.size() == 4, "T15 listes divergentes (moteur 3 / modèle 4)");
+    e.syncCoreFromEngine ("T15 divergence");
+    CHECK ((int) e.core.state.tracks.size() == 3, "T15 modèle resynchronisé sur le moteur");
+    {
+        const int mA = modelIndex (idA), mC = modelIndex (idC), mD = modelIndex (idD);
+        CHECK (mA == 0 && mC == 1 && mD == 2 && modelIndex (idB) < 0, "T15 identité et ordre du modèle corrects");
+        CHECK (mA >= 0 && std::abs (e.core.state.tracks[(size_t) mA].height - hA) < 1.0e-9, "T15 A a gardé SA hauteur");
+        CHECK (mC >= 0 && std::abs (e.core.state.tracks[(size_t) mC].height - hC) < 1.0e-9, "T15 C a gardé SA hauteur (pas celle de B)");
+        CHECK (mD >= 0 && std::abs (e.core.state.tracks[(size_t) mD].height - hD) < 1.0e-9, "T15 D a gardé SA hauteur (pas celle de C)");
+        CHECK (mC >= 0 && e.core.state.tracks[(size_t) mC].inputDevice == "Entrees 2", "T15 C a gardé SON périphérique d'entrée");
+        CHECK (mD >= 0 && e.core.state.tracks[(size_t) mD].inputDevice == "Entrees 3", "T15 D a gardé SON périphérique d'entrée");
+        CHECK (mA >= 0 && e.core.state.tracks[(size_t) mA].locked && mC >= 0 && e.core.state.tracks[(size_t) mC].locked
+              && mD >= 0 && ! e.core.state.tracks[(size_t) mD].locked, "T15 verrouillages restés sur leur canal");
+        CHECK (mC >= 0 && e.core.state.tracks[(size_t) mC].transposeSemitones == 2
+              && mD >= 0 && e.core.state.tracks[(size_t) mD].transposeSemitones == 3, "T15 transpositions restées sur leur canal");
+        CHECK (mA >= 0 && ! e.core.state.tracks[(size_t) mA].midiNotes.empty()
+              && e.core.state.tracks[(size_t) mA].midiNotes[0].pitch == 60, "T15 note de A intacte");
+        CHECK (mC >= 0 && ! e.core.state.tracks[(size_t) mC].midiNotes.empty()
+              && e.core.state.tracks[(size_t) mC].midiNotes[0].pitch == 72, "T15 note de C intacte");
+        CHECK (mD >= 0 && ! e.core.state.tracks[(size_t) mD].midiNotes.empty()
+              && e.core.state.tracks[(size_t) mD].midiNotes[0].pitch == 84, "T15 note de D intacte");
+    }
+
+    // ---- 2. réalignement du moteur sur le modèle resynchronisé
+    e.applyCoreState (true);
+    CHECK ((int) e.tracks.size() == 3, "T15 moteur réaligné sur trois canaux");
+    CHECK (engineIndex (idA) == 0 && engineIndex (idC) == 1 && engineIndex (idD) == 2, "T15 ordre du moteur = ordre du modèle");
+    CHECK (std::abs (e.core.state.tracks[1].height - hC) < 1.0e-9, "T15 hauteur de C conservée après réalignment");
+
+    // ---- 3. sauvegarde puis rechargement réel du .alpha
+    {
+        const File f = File::getSpecialLocation (File::tempDirectory).getChildFile ("alpha-t15-identity.alpha");
+        f.deleteFile();
+        CHECK (e.saveProject (f), "T15 projet .alpha enregistré après divergence");
+        CHECK (f.existsAsFile() && f.getSize() > 0, "T15 fichier .alpha réellement écrit");
+        CHECK (cmd (e, "addTrack", "{\"name\":\"E\",\"channelType\":\"audio\"}").isEmpty(), "T15 canal ajouté après la sauvegarde");
+        CHECK (e.loadProject (f).isEmpty(), "T15 projet .alpha rechargé");
+        CHECK ((int) e.tracks.size() == 3 && engineIndex (idA) == 0 && engineIndex (idC) == 1 && engineIndex (idD) == 2,
+               "T15 les trois canaux rechargés avec leurs identifiants");
+        const int mC = modelIndex (idC), mD = modelIndex (idD);
+        CHECK (mC >= 0 && std::abs (e.core.state.tracks[(size_t) mC].height - hC) < 1.0e-9
+              && mD >= 0 && std::abs (e.core.state.tracks[(size_t) mD].height - hD) < 1.0e-9,
+               "T15 hauteurs rechargées sur le BON canal");
+        CHECK (mC >= 0 && e.core.state.tracks[(size_t) mC].midiNotes.size() == 1
+              && e.core.state.tracks[(size_t) mC].midiNotes[0].pitch == 72, "T15 note de C rechargée sur C");
+        CHECK (mD >= 0 && e.core.state.tracks[(size_t) mD].midiNotes.size() == 1
+              && e.core.state.tracks[(size_t) mD].midiNotes[0].pitch == 84, "T15 note de D rechargée sur D");
+        CHECK (engineIndex (idC) >= 0 && (int) e.tracks[(size_t) engineIndex (idC)]->midiNotes.size() == 1
+              && e.tracks[(size_t) engineIndex (idC)]->midiNotes[0].pitch == 72, "T15 note de C chargée dans le moteur de C");
+        f.deleteFile();
+    }
+
+    // ---- 4. bus : divergence du même type côté bus
+    {
+        CHECK ((int) e.buses.size() >= 4 && (int) e.core.state.buses.size() >= 4, "T15 au moins quatre bus");
+        const String bus0 = e.buses[0]->busId, bus2 = e.buses[2]->busId, bus3 = e.buses[3]->busId;
+        const String nom0 = e.buses[0]->name, nom2 = e.buses[2]->name, nom3 = e.buses[3]->name;
+        e.removeBus (e.buses[1].get());     // retrait moteur seul
+        CHECK ((int) e.buses.size() + 1 == (int) e.core.state.buses.size(), "T15 bus divergents (moteur/modèle)");
+        e.syncCoreFromEngine ("T15 divergence bus");
+        CHECK ((int) e.core.state.buses.size() == 3, "T15 modèle de bus resynchronisé");
+        CHECK (alphaString (e.core.state.buses[0].id) == bus0 && alphaString (e.core.state.buses[0].name) == nom0,
+               "T15 bus 1 intact");
+        CHECK (alphaString (e.core.state.buses[1].id) == bus2 && alphaString (e.core.state.buses[1].name) == nom2,
+               "T15 bus 3 a gardé SON identité et SON nom");
+        CHECK (alphaString (e.core.state.buses[2].id) == bus3 && alphaString (e.core.state.buses[2].name) == nom3,
+               "T15 bus 4 a gardé SON identité et SON nom");
+        e.applyCoreState (true);
+        CHECK ((int) e.buses.size() == 3 && e.buses[1]->busId == bus2 && e.buses[2]->busId == bus3,
+               "T15 moteur de bus réaligné par identité");
+    }
+    std::printf ("  T15 divergence moteur/modèle et .alpha (identité des canaux) : PASS\n");
+}
+
+
+// T16 — CORRECTIONS POINT 1 (persistance .alpha) : un aller/retour
+// enregistrement/fermeture/rechargement .alpha conserve TOUT l'état réel des
+// canaux (notes MIDI, automation, FX, disposition, verrouillage, quick
+// controls, départs, dossiers, bus) ainsi que les instantanés de mixage, et un
+// .alpha produit par une version antérieure (sans état embarqué) se charge
+// toujours. Vérifié sur les valeurs réelles du modèle après rechargement.
+static void testAlphaPersistence (AlphaEngine& e)
+{
+    auto mi = [&e] (const String& id) -> int {
+        for (size_t i = 0; i < e.core.state.tracks.size(); ++i)
+            if (alphaString (e.core.state.tracks[i].id) == id) return (int) i;
+        return -1;
+    };
+    auto ei = [&e] (const String& id) -> int {
+        for (size_t i = 0; i < e.tracks.size(); ++i) if (e.tracks[i]->id == id) return (int) i;
+        return -1;
+    };
+
+    e.graph.prepareToPlay (e.sr(), 512);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"Dossier Chant\",\"channelType\":\"folder\"}").isEmpty(), "T16 dossier créé");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"Chant\",\"channelType\":\"audio\"}").isEmpty(), "T16 piste audio créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"Clavier\",\"channelType\":\"instrument\"}").isEmpty(), "T16 piste instrument créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"Retour\",\"channelType\":\"group\"}").isEmpty(), "T16 piste groupe créée");
+    CHECK ((int) e.core.state.tracks.size() == 4, "T16 quatre canaux au modèle");
+    const String idDossier = e.tracks[0]->id, idChant = e.tracks[1]->id,
+                 idClavier = e.tracks[2]->id, idRetour = e.tracks[3]->id;
+
+    // organisation, routage et départ auxiliaire
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":1,\"parent\":\"" + idDossier + "\"}").isEmpty(), "T16 piste rangée dans le dossier");
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":2,\"outputTrackId\":\"" + idRetour + "\"}").isEmpty(), "T16 clavier routé vers le groupe");
+    CHECK (cmd (e, "addBus", "{\"name\":\"Bus Repet\",\"channelType\":\"group\",\"volumeDb\":-3.5}").isEmpty(), "T16 bus ajouté");
+    const String idBusRepet = alphaString (e.core.state.buses.back().id);
+    CHECK (cmd (e, "addSend", "{\"index\":1,\"targetId\":\"" + idRetour + "\",\"db\":-7.5,\"preFader\":true}").isEmpty(), "T16 départ pré-fader vers le groupe");
+    CHECK (cmd (e, "addSend", "{\"index\":1,\"busId\":\"" + idBusRepet + "\",\"db\":-9.0}").isEmpty(), "T16 départ vers le bus ajouté");
+
+    // contenu musical, automation et FX réels
+    CHECK (cmd (e, "setMidiNotes", "{\"trackIndex\":2,\"notes\":[{\"startBars\":1.0,\"lenBars\":0.5,\"pitch\":60,\"velocity\":100,\"on\":true},{\"startBars\":2.0,\"lenBars\":0.75,\"pitch\":67,\"velocity\":88,\"on\":true}]}").isEmpty(), "T16 deux notes MIDI");
+    CHECK (cmd (e, "setAutomation", "{\"index\":1,\"param\":\"Volume\",\"points\":[[1.0,-6.0],[3.0,-13.5]]}").isEmpty(), "T16 courbe d'automation");
+    CHECK (cmd (e, "setFx", "{\"index\":1,\"eqEnabled\":true}").isEmpty(), "T16 EQ activé");
+    CHECK (cmd (e, "setFx", "{\"index\":1,\"band\":2,\"field\":\"freq\",\"value\":1250.0}").isEmpty(), "T16 fréquence EQ");
+    CHECK (cmd (e, "setFx", "{\"index\":1,\"band\":2,\"field\":\"gainDb\",\"value\":-4.5}").isEmpty(), "T16 gain EQ");
+
+    // disposition, verrouillage et quick control
+    CHECK (cmd (e, "setTrackLayout", "{\"index\":0,\"height\":120.0,\"visible\":true,\"locked\":true}").isEmpty(), "T16 disposition du dossier");
+    CHECK (cmd (e, "setTrackLayout", "{\"index\":1,\"height\":88.0,\"frozen\":true}").isEmpty(), "T16 disposition de la piste");
+    CHECK (cmd (e, "setQuickControl", "{\"index\":1,\"slot\":2,\"target\":\"Insert 1\",\"param\":\"Cutoff\",\"label\":\"Cutoff\",\"assigned\":true}").isEmpty(), "T16 quick control affecté");
+    CHECK (cmd (e, "setTrack", "{\"index\":1,\"field\":\"volumeDb\",\"value\":-4.0}").isEmpty(), "T16 niveau de la piste");
+    CHECK (cmd (e, "setTrack", "{\"index\":2,\"field\":\"volumeDb\",\"value\":-11.0}").isEmpty(), "T16 niveau du clavier");
+
+    // instantané de mixage pris AVANT une modification volontaire
+    CHECK (cmd (e, "storeSnapshot", "{\"name\":\"Mix couplet\"}").isEmpty(), "T16 instantané mémorisé");
+    CHECK ((int) e.core.state.snapshots.size() == 1, "T16 un instantané au modèle");
+    CHECK (cmd (e, "setTrack", "{\"index\":1,\"field\":\"volumeDb\",\"value\":-1.5}").isEmpty(), "T16 niveau modifié après l'instantané");
+
+    const File f = File::getSpecialLocation (File::tempDirectory).getChildFile ("alpha-t16-persistance.alpha");
+    f.deleteFile();
+    CHECK (e.saveProject (f), "T16 projet .alpha enregistré");
+    CHECK (f.existsAsFile() && f.getSize() > 0, "T16 fichier .alpha réellement écrit");
+    const String contenu = f.loadFileAsString();
+    CHECK (contenu.contains ("<STATE>") && contenu.contains ("Mix couplet") && contenu.contains ("Clavier"),
+           "T16 l'état intégral du projet est embarqué dans le .alpha");
+
+    // ---- fermeture/réouverture : tout doit revenir sur le BON canal
+    CHECK (cmd (e, "addTrack", "{\"name\":\"Piste apres sauvegarde\",\"channelType\":\"audio\"}").isEmpty(), "T16 canal ajouté après la sauvegarde");
+    CHECK (cmd (e, "setTrack", "{\"index\":0,\"field\":\"volumeDb\",\"value\":0.0}").isEmpty(), "T16 niveau modifié après la sauvegarde");
+    CHECK (e.loadProject (f).isEmpty(), "T16 projet .alpha rechargé sans média manquant");
+    CHECK ((int) e.tracks.size() == 4 && (int) e.core.state.tracks.size() == 4, "T16 quatre canaux rechargés (celui d'après sauvegarde a disparu)");
+    CHECK (ei (idDossier) == 0 && ei (idChant) == 1 && ei (idClavier) == 2 && ei (idRetour) == 3, "T16 identifiants et ordre rechargés");
+    {
+        const int mD = mi (idDossier), mC = mi (idChant), mK = mi (idClavier), mR = mi (idRetour);
+        CHECK (mD >= 0 && mC >= 0 && mK >= 0 && mR >= 0, "T16 les quatre canaux existent au modèle");
+        CHECK (mC >= 0 && alphaString (e.core.state.tracks[(size_t) mC].parent) == idDossier, "T16 appartenance au dossier rechargée");
+        CHECK (mK >= 0 && alphaString (e.core.state.tracks[(size_t) mK].outputTrackId) == idRetour, "T16 routage vers le groupe rechargé");
+        CHECK (mD >= 0 && std::abs (e.core.state.tracks[(size_t) mD].height - 120.0) < 1.0e-9
+              && e.core.state.tracks[(size_t) mD].locked, "T16 disposition et verrou du dossier rechargés");
+        CHECK (mC >= 0 && std::abs (e.core.state.tracks[(size_t) mC].height - 88.0) < 1.0e-9
+              && e.core.state.tracks[(size_t) mC].frozen, "T16 disposition et gel de la piste rechargés");
+        CHECK (mC >= 0 && e.core.state.tracks[(size_t) mC].quickControls[2].param == "Cutoff"
+              && e.core.state.tracks[(size_t) mC].quickControls[2].assigned, "T16 quick control rechargé sur son canal");
+        CHECK (mK >= 0 && (int) e.core.state.tracks[(size_t) mK].midiNotes.size() == 2
+              && e.core.state.tracks[(size_t) mK].midiNotes[0].pitch == 60
+              && e.core.state.tracks[(size_t) mK].midiNotes[1].pitch == 67, "T16 notes MIDI rechargées sur le clavier");
+        CHECK (mC >= 0 && (int) e.core.state.tracks[(size_t) mC].automation.size() == 1
+              && e.core.state.tracks[(size_t) mC].automation[0].param == "Volume"
+              && (int) e.core.state.tracks[(size_t) mC].automation[0].points.size() == 2
+              && std::abs (e.core.state.tracks[(size_t) mC].automation[0].points[1].value - (-13.5)) < 1.0e-9,
+               "T16 courbe d'automation rechargée");
+        CHECK (mC >= 0 && e.core.state.tracks[(size_t) mC].fx.eqEnabled
+              && std::abs (e.core.state.tracks[(size_t) mC].fx.eq[2].freq - 1250.0) < 1.0e-6
+              && std::abs (e.core.state.tracks[(size_t) mC].fx.eq[2].gainDb - (-4.5)) < 1.0e-9, "T16 état FX rechargé");
+        CHECK (mC >= 0 && std::abs (e.core.state.tracks[(size_t) mC].volumeDb - (-1.5)) < 1.0e-9, "T16 dernier niveau enregistré rechargé");
+        CHECK (mC >= 0 && (int) e.core.state.tracks[(size_t) mC].sends.size() == 2, "T16 deux départs rechargés");
+        if (mC >= 0 && e.core.state.tracks[(size_t) mC].sends.size() == 2)
+        {
+            const auto& s0 = e.core.state.tracks[(size_t) mC].sends[0];
+            const auto& s1 = e.core.state.tracks[(size_t) mC].sends[1];
+            CHECK (s0.preFader && s0.targetId == idRetour.toStdString() && std::abs (s0.db - (-7.5)) < 1.0e-9,
+                   "T16 départ pré-fader vers le groupe rechargé avec sa cible stable");
+            CHECK (s1.busId == idBusRepet && std::abs (s1.db - (-9.0)) < 1.0e-9, "T16 départ vers le bus rechargé avec son bus stable");
+        }
+    }
+    // bus et instantané de mixage
+    {
+        int ib = -1;
+        for (size_t k = 0; k < e.core.state.buses.size(); ++k) if (alphaString (e.core.state.buses[k].id) == idBusRepet) ib = (int) k;
+        CHECK (ib >= 0, "T16 bus ajouté retrouvé par son identité");
+        CHECK (ib >= 0 && alphaString (e.core.state.buses[(size_t) ib].name) == "Bus Repet"
+              && std::abs (e.core.state.buses[(size_t) ib].volumeDb - (-3.5)) < 1.0e-9, "T16 nom et niveau du bus rechargés");
+        int eb = -1;
+        for (size_t k = 0; k < e.buses.size(); ++k) if (e.buses[k]->busId == idBusRepet) eb = (int) k;
+        CHECK (eb >= 0 && e.buses[(size_t) eb]->name == "Bus Repet", "T16 bus recréé côté moteur avec son identité");
+        CHECK ((int) e.core.state.snapshots.size() == 1
+              && alphaString (e.core.state.snapshots[0].name) == "Mix couplet", "T16 instantané de mixage rechargé");
+        // le rappel de l'instantané rechargé remet réellement le niveau d'avant
+        CHECK (cmd (e, "recallSnapshot", "{\"name\":\"Mix couplet\"}").isEmpty(), "T16 instantané rappelé après rechargement");
+        const int mC = mi (idChant);
+        CHECK (mC >= 0 && std::abs (e.core.state.tracks[(size_t) mC].volumeDb - (-4.0)) < 1.0e-9,
+               "T16 rappel de l'instantané rechargé : niveau d'origine restauré sur le bon canal");
+    }
+    f.deleteFile();
+
+    // ---- compatibilité ascendante : .alpha d'une version antérieure (sans état embarqué)
+    {
+        const File legacy = File::getSpecialLocation (File::tempDirectory).getChildFile ("alpha-t16-ancien.alpha");
+        legacy.replaceWithText (String (
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<ALPHAPROJECT bpm=\"100.0\" master=\"-2.0\">\n"
+            "  <TRACK name=\"Ancien dossier\" colour=\"ffe0a53a\" vol=\"-6.0\" pan=\"0.0\" mute=\"0\" solo=\"0\" arm=\"0\""
+            " bus=\"0\" send=\"0.0\" id=\"legacy_folder\" type=\"folder\" mono=\"0\" phase=\"0\" out=\"Bus A\" outTrackId=\"\""
+            " parent=\"\" midich=\"1\" inch=\"0\" busId=\"\"/>\n"
+            "  <TRACK name=\"Ancienne piste\" colour=\"ff4ea3e6\" vol=\"-8.5\" pan=\"0.25\" mute=\"0\" solo=\"1\" arm=\"0\""
+            " bus=\"0\" send=\"0.0\" id=\"legacy_track\" type=\"audio\" mono=\"1\" phase=\"0\" out=\"Bus A\" outTrackId=\"\""
+            " parent=\"legacy_folder\" midich=\"1\" inch=\"2\" busId=\"\">\n"
+            "    <SEND bus=\"0\" db=\"-5.0\" pre=\"1\" on=\"1\" tgt=\"-1\" tgtId=\"\" busId=\"\"/>\n"
+            "  </TRACK>\n"
+            "  <BUS id=\"legacy_bus\" name=\"Ancien bus\" vol=\"-3.0\" pan=\"0.0\" mute=\"0\" solo=\"0\" mono=\"0\""
+            " outDev=\"Sortie principale\" outCh=\"0\"/>\n"
+            "</ALPHAPROJECT>\n"));
+        CHECK (e.loadProject (legacy).isEmpty(), "T16 ancien .alpha (sans état embarqué) chargé");
+        CHECK ((int) e.tracks.size() == 2, "T16 deux pistes de l'ancien fichier");
+        CHECK (ei ("legacy_folder") == 0 && ei ("legacy_track") == 1, "T16 identifiants de l'ancien fichier conservés");
+        const int mF = mi ("legacy_folder"), mT = mi ("legacy_track");
+        CHECK (mF >= 0 && alphaString (e.core.state.tracks[(size_t) mF].channelType) == "folder", "T16 type dossier de l'ancien fichier");
+        CHECK (mT >= 0 && alphaString (e.core.state.tracks[(size_t) mT].parent) == "legacy_folder", "T16 hiérarchie de l'ancien fichier");
+        CHECK (mT >= 0 && e.core.state.tracks[(size_t) mT].mono && e.core.state.tracks[(size_t) mT].inputChannel == 2
+              && std::abs (e.core.state.tracks[(size_t) mT].pan - 0.25) < 1.0e-9
+              && e.core.state.tracks[(size_t) mT].solo, "T16 propriétés de canal de l'ancien fichier");
+        CHECK (mT >= 0 && (int) e.core.state.tracks[(size_t) mT].sends.size() == 1
+              && e.core.state.tracks[(size_t) mT].sends[0].preFader, "T16 départ de l'ancien fichier");
+        int lb = -1;
+        for (size_t k = 0; k < e.core.state.buses.size(); ++k) if (alphaString (e.core.state.buses[k].id) == "legacy_bus") lb = (int) k;
+        CHECK (lb >= 0 && alphaString (e.core.state.buses[(size_t) lb].name) == "Ancien bus", "T16 bus de l'ancien fichier");
+        CHECK (std::abs (e.core.state.bpm - 100.0) < 1.0e-9, "T16 tempo de l'ancien fichier");
+        // ré-enregistré, l'ancien projet devient un .alpha complet (montée de version)
+        const File upgrade = File::getSpecialLocation (File::tempDirectory).getChildFile ("alpha-t16-migre.alpha");
+        upgrade.deleteFile();
+        CHECK (e.saveProject (upgrade), "T16 ancien projet ré-enregistré");
+        CHECK (upgrade.loadFileAsString().contains ("<STATE>"), "T16 le ré-enregistrement embarque l'état intégral");
+        CHECK (e.loadProject (upgrade).isEmpty(), "T16 projet migré rechargé");
+        CHECK (ei ("legacy_track") == 1 && mi ("legacy_track") >= 0
+              && alphaString (e.core.state.tracks[(size_t) mi ("legacy_track")].parent) == "legacy_folder",
+               "T16 hiérarchie conservée après migration");
+        legacy.deleteFile();
+        upgrade.deleteFile();
+    }
+    std::printf ("  T16 persistance .alpha complète + compatibilité ascendante : PASS\n");
+}
+
+
 int main()
 {
     MessageManager::getInstance();
     {
         { AlphaEngine e; testStructure (e); }
         { AlphaEngine e; testTrackArchitecture (e); }
+        { AlphaEngine e; testReplaceStateIdentity (e); }
+        { AlphaEngine e; testEngineIdentitySync (e); }
+        { AlphaEngine e; testEngineModelDivergence (e); }
+        { AlphaEngine e; testAlphaPersistence (e); }
         { AlphaEngine e; testAudioRealtime (e); }
         { AlphaEngine e; testMultiRecording (e); }
         { AlphaEngine e; testOutputsAndRender (e); }

@@ -3275,6 +3275,17 @@ private:
         const auto& state = p.get ("state");
         if (! state.isObject()) { err = "Document d'interface invalide"; return false; }
         auto next = stateFromJson (state);
+        /* CORRECTIONS POINT 1 (défaut prioritaire) — le chargeur normalise le
+           document SEUL : sur un document partiel, les pistes dont le type
+           n'est pas déclaré y valent « audio » par défaut, si bien que cette
+           normalisation « réparait » — donc effaçait — l'appartenance à un
+           dossier, la destination Groupe/FX et les départs qui sont pourtant
+           valables une fois le projet fusionné. Ces réparations et leurs notes
+           sont mises de côté : la fusion reprend les références DÉCLARÉES
+           telles quelles, puis la normalisation finale (sur l'état complet)
+           valide et publie ce qui est réellement à réparer. */
+        const std::vector<std::string> notesChargeur = next.structureNotes;
+        next.structureNotes.clear();
         const auto keep = [&state] (const char* key) { return ! state.has (key); };
         if (keep ("format"))         next.format       = s.format;
         if (keep ("name"))           next.name         = s.name;
@@ -3325,14 +3336,73 @@ private:
         if (keep ("positionBars"))   next.positionBars = s.positionBars;
         if (keep ("selectedTrack"))  next.selectedTrack = s.selectedTrack;
         if (keep ("closed"))         next.closed       = s.closed;
+        /* CORRECTIONS POINT 1 (défaut prioritaire) — APPARIEMENT PAR
+           IDENTIFIANT STABLE, JAMAIS PAR INDICE. La fusion se faisait par
+           position (next.tracks[i] ← s.tracks[i]) : dès que le document
+           d'interface était réordonné, incomplet ou contenait une nouvelle
+           piste, les propriétés d'une piste (nom, type, dossier, destination,
+           bus, départs, inserts, clips, automation…) étaient versées sur UNE
+           AUTRE piste, puis les références ainsi créées étaient « réparées »
+           en perdant réellement la hiérarchie et le routage. Règles :
+             • une entrée du document portant un id est fusionnée avec la piste
+               du projet qui porte LE MÊME id, une seule fois ;
+             • une entrée dont l'id est absent du projet est une NOUVELLE
+               piste : aucune propriété d'une autre piste ne lui est
+               transférée ;
+             • un document ANCIEN entièrement sans identifiant conserve le
+               repli positionnel historique (les ids du projet sont restitués,
+               aucune identité n'est régénérée) ;
+             • une clé PRÉSENTE (même vide) reste une modification volontaire
+               de l'interface ; une clé ABSENTE conserve la valeur du projet. */
+        /* Identifiants fabriqués par le chargeur pour les pistes du document
+           qui n'en portaient pas : comparés après fusion pour ne publier que
+           les réparations réellement restées vraies. */
+        std::vector<std::string> idFabrique;
+        std::vector<char> appariee;
         const auto& tj = state.get ("tracks");
         if (tj.isArray())
-            for (size_t i = 0; i < tj.array.size() && i < next.tracks.size() && i < s.tracks.size(); ++i)
+        {
+            std::map<std::string, size_t> oldById;
+            for (size_t i = 0; i < s.tracks.size(); ++i)
+                if (! s.tracks[i].id.empty() && oldById.find (s.tracks[i].id) == oldById.end())
+                    oldById.emplace (s.tracks[i].id, i);
+            std::vector<char> used (s.tracks.size(), 0);
+            idFabrique.resize (next.tracks.size());
+            for (size_t i = 0; i < next.tracks.size(); ++i) idFabrique[i] = next.tracks[i].id;
+            appariee.assign (next.tracks.size(), 0);   // entrée fusionnée avec une piste du projet
+            bool documentSansId = true;
+            for (const auto& e : tj.array)
+                if (e.isObject() && ! jString (e, "id").empty()) { documentSansId = false; break; }
+            for (size_t i = 0; i < tj.array.size() && i < next.tracks.size(); ++i)
             {
                 const auto& e = tj.array[i];
                 if (! e.isObject()) continue;
+                const std::string docId = jString (e, "id");
+                long long src = -1;
+                if (! docId.empty())
+                {
+                    const auto it = oldById.find (docId);
+                    if (it != oldById.end() && ! used[it->second])
+                    {
+                        src = static_cast<long long> (it->second);
+                        used[it->second] = 1;
+                    }
+                }
+                else if (documentSansId && i < s.tracks.size() && ! used[i])
+                {
+                    /* Ancien document SANS AUCUN identifiant : repli
+                       positionnel historique (les deux listes étaient alors
+                       parcourues ensemble). Aucune piste du projet n'est
+                       perdue : celles que le document ne liste pas sont
+                       conservées plus bas. */
+                    src = static_cast<long long> (i);
+                    used[i] = 1;
+                }
                 auto& nt = next.tracks[i];
-                const auto& ot = s.tracks[i];
+                if (src >= 0)
+                {
+                appariee[i] = 1;
+                const auto& ot = s.tracks[static_cast<size_t> (src)];
                 const auto keepT = [&e] (const char* key) { return ! e.has (key); };
                 if (keepT ("id"))                nt.id                = ot.id;
                 if (keepT ("name"))              nt.name              = ot.name;
@@ -3365,19 +3435,167 @@ private:
                 if (keepT ("frozen"))            nt.frozen            = ot.frozen;
                 if (keepT ("locked"))            nt.locked            = ot.locked;
                 if (keepT ("transposeSemitones")) nt.transposeSemitones = ot.transposeSemitones;
-                /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 2) —
-                   défaut réel : les références STABLES n'étaient pas dans la
-                   fusion par présence de clé. Un document d'interface partiel
-                   (sans « parent » ni « outputTrackId ») réinitialisait donc
-                   l'appartenance aux dossiers et la destination Groupe/FX de
-                   toutes les pistes à chaque commit — la hiérarchie et le
-                   routage disparaissaient sans erreur. */
                 if (keepT ("parent"))            nt.parent            = ot.parent;
                 if (keepT ("outputTrackId"))     nt.outputTrackId     = ot.outputTrackId;
                 if (keepT ("busId"))             nt.busId             = ot.busId;
                 if (keepT ("delaySamples"))      nt.delaySamples      = ot.delaySamples;
+                }
+                /* Références structurelles DÉCLARÉES par le document : reprises
+                   telles quelles (une clé présente, même vide, est une
+                   intention réelle de l'interface). La normalisation du
+                   document seul les avait effacées à tort ; c'est la
+                   normalisation finale, sur l'état fusionné complet, qui les
+                   valide réellement (existence, type sommable, boucles,
+                   capacité du dossier) et publie ses réparations. */
+                if (e.has ("parent"))        nt.parent        = jString (e, "parent");
+                if (e.has ("outputTrackId")) nt.outputTrackId = jString (e, "outputTrackId");
+                if (e.has ("busId"))         nt.busId         = jString (e, "busId");
+                else if (e.has ("bus"))      nt.busId.clear();   // l'indice déclaré fait foi
+                if (e.has ("sends"))         nt.sends         = sendsFromJson (e.get ("sends"));
                 nt.syncChannelFlags();
             }
+            /* Document INCOMPLET : les pistes du projet que le document ne
+               liste pas sont CONSERVÉES — jamais supprimées en silence (la
+               suppression d'une piste passe par la commande removeTrack, qui
+               nettoie réellement les références). Elles restent dans leur
+               ordre relatif, après celles du document, et l'écart est publié
+               dans structureNotes. */
+            std::vector<TrackState> absentes;
+            for (size_t i = 0; i < s.tracks.size(); ++i)
+                if (! used[i]) absentes.push_back (s.tracks[i]);
+            if (! absentes.empty())
+            {
+                std::string noms;
+                for (const auto& t : absentes)
+                {
+                    if (! noms.empty()) noms += ", ";
+                    noms += "« " + t.name + " »";
+                }
+                next.structureNotes.push_back ("Document d'interface incomplet : "
+                                               + std::to_string (absentes.size())
+                                               + " piste(s) non listée(s) conservée(s) : " + noms
+                                               + ". La suppression d'une piste passe par la commande removeTrack.");
+                for (const auto& t : absentes) next.tracks.push_back (t);
+            }
+        }
+
+        /* Bus — identité stable préservée à la fusion. Un document ancien qui
+           ne porte pas les ids de bus hérite de l'id du bus de MÊME NOM du
+           projet : sans cela ensureBusIds() (déjà exécuté par stateFromJson)
+           fabriquait un id neuf et chaque piste/départ référencé était
+           réaffecté à un autre bus. Les champs absents du document conservent
+           la valeur du projet, comme pour les pistes. */
+        const auto& bj = state.get ("buses");
+        if (bj.isArray())
+        {
+            /* CORRECTIONS POINT 1 (bus) — appariement PAR IDENTITÉ et non par
+               indice. stateFromJson peut ajouter des bus à la liste du document
+               (projet ancien sans id complété à quatre bus, liste vide remplacée
+               par les bus par défaut) : l'indice i du document ne correspond
+               donc pas toujours à l'indice i de la liste normalisée, et les
+               clés « déclarées » étaient lues sur la mauvaise entrée (un bus
+               héritait des intentions d'un autre, ou perdait une modification
+               volontaire). Chaque bus normalisé est apparié à l'entrée du
+               document qui porte le même id — ou, pour un document qui n'a
+               aucun id de bus, la même entrée de même nom non encore utilisée. */
+            std::vector<bool> entreePrise (bj.array.size(), false);
+            for (size_t k = 0; k < next.buses.size(); ++k)
+            {
+                auto& nb = next.buses[k];
+                int di = -1;
+                if (! nb.id.empty())
+                    for (size_t i = 0; i < bj.array.size() && di < 0; ++i)
+                        if (bj.array[i].isObject() && jString (bj.array[i], "id") == nb.id) di = (int) i;
+                if (di < 0)
+                    for (size_t i = 0; i < bj.array.size() && di < 0; ++i)
+                        if (! entreePrise[i] && bj.array[i].isObject() && jString (bj.array[i], "id").empty()
+                            && jString (bj.array[i], "name", "Bus") == nb.name) di = (int) i;
+                if (di >= 0) entreePrise[static_cast<size_t> (di)] = true;
+
+                if (nb.id.empty())
+                    for (const auto& cand : s.buses)
+                        if (! cand.id.empty() && cand.name == nb.name) { nb.id = cand.id; break; }
+                const BusState* ob = nullptr;
+                for (const auto& cand : s.buses)
+                    if (! nb.id.empty() && cand.id == nb.id) { ob = &cand; break; }
+                if (ob == nullptr)
+                    for (const auto& cand : s.buses)
+                        if (cand.name == nb.name) { ob = &cand; if (nb.id.empty()) nb.id = cand.id; break; }
+                if (ob == nullptr) continue;   // bus réellement nouveau : valeurs du document
+                /* Clés déclarées par l'entrée APPARIÉE (et non par l'entrée de
+                   même indice). Un bus ajouté par la migration n'a aucune entrée
+                   appariée : toutes les valeurs du projet sont conservées. */
+                const JsonValue* doc = di >= 0 ? &bj.array[static_cast<size_t> (di)] : nullptr;
+                const auto keepB = [doc] (const char* key) { return doc == nullptr || ! doc->has (key); };
+                if (keepB ("id"))            nb.id            = ob->id;
+                if (keepB ("name"))          nb.name          = ob->name;
+                if (keepB ("volumeDb"))      nb.volumeDb      = ob->volumeDb;
+                if (keepB ("pan"))           nb.pan           = ob->pan;
+                if (keepB ("mute"))          nb.mute          = ob->mute;
+                if (keepB ("solo"))          nb.solo          = ob->solo;
+                if (keepB ("mono"))          nb.mono          = ob->mono;
+                if (keepB ("channelType"))   nb.channelType   = ob->channelType;
+                if (keepB ("outputDevice"))  nb.outputDevice  = ob->outputDevice;
+                if (keepB ("outputChannel")) nb.outputChannel = ob->outputChannel;
+                if (keepB ("sends"))         nb.sends         = ob->sends;
+                if (keepB ("inserts"))       nb.inserts       = ob->inserts;
+            }
+            /* CORRECTIONS POINT 1 (bus) — document INCOMPLET : les bus du projet
+               que le document ne liste pas sont CONSERVÉS, comme les pistes, et
+               jamais supprimés en silence (la suppression d'un bus passe par la
+               commande removeBus, qui réaffecte réellement les pistes et les
+               départs). Sans cette règle, une interface qui ne publie qu'une
+               partie des bus faisait disparaître les autres et
+               remapTrackReferences() réaffectait leurs pistes au bus 0. */
+            std::vector<BusState> busAbsents;
+            for (const auto& cand : s.buses)
+            {
+                bool liste = false;
+                for (const auto& nb : next.buses)
+                    if ((! cand.id.empty() && nb.id == cand.id) || (cand.id.empty() && nb.name == cand.name))
+                        { liste = true; break; }
+                if (! liste) busAbsents.push_back (cand);
+            }
+            if (! busAbsents.empty())
+            {
+                std::string noms;
+                for (const auto& b : busAbsents)
+                {
+                    if (! noms.empty()) noms += ", ";
+                    noms += "« " + b.name + " »";
+                }
+                next.structureNotes.push_back ("Document d'interface incomplet : "
+                                               + std::to_string (busAbsents.size())
+                                               + " bus non listé(s) conservé(s) : " + noms
+                                               + ". La suppression d'un bus passe par la commande removeBus.");
+                for (const auto& b : busAbsents) next.buses.push_back (b);
+            }
+        }
+
+        /* Aucune référence vers une piste ou un bus supprimé ne subsiste : la
+           fusion peut réintroduire un parent, une destination ou un busId
+           disparu (document incomplet, pistes retirées). La réparation est
+           réelle ET publiée dans structureNotes — jamais silencieuse. Elle est
+           faite ICI, sur l'état fusionné complet (toutes les pistes avec leur
+           type réel, tous les bus du projet), et non sur le document seul. */
+        next.remapTrackReferences();
+        /* Notes du chargeur : seules celles qui restent VRAIES sont publiées.
+           Une régénération d'identifiant concernant une entrée FUSIONNÉE avec
+           une piste du projet ne s'est pas réellement produite (cette piste a
+           retrouvé son identifiant stable) ; celle qui concerne une piste
+           réellement nouvelle est conservée. Les autres notes du chargeur
+           (bus, routage, appartenance) portent sur le document SEUL et sont
+           re-détectées — ou non — par la normalisation finale ci-dessus. */
+        for (const auto& n : notesChargeur)
+        {
+            if (n.find ("Identifiant de piste") == std::string::npos) continue;
+            bool artefact = false;
+            for (size_t i = 0; i < idFabrique.size() && ! artefact; ++i)
+                if (appariee[i] && ! idFabrique[i].empty() && n.find (idFabrique[i]) != std::string::npos)
+                    artefact = true;
+            if (! artefact) next.structureNotes.push_back (n);
+        }
+
         ProjectState::assignMarkerIds (next);   // C4 — après fusion, tout marqueur a un id de session
         s = next;
         s.videoEnabled = false;

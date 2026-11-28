@@ -19,7 +19,7 @@ using namespace juce;
 
 #define TR(s) juce::String(juce::CharPointer_UTF8(s))
 
-static inline const char* const alphaStudioVersion = "0.5.1";
+static inline const char* const alphaStudioVersion = "0.5.2";
 static inline String alphaString (const std::string& s) { return String::fromUTF8 (s.c_str()); }
 static inline std::string alphaStd (const String& s) { return s.toStdString(); }
 static inline String alphaColourToHex (const Colour& c) { return "#" + c.toString().substring (2); }
@@ -1266,6 +1266,23 @@ public:
         return m;
     }
     bool owns (Track* t) const { for (auto& x : tracks) if (x.get() == t) return true; return false; }
+    /* CORRECTIONS POINT 1 §4 — appariement moteur ↔ modèle PAR IDENTITÉ :
+       indice d'une piste / d'un bus du modèle à partir de l'identifiant stable
+       porté par l'objet du moteur (jamais à partir de sa position). */
+    int coreTrackIndexOf (const String& trackId) const
+    {
+        if (trackId.isEmpty()) return -1;
+        for (size_t i = 0; i < core.state.tracks.size(); ++i)
+            if (alphaString (core.state.tracks[i].id) == trackId) return (int) i;
+        return -1;
+    }
+    int coreBusIndexOf (const String& busId) const
+    {
+        if (busId.isEmpty()) return -1;
+        for (size_t i = 0; i < core.state.buses.size(); ++i)
+            if (alphaString (core.state.buses[i].id) == busId) return (int) i;
+        return -1;
+    }
     void setNativeStatus (const String& s) { lastStatus = s; }
     void markDirty() { core.markDirty(); }
 
@@ -1386,8 +1403,30 @@ public:
         outputId = graph.addNode (std::make_unique<IO> (IO::audioOutputNode))->nodeID;
         ioNodesCreated = true;
     }
+    /* CORRECTIONS POINT 1 §4 — voies d'enregistrement détachées AVANT la
+       destruction de l'objet piste. Une voie armée conserve un pointeur brut
+       vers son Track : sans ce détachement, supprimer une piste pendant une
+       prise laissait rebuildConnections() et recordingLaneTrackId() lire un
+       objet libéré (prise perdue pour le canal, adresse libérée déréférencée).
+       L'arrêt de la voie est signalé, le fichier de prise déjà écrit est
+       conservé sur disque. */
+    void detachRecordingLanesOf (Track* t)
+    {
+        for (size_t i = recLanes.size(); i-- > 0;)
+        {
+            if (recLanes[i].track != t) continue;
+            if (recLanes[i].proc != nullptr) recLanes[i].proc->stop();
+            graph.removeNode (recLanes[i].id);
+            const File prise = recLanes[i].file;
+            recLanes.erase (recLanes.begin() + (long) i);
+            lastStatus = TR ("Piste supprimée pendant l'enregistrement : voie arrêtée, prise ")
+                       + prise.getFileName() + TR (" conservée sur disque.");
+        }
+        if (recTrack == t) recTrack = recLanes.empty() ? nullptr : recLanes.front().track;
+    }
     void removeTrack (Track* t)
     {
+        detachRecordingLanesOf (t);
         for (size_t i = 0; i < tracks.size(); ++i)
             if (tracks[i].get() == t)
             {
@@ -1925,9 +1964,23 @@ public:
            d'entrée). Désormais TOUTES les pistes armées du modèle
            enregistrent simultanément, chacune depuis sa propre paire
            d'entrée physique vers son propre fichier. */
+        /* CORRECTIONS POINT 1 §4 — les pistes armées sont sélectionnées par
+           identité (arm du modèle ↔ id du moteur) : armer une piste du milieu
+           enregistre bien CETTE piste, même si les listes divergent. */
         std::vector<Track*> armed;
-        for (size_t i = 0; i < core.state.tracks.size() && i < tracks.size(); ++i)
-            if (core.state.tracks[i].arm) armed.push_back (tracks[i].get());
+        for (size_t i = 0; i < core.state.tracks.size(); ++i)
+        {
+            if (! core.state.tracks[i].arm) continue;
+            const String id = alphaString (core.state.tracks[i].id);
+            if (id.isNotEmpty())
+            {
+                for (auto& t : tracks) if (t->id == id) armed.push_back (t.get());
+            }
+            else if (i < tracks.size())   // ancien objet natif sans identifiant
+            {
+                armed.push_back (tracks[i].get());
+            }
+        }
         if (target != nullptr && owns (target) && std::find (armed.begin(), armed.end(), target) == armed.end())
             armed.insert (armed.begin(), target);
         if (armed.empty() && ! tracks.empty()) armed.push_back (tracks.front().get());
@@ -2188,6 +2241,81 @@ public:
     }
 
     //-------------------------------------------------------------- projet / médias
+    /* CORRECTIONS POINT 1 §4 — synchronisation PAR IDENTITÉ du moteur sur le
+       modèle. Avant : la liste du moteur suivait le modèle au NOMBRE d'éléments
+       (les objets excédants étaient détruits EN FIN de liste) puis les objets
+       survivants étaient ré-étiquetés PAR INDICE. Supprimer ou déplacer un
+       canal au milieu de la liste laissait donc l'état propre à chaque objet
+       du moteur — instances de greffons insérées, nœuds de prise pré-fader,
+       voies d'enregistrement armées — attaché à UN AUTRE canal, et pouvait
+       détruire l'objet d'un canal qui existe toujours dans le projet.
+       Désormais : les objets dont l'identifiant a disparu du modèle sont
+       retirés, ceux du modèle sont remis dans l'ordre réel, et seuls les
+       identifiants nouveaux créent un objet (les nœuds du graphe ne sont pas
+       déplacés, rebuildConnections() recâble ensuite). */
+    void reconcileTracksWithCore()
+    {
+        for (size_t i = tracks.size(); i-- > 0;)
+        {
+            const String id = tracks[i]->id;
+            bool existe = false;
+            for (const auto& cs : core.state.tracks) if (alphaString (cs.id) == id) { existe = true; break; }
+            if (! existe) removeTrack (tracks[i].get());
+        }
+        for (const auto& cs : core.state.tracks)
+        {
+            const String id = alphaString (cs.id);
+            bool present = false;
+            for (auto& t : tracks) if (t->id == id) { present = true; break; }
+            if (present) continue;
+            Track* neuf = createTrack();
+            /* identifiant provisoire non ambigu : il ne peut pas être confondu
+               avec un identifiant du modèle pendant la remise en ordre. */
+            if (neuf != nullptr) neuf->id = "pending_" + id;
+        }
+        for (size_t cible = 0; cible < core.state.tracks.size() && cible < tracks.size(); ++cible)
+        {
+            const String id = alphaString (core.state.tracks[cible].id);
+            int actuel = -1;
+            for (size_t k = 0; k < tracks.size(); ++k) if (tracks[k]->id == id) { actuel = (int) k; break; }
+            if (actuel < 0 || (size_t) actuel == cible) continue;
+            std::unique_ptr<Track> deplace = std::move (tracks[(size_t) actuel]);
+            tracks.erase (tracks.begin() + actuel);
+            tracks.insert (tracks.begin() + (long) cible, std::move (deplace));
+        }
+        while (tracks.size() > core.state.tracks.size()) removeTrack (tracks.back().get());
+    }
+    void reconcileBusesWithCore()
+    {
+        for (size_t i = buses.size(); i-- > 0;)
+        {
+            const String id = buses[i]->busId;
+            bool existe = false;
+            for (const auto& cb : core.state.buses) if (alphaString (cb.id) == id) { existe = true; break; }
+            if (! existe) removeBus (buses[i].get());
+        }
+        for (const auto& cb : core.state.buses)
+        {
+            const String id = alphaString (cb.id);
+            bool present = false;
+            for (auto& b : buses) if (b->busId == id) { present = true; break; }
+            if (present) continue;
+            Bus* neuf = createBus();
+            if (neuf != nullptr) neuf->busId = "pending_" + id;
+        }
+        for (size_t cible = 0; cible < core.state.buses.size() && cible < buses.size(); ++cible)
+        {
+            const String id = alphaString (core.state.buses[cible].id);
+            int actuel = -1;
+            for (size_t k = 0; k < buses.size(); ++k) if (buses[k]->busId == id) { actuel = (int) k; break; }
+            if (actuel < 0 || (size_t) actuel == cible) continue;
+            std::unique_ptr<Bus> deplace = std::move (buses[(size_t) actuel]);
+            buses.erase (buses.begin() + actuel);
+            buses.insert (buses.begin() + (long) cible, std::move (deplace));
+        }
+        while (buses.size() > core.state.buses.size() && ! buses.empty()) removeBus (buses.back().get());
+    }
+
     void applyCoreState (bool structural)
     {
         core.state.videoEnabled = false;
@@ -2204,8 +2332,7 @@ public:
         transport.loopEnd.store (alphaBarsToSamples (core.state.loopEndBars, core.state.bpm, sr()));
         masterDb = (float) core.state.masterDb;
 
-        while (tracks.size() < core.state.tracks.size()) createTrack();
-        while (tracks.size() > core.state.tracks.size()) removeTrack (tracks.back().get());
+        reconcileTracksWithCore();   // CORRECTIONS POINT 1 §4 — par identité
         for (size_t i = 0; i < tracks.size(); ++i)
         {
             const auto& cs = core.state.tracks[i];
@@ -2235,9 +2362,8 @@ public:
             t->sends = cs.sends;
             syncSendNodes (t->sendGains, t->sends);
         }
-        // POINT 1 — le nombre de bus du moteur suit le modèle du projet.
-        while (buses.size() < core.state.buses.size()) createBus();
-        while (buses.size() > core.state.buses.size() && ! buses.empty()) removeBus (buses.back().get());
+        // POINT 1 — les bus du moteur suivent le modèle PAR IDENTITÉ STABLE.
+        reconcileBusesWithCore();
         for (size_t i = 0; i < buses.size() && i < core.state.buses.size(); ++i)
         {
             buses[i]->busId = alphaString (core.state.buses[i].id);   // identité stable du modèle
@@ -2261,13 +2387,19 @@ public:
     void syncClipsFromCore()
     {
         const double bpm = core.state.bpm, rate = sr();
-        for (size_t ti = 0; ti < tracks.size() && ti < core.state.tracks.size(); ++ti)
+        for (size_t ti = 0; ti < tracks.size(); ++ti)
         {
+            /* CORRECTIONS POINT 1 §4 — les clips et les notes MIDI sont lus dans
+               l'entrée du modèle qui porte l'identifiant du canal : un canal ne
+               reçoit plus le contenu audio d'un autre si les listes diffèrent. */
+            const int mi = coreTrackIndexOf (tracks[ti]->id);
+            const int ci = mi >= 0 ? mi : (tracks[ti]->id.isEmpty() && ti < core.state.tracks.size() ? (int) ti : -1);
+            if (ci < 0) continue;
             auto* source = tracks[ti]->source;
             {
                 const SpinLock::ScopedLockType sl (source->lock);
                 source->clips.clear();
-                source->midiNotes = core.state.tracks[ti].midiNotes;
+                source->midiNotes = core.state.tracks[(size_t) ci].midiNotes;
             }
             /* POINT 1 — les canaux sommants (Groupe/FX) sont silencieux par
                architecture : leurs éventuels clips ne sont pas décodés, le
@@ -2275,7 +2407,7 @@ public:
                pistes membres / départs auxiliaires). */
             if (tracks[ti]->channelType == "group" || tracks[ti]->channelType == "fx") { source->publishData(); continue; }
             const SpinLock::ScopedLockType sl (source->lock);
-            for (const auto& cc : core.state.tracks[ti].clips)
+            for (const auto& cc : core.state.tracks[(size_t) ci].clips)
             {
                 const File f = resolveMedia (alphaString (cc.media), effectiveRoot());
                 if (! f.existsAsFile()) continue;
@@ -2297,7 +2429,11 @@ public:
     /* C3 — le modèle recopie aussi les inserts VST3 du graphe vivant.
        loadedInserts : inserts déjà analysés (chargement .alpha, où
        restoreInserts est asynchrone et le graphe pas encore instancié). */
-    void syncCoreFromEngine (const String& label, const std::vector<std::vector<alpha::InsertState>>* loadedInserts = nullptr)
+    /* CORRECTIONS POINT 1 — la construction de l'état du modèle depuis le
+       moteur est séparée de son installation dans le noyau : la sauvegarde
+       .alpha peut ainsi embarquer l'état réel du projet SANS réinitialiser
+       l'historique (resetTo) ni marquer le projet propre. */
+    alpha::ProjectState buildStateFromEngine (const std::vector<std::vector<alpha::InsertState>>* loadedInserts = nullptr) const
     {
         alpha::ProjectState s = core.state;
         s.tracks.clear();
@@ -2317,7 +2453,15 @@ public:
                les champs réels du moteur sont recopiés par-dessus. L'id
                unique de la piste n'est plus écrasé par un id d'index. */
             alpha::TrackState ts;
-            if (ti < core.state.tracks.size()) ts = core.state.tracks[ti];
+            /* CORRECTIONS POINT 1 §4 — la base repart de l'entrée du modèle qui
+               porte le MÊME identifiant (et non de l'entrée à la même position) :
+               les champs non portés par le moteur (disposition, quickControls,
+               routage d'entrée détaillé, références) restent donc attachés à
+               LEUR canal. Le repli positionnel ne sert que pour les objets du
+               moteur dépourvus d'identifiant (création native hors projet). */
+            const int base = coreTrackIndexOf (t->id);
+            if (base >= 0) ts = core.state.tracks[(size_t) base];
+            else if (t->id.isEmpty() && ti < core.state.tracks.size()) ts = core.state.tracks[ti];
             ts.id = t->id.isNotEmpty() ? t->id.toStdString() : ("native_" + std::to_string (ti));
             ts.name = t->name.toStdString();
             ts.colour = alphaColourToHex (t->colour).toStdString();
@@ -2413,7 +2557,11 @@ public:
         }
         s.ensureBusIds();
         s.normaliseMedia();
-        core.resetTo (s, label.toStdString());
+        return s;
+    }
+    void syncCoreFromEngine (const String& label, const std::vector<std::vector<alpha::InsertState>>* loadedInserts = nullptr)
+    {
+        core.resetTo (buildStateFromEngine (loadedInserts), label.toStdString());
     }
 
     //-------------------------------------------------------------- E/S .alphaproj
@@ -2957,6 +3105,20 @@ public:
                 se->setAttribute ("tgtId", alphaString (snd.targetId));
             }
         }
+        /* CORRECTIONS POINT 1 (persistance) — défaut réel : les attributs XML
+           ci-dessus ne portent qu'une partie du canal. Les notes MIDI,
+           l'automation, l'état FX, les instantanés de mixage, la disposition
+           (hauteur/visibilité), le verrouillage, le gel, la transposition, le
+           périphérique d'entrée et les quick controls n'étaient PAS écrits, et
+           loadProject reconstruisant le modèle depuis le moteur, un aller/retour
+           .alpha les effaçait. L'état INTÉGRAL du modèle (même sérialisation que
+           le .alphaproj) est donc embarqué dans l'élément STATE ; les attributs
+           XML restent écrits pour les versions antérieures et pour un fichier
+           lisible/hors ligne. */
+        {
+            auto* se = root.createNewChildElement ("STATE");
+            se->addTextElement (alphaString (alpha::stateToJson (buildStateFromEngine()).dump()));
+        }
         const bool ok = root.writeTo (f);
         if (ok) { projectFile = f; projectRoot = f.getParentDirectory(); core.markSaved(); lastStatus = TR ("Projet .alpha enregistré."); }
         return ok;
@@ -2967,6 +3129,32 @@ public:
         if (xml == nullptr || xml->getTagName() != "ALPHAPROJECT") return TR ("Fichier de projet invalide");
         newProject();
         projectRoot = f.getParentDirectory();
+        /* CORRECTIONS POINT 1 (persistance) — un .alpha produit par cette
+           version embarque l'état intégral du modèle : il est restauré tel quel
+           (identifiants, notes MIDI, automation, FX, instantanés, disposition,
+           verrous, départs, bus, dossiers, préférences) puis appliqué au moteur.
+           Un .alpha antérieur, sans élément STATE, suit le chemin historique par
+           attributs XML ci-dessous. */
+        if (auto* embedded = xml->getChildByName ("STATE"))
+        {
+            const String json = embedded->getAllSubText().trim();
+            if (json.isNotEmpty() && core.load (json.toStdString()))
+            {
+                projectFile = f;
+                applyCoreState (true);
+                core.markSaved();
+                String missingState;
+                for (const auto& ts : core.state.tracks)
+                    for (const auto& cc : ts.clips)
+                    {
+                        if (cc.media.empty()) continue;
+                        if (! resolveMedia (alphaString (cc.media), effectiveRoot()).existsAsFile())
+                            missingState += TR ("Média introuvable : ") + alphaString (cc.media) + "\n";
+                    }
+                lastStatus = TR ("Projet .alpha chargé (état complet du projet restauré).");
+                return missingState;
+            }
+        }
         transport.bpm.store (xml->getDoubleAttribute ("bpm", 120.0));
         masterDb = (float) xml->getDoubleAttribute ("master", 0.0);
         String missing;
@@ -3251,9 +3439,16 @@ public:
     // les valeurs affichées par l'interface proviennent du graphe audio.
     void syncInsertsToCore()
     {
-        for (size_t i = 0; i < tracks.size() && i < core.state.tracks.size(); ++i)
+        for (size_t i = 0; i < tracks.size(); ++i)
         {
-            auto& model = core.state.tracks[i].inserts;
+            /* CORRECTIONS POINT 1 §4 — les greffons réellement chargés sont
+               recopiés dans l'entrée du modèle qui porte l'identifiant du canal
+               concerné. Avant : recopie par indice, donc une désynchronisation
+               transitoire des listes (chargement asynchrone, canal supprimé non
+               encore réconcilié) versait les inserts d'un canal sur un autre. */
+            const int mi = coreTrackIndexOf (tracks[i]->id);
+            if (mi < 0) continue;
+            auto& model = core.state.tracks[(size_t) mi].inserts;
             model.clear();
             for (const auto& ins : tracks[i]->inserts)
             {
@@ -3457,13 +3652,36 @@ public:
 
     // Réconciliation réelle : le modèle de projet peut contenir des inserts
     // (chargement d'un .alphaproj) absents du graphe ; on les instancie.
+    /* CORRECTIONS POINT 1 §4 — le nombre d'inserts ne suffit pas : encore
+       faut-il que ce soit les MÊMES greffons, dans le même ordre. Sans cette
+       vérification, un canal supprimé ou déplacé laissait son instance de
+       greffon chargée sur un AUTRE canal (même nombre d'inserts, donc simple
+       synchronisation du bypass). */
+    static bool sameInserts (const std::vector<Insert>& loaded, const std::vector<alpha::InsertState>& wanted)
+    {
+        if (loaded.size() != wanted.size()) return false;
+        for (size_t k = 0; k < wanted.size(); ++k)
+        {
+            if (loaded[k].node == nullptr) return false;
+            /* même clé que findPlugin() : uid numérique, chemin du module ou
+               nom réel renvoyé par le greffon. */
+            const String cle = alphaString (wanted[k].uid.empty() ? wanted[k].file : wanted[k].uid);
+            const bool meme = cle == String (loaded[k].desc.uniqueId)
+                           || cle == loaded[k].desc.fileOrIdentifier
+                           || cle == loaded[k].desc.name;
+            if (! meme) return false;
+        }
+        return true;
+    }
     void reconcileInsertsWithCore()
     {
-        for (size_t i = 0; i < tracks.size() && i < core.state.tracks.size(); ++i)
+        for (size_t i = 0; i < tracks.size(); ++i)
         {
             auto* t = tracks[i].get();
-            const auto& wanted = core.state.tracks[i].inserts;
-            if ((int) wanted.size() == (int) t->inserts.size())
+            const int mi = coreTrackIndexOf (t->id);
+            if (mi < 0) continue;
+            const auto& wanted = core.state.tracks[(size_t) mi].inserts;
+            if ((int) wanted.size() == (int) t->inserts.size() && sameInserts (t->inserts, wanted))
             {
                 for (size_t k = 0; k < wanted.size() && k < t->inserts.size(); ++k)
                     if (t->inserts[k].node != nullptr)
@@ -3513,11 +3731,13 @@ public:
     }
     void reconcileBusInsertsWithCore()
     {
-        for (size_t i = 0; i < buses.size() && i < core.state.buses.size(); ++i)
+        for (size_t i = 0; i < buses.size(); ++i)
         {
             auto* b = buses[i].get();
-            const auto& wanted = core.state.buses[i].inserts;
-            if ((int) wanted.size() == (int) b->inserts.size())
+            const int mi = coreBusIndexOf (b->busId);
+            if (mi < 0) continue;
+            const auto& wanted = core.state.buses[(size_t) mi].inserts;
+            if ((int) wanted.size() == (int) b->inserts.size() && sameInserts (b->inserts, wanted))
             {
                 for (size_t k = 0; k < wanted.size() && k < b->inserts.size(); ++k)
                     if (b->inserts[k].node != nullptr)

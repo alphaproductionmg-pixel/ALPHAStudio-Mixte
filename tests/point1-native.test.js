@@ -270,8 +270,22 @@ test('point1f — architecture moteur : le graphe différencie réellement les c
 
 test('point1g — synchronisation non destructive : syncCoreFromEngine préserve l’identité (statique)', () => {
   const src = read('Engines/ALPHA-Studio/Source/Engine.h');
-  // La base repart de l'état du modèle puis recopie les champs réels du moteur.
-  assert.match(src, /if \(ti < core\.state\.tracks\.size\(\)\) ts = core\.state\.tracks\[ti\];/);
+  // La base repart de l'entrée du modèle qui porte le MÊME IDENTIFIANT (et non
+  // de l'entrée à la même position) puis recopie les champs réels du moteur.
+  assert.match(src, /const int base = coreTrackIndexOf \(t->id\);/);
+  assert.match(src, /if \(base >= 0\) ts = core\.state\.tracks\[\(size_t\) base\];/);
+  assert.ok(!/if \(ti < core\.state\.tracks\.size\(\)\) ts = core\.state\.tracks\[ti\];/.test(src),
+    'appariement positionnel moteur/modèle encore présent dans syncCoreFromEngine');
+  // Les listes du moteur suivent le modèle PAR IDENTITÉ (plus au nombre).
+  assert.match(src, /void reconcileTracksWithCore\(\)/);
+  assert.match(src, /reconcileTracksWithCore\(\);/);
+  assert.match(src, /int coreTrackIndexOf \(const String& trackId\) const/);
+  assert.match(src, /int coreBusIndexOf \(const String& busId\) const/);
+  // Supprimer un canal détache ses voies d'enregistrement (pas de pointeur libéré).
+  assert.match(src, /void detachRecordingLanesOf \(Track\* t\)/);
+  assert.match(src, /detachRecordingLanesOf \(t\);/);
+  // Les inserts sont comparés par identité de greffon, pas seulement par nombre.
+  assert.match(src, /sameInserts \(t->inserts, wanted\)/);
   assert.match(src, /ts\.channelType = t->channelType\.toStdString\(\);/);
   assert.match(src, /ts\.sends = t->sends;/);
   assert.match(src, /ts\.syncChannelFlags\(\);/);
@@ -279,7 +293,10 @@ test('point1g — synchronisation non destructive : syncCoreFromEngine préserve
   assert.match(src, /t->channelType = alphaString \(cs\.channelType\);/);
   assert.match(src, /t->sends = cs\.sends;/);
   assert.match(src, /syncSendNodes \(t->sendGains, t->sends\);/);
-  assert.match(src, /while \(buses\.size\(\) < core\.state\.buses\.size\(\)\) createBus\(\);/);
+  assert.match(src, /void reconcileBusesWithCore\(\)/);
+  assert.match(src, /reconcileBusesWithCore\(\);/);
+  assert.ok(!/while \(buses\.size\(\) < core\.state\.buses\.size\(\)\) createBus\(\);/.test(src),
+    'les bus du moteur ne doivent plus suivre le modèle au nombre');
   // setChannelType est structurel : retiré de la liste des commandes NON
   // structurelles (needsStructural renvoie false pour cette liste), il retombe
   // sur return true → clips réellement retirés des canaux sommants.
@@ -292,6 +309,11 @@ test('point1g — synchronisation non destructive : syncCoreFromEngine préserve
   assert.match(src, /te->setAttribute \("type", t->channelType\);/);
   assert.match(src, /t->channelType = te->getStringAttribute \("type", "audio"\);/);
   assert.match(src, /createNewChildElement \("SEND"\)/);
+  // Le .alpha embarque l'état INTÉGRAL du modèle (notes MIDI, automation, FX,
+  // instantanés, disposition) et le restaure en priorité au chargement.
+  assert.match(src, /createNewChildElement \("STATE"\)/);
+  assert.match(src, /alpha::stateToJson \(buildStateFromEngine\(\)\)\.dump\(\)/);
+  assert.match(src, /xml->getChildByName \("STATE"\)/);
   // La commande mono du Control Room reste branchée (non-régression disponibilité).
   assert.match(src, /master->setMono \(core\.state\.controlRoom\.mono\)/);
 });

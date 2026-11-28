@@ -2106,9 +2106,436 @@ static void testPoint1ComplementaryArchitecture()
         std::cout << "  12.11 commandes de l'interface : bus par identité stable, création/suppression, sortie de dossier : OK\n";
     }
 
+    // ------------------------------------------------------------------ 12.12
+    // replaceState() — APPARIEMENT PAR IDENTIFIANT STABLE (défaut prioritaire).
+    // Chaque scénario vérifie les valeurs RÉELLES du modèle après exécution :
+    // réorganisation, document partiel (sans parent / outputTrackId / busId),
+    // clé présente mais vide, piste absente du document, nouvelle piste,
+    // ancien document sans identifiant, référence disparue, identité des bus.
+    {
+        ProjectCore core;
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Dossier D") }, { "channelType", JsonValue ("folder") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Groupe G") }, { "channelType", JsonValue ("group") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("FX F") }, { "channelType", JsonValue ("fx") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("A") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("B") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("C") } })));
+        const std::string idD = core.state.tracks[0].id, idG = core.state.tracks[1].id, idF = core.state.tracks[2].id;
+        const std::string idA = core.state.tracks[3].id, idB = core.state.tracks[4].id, idC = core.state.tracks[5].id;
+        // A : dans le dossier D, sommée dans le groupe G, bus 3, mono + phase,
+        //     un départ vers le FX F.
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (3) }, { "parent", JsonValue (idD) },
+                                                                   { "outputTrackId", JsonValue (idG) }, { "bus", JsonValue (2) } })));
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (3) }, { "field", JsonValue ("mono") }, { "value", JsonValue (true) } })));
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (3) }, { "field", JsonValue ("phaseInvert") }, { "value", JsonValue (true) } })));
+        assert (core.command ("addSend", commandPayload ({ { "index", JsonValue (3) }, { "targetTrack", JsonValue (2) }, { "db", JsonValue (-6.0) } })));
+        // B : même dossier D, mais destination DIFFÉRENTE (FX F) et bus 2.
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (4) }, { "parent", JsonValue (idD) },
+                                                                   { "outputTrackId", JsonValue (idF) }, { "bus", JsonValue (1) } })));
+        // C : hors dossier, bus 2, niveau propre.
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (5) }, { "bus", JsonValue (1) } })));
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (3) }, { "field", JsonValue ("volumeDb") }, { "value", JsonValue (-1.0) } })));
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (4) }, { "field", JsonValue ("volumeDb") }, { "value", JsonValue (-2.0) } })));
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (5) }, { "field", JsonValue ("volumeDb") }, { "value", JsonValue (-3.0) } })));
+        assert (core.command ("setBus", commandPayload ({ { "index", JsonValue (1) }, { "field", JsonValue ("volumeDb") }, { "value", JsonValue (-4.5) } })));
+        const std::string busA = core.state.tracks[3].busId, busB = core.state.tracks[4].busId, busC = core.state.tracks[5].busId;
+        assert (! busA.empty() && busA == core.state.buses[2].id);
+        assert (busB == core.state.buses[1].id && busC == core.state.buses[1].id);
+        assert (core.state.tracks[3].sends.size() == 1 && core.state.tracks[3].sends[0].targetId == idF);
+        assert (core.state.structureNotes.empty());
+
+        // ---- outillage du scénario : documents d'interface ----
+        auto obj = [] (std::initializer_list<std::pair<const char*, JsonValue>> v) {
+            JsonValue o (JsonValue::Type::Object);
+            for (const auto& kv : v) o[kv.first] = kv.second;
+            return o;
+        };
+        // une entrée = (id, clés) ; un id vide signifie « piste sans identifiant »
+        auto makeDoc = [&obj] (const std::vector<std::pair<std::string, JsonValue>>& entrees) {
+            JsonValue st (JsonValue::Type::Object);
+            st["format"] = JsonValue ("ALPHAPROJ");
+            JsonValue tr (JsonValue::Type::Array);
+            for (const auto& e : entrees)
+            {
+                JsonValue t = e.second;
+                if (! e.first.empty()) t["id"] = JsonValue (e.first);
+                tr.array.push_back (t);
+            }
+            st["tracks"] = tr;
+            JsonValue doc (JsonValue::Type::Object);
+            doc["state"] = st;
+            return doc;
+        };
+        auto byId = [&core] (const std::string& id) -> const TrackState* {
+            for (const auto& t : core.state.tracks) if (t.id == id) return &t;
+            return nullptr;
+        };
+        auto ordre = [&core] () {
+            std::string out;
+            for (const auto& t : core.state.tracks) out += t.id + "|";
+            return out;
+        };
+        auto note = [&core] (const char* fragment) {
+            for (const auto& n : core.state.structureNotes)
+                if (n.find (fragment) != std::string::npos) return true;
+            return false;
+        };
+
+        // ---- 1. RÉORGANISATION : ordre C, B, A, F, G, D, un seul champ édité ----
+        assert (core.command ("replaceState", makeDoc ({
+            { idC, obj ({ { "volumeDb", JsonValue (-11.0) } }) },
+            { idB, obj ({ { "volumeDb", JsonValue (-12.0) } }) },
+            { idA, obj ({ { "volumeDb", JsonValue (-13.0) } }) },
+            { idF, obj ({ { "volumeDb", JsonValue (-16.0) } }) },
+            { idG, obj ({ { "volumeDb", JsonValue (-14.0) } }) },
+            { idD, obj ({ { "volumeDb", JsonValue (-15.0) } }) } })));
+        assert (core.state.tracks.size() == 6);
+        assert (ordre() == idC + "|" + idB + "|" + idA + "|" + idF + "|" + idG + "|" + idD + "|");   // ordre du document appliqué
+        // chaque piste a reçu SON édition et conservé SES propriétés
+        assert (std::abs (byId (idC)->volumeDb + 11.0) < 1e-9);
+        assert (std::abs (byId (idB)->volumeDb + 12.0) < 1e-9);
+        assert (std::abs (byId (idA)->volumeDb + 13.0) < 1e-9);
+        assert (std::abs (byId (idD)->volumeDb + 15.0) < 1e-9);
+        assert (byId (idA)->name == "A" && byId (idA)->channelType == "audio");
+        assert (byId (idA)->parent == idD);                       // SON dossier, pas celui d'une autre
+        assert (byId (idA)->outputTrackId == idG);                // SA destination
+        assert (byId (idA)->busId == busA && byId (idA)->bus == 2);
+        assert (byId (idA)->mono && byId (idA)->phaseInvert);
+        assert (byId (idA)->sends.size() == 1 && byId (idA)->sends[0].targetId == idF);
+        assert (byId (idB)->parent == idD && byId (idB)->outputTrackId == idF && byId (idB)->busId == busB);
+        assert (byId (idC)->parent.empty() && byId (idC)->outputTrackId.empty() && byId (idC)->busId == busC);
+        assert (byId (idD)->channelType == "folder" && byId (idD)->name == "Dossier D");
+        assert (byId (idG)->channelType == "group" && byId (idG)->name == "Groupe G");
+        assert (byId (idF)->channelType == "fx" && byId (idF)->name == "FX F");
+        // aucune « réparation » n'était nécessaire : rien ne doit être annoncé
+        assert (core.state.structureNotes.empty());
+        assert (! anyParentCycle (core.state));
+
+        // ---- 2. DOCUMENT PARTIEL : ni parent, ni outputTrackId, ni busId ----
+        assert (core.command ("replaceState", makeDoc ({
+            { idC, obj ({ { "name", JsonValue ("C renommée") } }) },
+            { idB, obj ({ { "name", JsonValue ("B renommée") } }) },
+            { idA, obj ({ { "name", JsonValue ("A renommée") } }) },
+            { idF, obj ({}) }, { idG, obj ({}) }, { idD, obj ({}) } })));
+        assert (byId (idA)->name == "A renommée" && byId (idA)->parent == idD);
+        assert (byId (idA)->outputTrackId == idG && byId (idA)->busId == busA);
+        assert (std::abs (byId (idA)->volumeDb + 13.0) < 1e-9);   // clé absente → valeur conservée
+        assert (byId (idB)->name == "B renommée" && byId (idB)->parent == idD && byId (idB)->outputTrackId == idF);
+        assert (byId (idC)->name == "C renommée" && byId (idC)->parent.empty() && byId (idC)->busId == busC);
+        assert (byId (idD)->channelType == "folder" && byId (idG)->channelType == "group" && byId (idF)->channelType == "fx");
+        assert (core.state.structureNotes.empty());
+
+        // ---- 3. CLÉ PRÉSENTE MAIS VIDE = modification volontaire ----
+        assert (core.command ("replaceState", makeDoc ({
+            { idA, obj ({ { "parent", JsonValue ("") }, { "outputTrackId", JsonValue ("") } }) },
+            { idC, obj ({}) }, { idB, obj ({}) }, { idF, obj ({}) }, { idG, obj ({}) }, { idD, obj ({}) } })));
+        assert (byId (idA)->parent.empty());                      // sortie réelle du dossier
+        assert (byId (idA)->outputTrackId.empty());               // routage réellement vidé
+        assert (byId (idA)->busId == busA);                       // bus non concerné : conservé
+        assert (byId (idB)->parent == idD && byId (idB)->outputTrackId == idF);   // B n'a rien demandé
+        // ---- 3bis. et une clé présente NON vide réintègre la piste ----
+        assert (core.command ("replaceState", makeDoc ({
+            { idA, obj ({ { "parent", JsonValue (idD) }, { "outputTrackId", JsonValue (idG) } }) },
+            { idC, obj ({}) }, { idB, obj ({}) }, { idF, obj ({}) }, { idG, obj ({}) }, { idD, obj ({}) } })));
+        assert (byId (idA)->parent == idD && byId (idA)->outputTrackId == idG);
+
+        // ---- 4. PISTE ABSENTE DU DOCUMENT (document incomplet) ----
+        assert (core.command ("replaceState", makeDoc ({
+            { idA, obj ({ { "volumeDb", JsonValue (-21.0) } }) },
+            { idF, obj ({}) }, { idG, obj ({}) }, { idD, obj ({}) } })));       // ni B ni C
+        assert (core.state.tracks.size() == 6);                                 // aucune suppression silencieuse
+        assert (byId (idB) != nullptr && byId (idC) != nullptr);
+        assert (byId (idB)->parent == idD && byId (idB)->outputTrackId == idF && byId (idB)->busId == busB);
+        assert (byId (idC)->busId == busC && byId (idC)->name == "C renommée");
+        assert (std::abs (byId (idA)->volumeDb + 21.0) < 1e-9);
+        // ordre du document, puis les pistes non listées dans leur ordre relatif
+        assert (ordre() == idA + "|" + idF + "|" + idG + "|" + idD + "|" + idC + "|" + idB + "|");
+        assert (note ("Document d'interface incomplet") && note ("« B renommée »") && note ("« C renommée »"));   // écart publié
+        assert (! note ("Identifiant de piste"));
+
+        // ---- 5. NOUVELLE PISTE (entrée sans identifiant) ----
+        assert (core.command ("replaceState", makeDoc ({
+            { idA, obj ({}) }, { idF, obj ({}) }, { idG, obj ({}) }, { idD, obj ({}) }, { idB, obj ({}) }, { idC, obj ({}) },
+            { "", obj ({ { "name", JsonValue ("Nouvelle") }, { "channelType", JsonValue ("audio") }, { "volumeDb", JsonValue (-20.0) } }) } })));
+        assert (core.state.tracks.size() == 7);
+        const TrackState* nouv = byId (core.state.tracks[6].id);
+        assert (nouv && nouv->name == "Nouvelle" && nouv->channelType == "audio");
+        assert (std::abs (nouv->volumeDb + 20.0) < 1e-9);
+        assert (nouv->parent.empty());                              // aucune propriété d'une autre piste
+        assert (nouv->outputTrackId.empty());
+        assert (nouv->sends.empty());
+        assert (! nouv->id.empty() && ! nouv->mono && ! nouv->phaseInvert);
+        {   // identifiants uniques
+            std::vector<std::string> ids;
+            for (const auto& t : core.state.tracks) ids.push_back (t.id);
+            std::sort (ids.begin(), ids.end());
+            assert (std::unique (ids.begin(), ids.end()) == ids.end());
+        }
+        assert (note ("Identifiant de piste absent réparé"));        // réparation réelle ET publiée
+        const std::string idN = nouv->id;
+        // les autres pistes n'ont rien reçu de la nouvelle
+        assert (byId (idA)->parent == idD && byId (idA)->outputTrackId == idG && byId (idA)->mono && byId (idA)->phaseInvert);
+        assert (byId (idA)->sends.size() == 1 && byId (idA)->sends[0].targetId == idF);
+
+        // ---- 6. ANCIEN DOCUMENT SANS AUCUN IDENTIFIANT (repli positionnel) ----
+        {
+            const std::string avant = ordre();
+            std::vector<std::pair<std::string, JsonValue>> entrees;
+            for (size_t i = 0; i < core.state.tracks.size(); ++i)
+                entrees.push_back ({ "", obj ({ { "volumeDb", JsonValue (-30.0 - static_cast<double> (i)) } }) });
+            assert (core.command ("replaceState", makeDoc (entrees)));
+            assert (ordre() == avant);                              // les ids du projet sont restitués
+            assert (! note ("Identifiant de piste"));               // aucune réparation imaginaire annoncée
+            assert (byId (idA)->parent == idD && byId (idA)->outputTrackId == idG && byId (idA)->busId == busA);
+            assert (byId (idA)->name == "A renommée" && byId (idA)->mono && byId (idA)->phaseInvert);
+            assert (byId (idA)->sends.size() == 1 && byId (idA)->sends[0].targetId == idF);
+            assert (byId (idB)->parent == idD && byId (idB)->outputTrackId == idF && byId (idB)->busId == busB);
+            assert (byId (idD)->channelType == "folder" && byId (idG)->channelType == "group" && byId (idF)->channelType == "fx");
+            assert (std::abs (byId (idA)->volumeDb + 30.0) < 1e-9);  // position 0 du document = piste 0 du projet
+        }
+
+        // ---- 7. RÉFÉRENCE DISPARUE : jamais réintroduite, réparation publiée ----
+        {
+            int idxN = -1;
+            for (size_t i = 0; i < core.state.tracks.size(); ++i) if (core.state.tracks[i].id == idN) idxN = static_cast<int> (i);
+            assert (idxN >= 0);
+            assert (core.command ("removeTrack", commandPayload ({ { "index", JsonValue (idxN) } })));
+            assert (byId (idN) == nullptr);
+            // un document d'interface périmé déclare encore la piste supprimée
+            // comme dossier : la référence ne doit PAS revenir dans le projet.
+            assert (core.command ("replaceState", makeDoc ({
+                { idA, obj ({ { "parent", JsonValue (idN) }, { "outputTrackId", JsonValue (idN) } }) },
+                { idC, obj ({}) }, { idB, obj ({}) }, { idF, obj ({}) }, { idG, obj ({}) }, { idD, obj ({}) } })));
+            assert (byId (idA)->parent.empty());                     // dossier inexistant → appartenance supprimée
+            assert (byId (idA)->outputTrackId.empty());              // destination inexistante → routage réinitialisé
+            assert (note ("dossier inexistant") || note ("Appartenance de « A renommée » supprimée"));
+            assert (note ("Routage de « A renommée » réinitialisé"));
+            for (const auto& t : core.state.tracks)
+            {
+                assert (t.parent != idN && t.outputTrackId != idN);
+                for (const auto& sd : t.sends) assert (sd.targetId != idN);
+            }
+            assert (! anyParentCycle (core.state));
+        }
+
+        // ---- 8. BUS SANS IDENTIFIANT DANS LE DOCUMENT : identité héritée ----
+        {
+            JsonValue st (JsonValue::Type::Object);
+            st["format"] = JsonValue ("ALPHAPROJ");
+            JsonValue tr (JsonValue::Type::Array);
+            const std::vector<std::string> tous { idA, idC, idB, idF, idG, idD };
+            for (const auto& id : tous) { JsonValue t (JsonValue::Type::Object); t["id"] = JsonValue (id); tr.array.push_back (t); }
+            st["tracks"] = tr;
+            JsonValue bs (JsonValue::Type::Array);
+            for (const auto& b : core.state.buses)
+            {
+                JsonValue e (JsonValue::Type::Object);
+                e["name"] = JsonValue (b.name);          // ancien document : le nom seul
+                bs.array.push_back (e);
+            }
+            st["buses"] = bs;
+            JsonValue doc (JsonValue::Type::Object);
+            doc["state"] = st;
+            const std::vector<std::string> idsAvant = [&core] () {
+                std::vector<std::string> v; for (const auto& b : core.state.buses) v.push_back (b.id); return v;
+            } ();
+            assert (core.command ("replaceState", doc));
+            assert (core.state.buses.size() == idsAvant.size());
+            for (size_t i = 0; i < idsAvant.size(); ++i) assert (core.state.buses[i].id == idsAvant[i]);   // ids conservés
+            assert (std::abs (core.state.buses[1].volumeDb + 4.5) < 1e-9);        // champ absent → conservé
+            assert (byId (idA)->busId == busA && byId (idA)->bus == 2);           // références intactes
+            assert (byId (idB)->busId == busB && byId (idC)->busId == busC);
+            assert (! note ("réaffectée au bus"));                                // aucune réaffectation
+        }
+
+        std::cout << "  12.12 replaceState par identifiant stable : réorganisation, document partiel/incomplet,\n"
+                     "        nouvelle piste, ancien document sans id, clé vide, référence disparue, bus : OK\n";
+    }
+
+    // ------------------------------------------------------------------ 12.13
+    // replaceState() — BUS : réorganisation, document partiel (bus non listés),
+    // ancien document sans identifiant de bus, clé déclarée vs absente.
+    // Vérifié sur les valeurs RÉELLES du modèle après exécution.
+    {
+        ProjectCore core;
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Groupe G") }, { "channelType", JsonValue ("group") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("A") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("B") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("C") } })));
+        const std::string idG = core.state.tracks[0].id, idA = core.state.tracks[1].id,
+                          idB = core.state.tracks[2].id, idC = core.state.tracks[3].id;
+        assert (core.state.buses.size() == 4);
+        const std::string bus0 = core.state.buses[0].id, bus1 = core.state.buses[1].id,
+                          bus2 = core.state.buses[2].id, bus3 = core.state.buses[3].id;
+        // réglages distincts par bus (nom, niveau, sortie physique)
+        assert (core.command ("setBus", commandPayload ({ { "id", JsonValue (bus1) }, { "field", JsonValue ("name") }, { "value", JsonValue ("Retours") } })));
+        assert (core.command ("setBus", commandPayload ({ { "id", JsonValue (bus1) }, { "field", JsonValue ("volumeDb") }, { "value", JsonValue (-4.5) } })));
+        assert (core.command ("setBus", commandPayload ({ { "id", JsonValue (bus2) }, { "field", JsonValue ("name") }, { "value", JsonValue ("Effets") } })));
+        assert (core.command ("setBus", commandPayload ({ { "id", JsonValue (bus2) }, { "field", JsonValue ("volumeDb") }, { "value", JsonValue (-7.5) } })));
+        assert (core.command ("setBus", commandPayload ({ { "id", JsonValue (bus3) }, { "field", JsonValue ("name") }, { "value", JsonValue ("Sous mix") } })));
+        assert (core.command ("setBusRouting", commandPayload ({ { "busId", JsonValue (bus3) }, { "outputDevice", JsonValue ("Sorties 3-4") }, { "outputChannel", JsonValue (2) } })));
+        // affectations distinctes des pistes + départ vers un bus
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (1) }, { "field", JsonValue ("bus") }, { "value", JsonValue (1) } })));
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (2) }, { "field", JsonValue ("bus") }, { "value", JsonValue (2) } })));
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (3) }, { "field", JsonValue ("bus") }, { "value", JsonValue (3) } })));
+        assert (core.command ("addSend", commandPayload ({ { "index", JsonValue (1) }, { "busId", JsonValue (bus2) }, { "db", JsonValue (-8.0) } })));
+        assert (core.state.tracks[1].busId == bus1 && core.state.tracks[2].busId == bus2 && core.state.tracks[3].busId == bus3);
+
+        auto obj = [] (const std::vector<std::pair<const char*, JsonValue>>& v) {
+            JsonValue o (JsonValue::Type::Object);
+            for (const auto& kv : v) o[kv.first] = kv.second;
+            return o;
+        };
+        auto makeDoc = [&obj] (const std::vector<std::pair<std::string, JsonValue>>& pistes,
+                               const std::vector<std::pair<std::string, JsonValue>>& bus,
+                               bool avecBus = true) {
+            JsonValue st (JsonValue::Type::Object);
+            st["format"] = JsonValue ("ALPHAPROJ");
+            JsonValue tr (JsonValue::Type::Array);
+            for (const auto& e : pistes)
+            {
+                JsonValue t = e.second;
+                if (! e.first.empty()) t["id"] = JsonValue (e.first);
+                tr.array.push_back (t);
+            }
+            st["tracks"] = tr;
+            if (avecBus)
+            {
+                JsonValue bs (JsonValue::Type::Array);
+                for (const auto& e : bus)
+                {
+                    JsonValue b = e.second;
+                    if (! e.first.empty()) b["id"] = JsonValue (e.first);
+                    bs.array.push_back (b);
+                }
+                st["buses"] = bs;
+            }
+            JsonValue doc (JsonValue::Type::Object);
+            doc["state"] = st;
+            return doc;
+        };
+        auto toutes = [&obj] () {
+            return std::vector<std::pair<std::string, JsonValue>> {
+                { "", obj ({}) }, { "", obj ({}) }, { "", obj ({}) }, { "", obj ({}) } };
+        };
+        (void) toutes;
+        auto busById = [&core] (const std::string& id) -> const BusState* {
+            for (const auto& b : core.state.buses) if (b.id == id) return &b;
+            return nullptr;
+        };
+        auto trackById = [&core] (const std::string& id) -> const TrackState* {
+            for (const auto& t : core.state.tracks) if (t.id == id) return &t;
+            return nullptr;
+        };
+        auto ordreBus = [&core] () {
+            std::string out;
+            for (const auto& b : core.state.buses) out += b.id + "|";
+            return out;
+        };
+        auto note = [&core] (const char* fragment) {
+            for (const auto& n : core.state.structureNotes)
+                if (n.find (fragment) != std::string::npos) return true;
+            return false;
+        };
+        const std::vector<std::pair<std::string, JsonValue>> pistes = {
+            { idG, obj ({}) }, { idA, obj ({}) }, { idB, obj ({}) }, { idC, obj ({}) } };
+
+        // ---- 1. RÉORGANISATION des bus : ordre inversé, un champ édité chacun
+        assert (core.command ("replaceState", makeDoc (pistes, {
+            { bus3, obj ({ { "volumeDb", JsonValue (-1.5) } }) },
+            { bus2, obj ({ { "volumeDb", JsonValue (-2.5) } }) },
+            { bus1, obj ({ { "volumeDb", JsonValue (-3.5) } }) },
+            { bus0, obj ({ { "volumeDb", JsonValue (-0.5) } }) } })) );
+        assert (core.state.buses.size() == 4);
+        assert (ordreBus () == bus3 + "|" + bus2 + "|" + bus1 + "|" + bus0 + "|");   // ordre du document appliqué
+        // chaque bus a reçu SON édition et conservé SES propriétés
+        assert (std::abs (busById (bus3)->volumeDb + 1.5) < 1e-9 && busById (bus3)->name == "Sous mix");
+        assert (busById (bus3)->outputDevice == "Sorties 3-4" && busById (bus3)->outputChannel == 2);
+        assert (std::abs (busById (bus2)->volumeDb + 2.5) < 1e-9 && busById (bus2)->name == "Effets");
+        assert (std::abs (busById (bus1)->volumeDb + 3.5) < 1e-9 && busById (bus1)->name == "Retours");
+        assert (std::abs (busById (bus0)->volumeDb + 0.5) < 1e-9 && busById (bus0)->name == "Bus A");
+        // les pistes suivent leur bus par ID : l'indice est résolu dans le NOUVEL ordre
+        assert (trackById (idA)->busId == bus1 && trackById (idA)->bus == 2);
+        assert (trackById (idB)->busId == bus2 && trackById (idB)->bus == 1);
+        assert (trackById (idC)->busId == bus3 && trackById (idC)->bus == 0);
+        assert (trackById (idA)->sends.size () == 1 && trackById (idA)->sends[0].busId == bus2
+                && trackById (idA)->sends[0].bus == 1);
+        assert (! note ("réaffectée au bus") && ! note ("n'existe plus"));
+        assert (core.state.structureNotes.empty ());
+
+        // ---- 2. DOCUMENT PARTIEL : deux bus sur quatre listés
+        assert (core.command ("replaceState", makeDoc (pistes, {
+            { bus2, obj ({ { "name", JsonValue ("Effets renommes") } }) },
+            { bus0, obj ({}) } })) );
+        assert (core.state.buses.size () == 4);                       // les bus non listés sont CONSERVÉS
+        assert (busById (bus1) != nullptr && busById (bus3) != nullptr);
+        assert (busById (bus3)->name == "Sous mix" && std::abs (busById (bus3)->volumeDb + 1.5) < 1e-9);
+        assert (busById (bus1)->name == "Retours" && std::abs (busById (bus1)->volumeDb + 3.5) < 1e-9);
+        assert (busById (bus2)->name == "Effets renommes");           // édition appliquée
+        assert (note ("bus non listé(s) conservé(s)"));               // et l'écart est publié
+        assert (! note ("réaffectée au bus"));                        // aucune référence cassée
+        assert (trackById (idA)->busId == bus1 && trackById (idC)->busId == bus3);
+        assert (trackById (idA)->bus == core.state.busIndexById (bus1));
+        assert (trackById (idC)->bus == core.state.busIndexById (bus3));
+
+        // ---- 3. ANCIEN document SANS identifiant de bus : appariement par nom
+        {
+            JsonValue st (JsonValue::Type::Object);
+            st["format"] = JsonValue ("ALPHAPROJ");
+            JsonValue tr (JsonValue::Type::Array);
+            for (const auto& id : { idG, idA, idB, idC })
+            {
+                JsonValue t (JsonValue::Type::Object);
+                t["id"] = JsonValue (id);
+                tr.array.push_back (t);
+            }
+            st["tracks"] = tr;
+            JsonValue bs (JsonValue::Type::Array);
+            for (const char* nom : { "Bus A", "Retours", "Effets renommes", "Sous mix" })
+            {
+                JsonValue b (JsonValue::Type::Object);
+                b["name"] = JsonValue (nom);          // aucun id : document antérieur à l'identité stable
+                bs.array.push_back (b);
+            }
+            st["buses"] = bs;
+            JsonValue doc (JsonValue::Type::Object);
+            doc["state"] = st;
+            assert (core.command ("replaceState", doc));
+        }
+        assert (core.state.buses.size () == 4);
+        // les identifiants existants sont retrouvés par le nom, pas remplacés
+        assert (ordreBus ().find (bus0) != std::string::npos && ordreBus ().find (bus1) != std::string::npos
+                && ordreBus ().find (bus2) != std::string::npos && ordreBus ().find (bus3) != std::string::npos);
+        assert (busById (bus1) != nullptr && busById (bus1)->name == "Retours");
+        assert (busById (bus2) != nullptr && busById (bus2)->name == "Effets renommes");
+        assert (busById (bus3) != nullptr && busById (bus3)->name == "Sous mix"
+                && busById (bus3)->outputDevice == "Sorties 3-4");     // sortie physique conservée
+        assert (trackById (idA)->busId == bus1 && trackById (idB)->busId == bus2 && trackById (idC)->busId == bus3);
+        assert (trackById (idA)->sends.size () == 1 && trackById (idA)->sends[0].busId == bus2);
+
+        // ---- 4. CLÉ DÉCLARÉE vs ABSENTE sur un bus + bus réellement nouveau
+        assert (core.command ("replaceState", makeDoc (pistes, {
+            { bus0, obj ({ { "mute", JsonValue (true) }, { "volumeDb", JsonValue (-9.0) } }) },
+            { bus1, obj ({}) },
+            { bus2, obj ({}) },
+            { bus3, obj ({}) },
+            { "",   obj ({ { "name", JsonValue ("Bus ajoute") }, { "channelType", JsonValue ("fx") } }) } })) );
+        assert (core.state.buses.size () == 5);
+        const BusState* ajoute = nullptr;
+        for (const auto& b : core.state.buses) if (b.name == "Bus ajoute") ajoute = &b;
+        assert (ajoute != nullptr && ! ajoute->id.empty () && ajoute->channelType == "fx");
+        assert (std::abs (busById (bus0)->volumeDb + 9.0) < 1e-9 && busById (bus0)->mute);   // champs déclarés appliqués
+        assert (busById (bus1)->name == "Retours" && std::abs (busById (bus1)->volumeDb + 3.5) < 1e-9);
+        assert (trackById (idA)->busId == bus1 && trackById (idC)->busId == bus3);
+
+        std::cout << "  12.13 bus dans replaceState : réorganisation, document partiel (bus conservés),\n"
+                     "        ancien document sans id (appariement par nom), clé déclarée/absente, nouveau bus : OK\n";
+    }
+
     std::cout << "corrections complémentaires du point 1 (architecture pistes/dossiers/références) :\n"
                  "  cycles de dossiers refusés et réparés, ids stables et uniques, suppressions\n"
-                 "  nettoyées, bus à identité stable, 12 types vérifiés, instantanés et fusion : PASS\n";
+                 "  nettoyées, bus à identité stable, 12 types vérifiés, instantanés et fusion,\n"
+                 "  replaceState apparié par identifiant stable : PASS\n";
 }
 
 int main()

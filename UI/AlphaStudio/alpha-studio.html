@@ -2878,7 +2878,7 @@ input[type=range]{accent-color:#5d86ad;height:13px;cursor:pointer}
       </svg>
       <span class="lg-name">ALPHA<em>&nbsp;STUDIO</em></span>
     </div>
-    <div class="win-title" id="winTitle"><b>(sans titre)</b> — Fenêtre de projet&nbsp;&nbsp;·&nbsp;&nbsp;ALPHA Studio 0.5.1</div>
+    <div class="win-title" id="winTitle"><b>(sans titre)</b> — Fenêtre de projet&nbsp;&nbsp;·&nbsp;&nbsp;ALPHA Studio 0.5.2</div>
     <div class="winbtns">
       <button class="winbtn alpha-fit" data-alpha-command="windowFitToScreen" title="Adapter à l'écran">⤢</button>
       <button class="winbtn" data-alpha-command="windowMinimize" title="Réduire"><svg><use href="#i-min"/></svg></button>
@@ -6369,7 +6369,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     quickControls: () => WIN('qcontrols'),
     report: () => {
       const b = window.ALPHA_NATIVE;
-      if (!b || !b.sendChecked) { toast('Rapport : version ' + (state.version || '0.5.1') + ' — le moteur natif est requis pour l’export du diagnostic.', 'Aide'); return; }
+      if (!b || !b.sendChecked) { toast('Rapport : version ' + (state.version || '0.5.2') + ' — le moteur natif est requis pour l’export du diagnostic.', 'Aide'); return; }
       nativeChecked('exportPerf').then((r) => {
         toast(r.ok
           ? 'Rapport : export du journal de diagnostic commandé (version, périphériques, performances) — choisissez où l’enregistrer.'
@@ -19220,8 +19220,11 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     for (let i = 0; i < list.length; i++) if (String(list[i].id || '') === key) return i;
     const rows = trackRows();
     for (let i = 0; i < rows.length; i++) if (String(rows[i].id || '') === key) return i;
-    const match = /^native_(\d+)$/.exec(key);
-    if (match && Number(match[1]) < list.length) return Number(match[1]);
+    /* CORRECTIONS POINT 1 — le chiffre d'un identifiant n'est JAMAIS pris
+       pour un indice : un identifiant inconnu (piste supprimée, id périmé)
+       vaut -1, pas « la piste qui se trouve à ce rang ». Résoudre un id
+       disparu sur une autre piste faisait agir les commandes (suppression,
+       duplication, routage, départ) sur le mauvais canal. */
     return -1;
   };
   const selectedIndex = () => Math.max(0, nativeIndex(A.state && A.state.selectedTrack));
@@ -19379,34 +19382,77 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
   function buildProjectState() {
     if (!lastSnapshot) return null;
     const base = normaliseProject(lastSnapshot);
-    const rows = trackRows();
+    const rows = trackRows().filter((t) => t && typeof t === 'object');
+    /* CORRECTIONS POINT 1 (défaut prioritaire, côté pont) — APPARIEMENT PAR
+       IDENTITÉ, JAMAIS PAR INDICE. Chaque ligne de l'interface était associée
+       au canal publié au MÊME INDICE (`lastSnapshot.tracks[i]`) et
+       l'identifiant envoyé était celui de l'instantané (`src.id`) : dès que la
+       liste affichée n'était plus exactement l'ordre publié (déplacement de
+       piste, ligne d'affichage seule, projet vide avec sa ligne « Aucune
+       piste »), le document remis au moteur donnait à un canal le nom, le
+       type, le dossier, la destination, le bus et les départs d'UN AUTRE, et
+       créait un canal fantôme pour une ligne qui n'en correspond à aucun.
+       Règles appliquées ici :
+         • une ligne retrouve SON canal par identifiant publié ;
+         • les événements sont rattachés à la piste dont ils portent
+           l'identifiant (plus à « la piste du même rang ») ;
+         • une ligne sans canal publié (ligne d'affichage « Aucune piste »,
+           voie locale du repli Web) n'est PAS envoyée : elle ne crée rien ;
+         • un canal publié sans ligne affichée reste envoyé tel quel, sans
+           édition inventée — aucune piste du projet ne disparaît du document ;
+         • repli positionnel uniquement pour un instantané ancien qui ne
+           publie aucun identifiant et une liste de même longueur. */
+    const published = (lastSnapshot.tracks || []).map(normaliseTrack);
+    const byId = Object.create(null);
+    published.forEach((t) => {
+      const k = String((t && t.id) || '');
+      if (k && byId[k] === undefined) byId[k] = t;
+    });
+    const used = Object.create(null);
+    const memeLongueur = published.length === rows.length;
     const projectParts = (A.PARTS || []).filter((p) => p && nativeIndex(p.track) >= 0);
-    base.tracks = rows.map((t, i) => {
-      const src = normaliseTrack((lastSnapshot.tracks || [])[i], i);
-      const clips = projectParts.filter((p) => nativeIndex(p.track) === i).map((p, ci) => {
-        const c = p.nativeClip || {};
-        return {
-          id: String(p.nativeId || c.id || p.id || ('nativeClip_' + i + '_' + ci)),
-          name: String(p.name || c.name || 'Audio'),
-          media: String(p.media || c.media || ''),
-          startBars: clamp(p.start, 1, 100000, 1),
-          lenBars: clamp(p.len, 0.001, 100000, 1),
-          offsetBars: clamp(p.offsetBars !== undefined ? p.offsetBars : c.offsetBars, 0, 100000, 0),
-          loop: !!(p.loop !== undefined ? p.loop : c.loop)
-        };
-      }).sort((a, b) => a.startBars - b.startBars);
-      return Object.assign({}, src, {
-        /* POINT 1 — id unique conservé de bout en bout (UI → modèle). */
-        id: src.id || String(t.id || ('native_' + i)),
+    const clipsOf = (ownId, i) => projectParts.filter((p) => String(p.track) === ownId).map((p, ci) => {
+      const c = p.nativeClip || {};
+      return {
+        id: String(p.nativeId || c.id || p.id || ('nativeClip_' + i + '_' + ci)),
+        name: String(p.name || c.name || 'Audio'),
+        media: String(p.media || c.media || ''),
+        startBars: clamp(p.start, 1, 100000, 1),
+        lenBars: clamp(p.len, 0.001, 100000, 1),
+        offsetBars: clamp(p.offsetBars !== undefined ? p.offsetBars : c.offsetBars, 0, 100000, 0),
+        loop: !!(p.loop !== undefined ? p.loop : c.loop)
+      };
+    }).sort((a, b) => a.startBars - b.startBars);
+    const tracks = [];
+    rows.forEach((t, i) => {
+      const rowId = String((t && t.id) || '');
+      let src = (rowId && byId[rowId] !== undefined && !used[rowId]) ? byId[rowId] : null;
+      if (src) used[rowId] = true;
+      else if (!rowId && memeLongueur && published[i] && !used[String(published[i].id || '')]) {
+        src = published[i];                 // instantané ancien sans identifiant
+        used[String(src.id || '')] = true;
+      }
+      if (!src) return;                     // ligne d'affichage : aucun canal
+      const ownId = String(src.id || ('native_' + i));
+      tracks.push(Object.assign({}, src, {
+        /* POINT 1 — id unique conservé de bout en bout (UI → modèle) : c'est
+           l'identité du canal APPARIÉ, jamais celle d'une autre ligne. */
+        id: ownId,
         name: String(t.name || src.name),
         colour: String(t.color || t.colour || src.colour),
         volumeDb: clamp(t.db, -60, 12, src.volumeDb),
         pan: clamp(t.pan, -1, 1, src.pan),
         mute: !!t.mute, solo: !!t.solo, arm: !!t.rec,
         instrument: t.kind === 'midi' || t.kind === 'instrument' || src.instrument,
-        clips
-      });
+        clips: clipsOf(ownId, i)
+      }));
     });
+    published.forEach((t) => {
+      const k = String((t && t.id) || '');
+      if (!k || used[k]) return;
+      tracks.push(t);                       // canal réel sans ligne affichée
+    });
+    base.tracks = tracks;
     if (A.state) {
       /* cycle 2 (C8) — A.state.tempo est une valeur d'AFFICHAGE synchronisée
          depuis le moteur (bpmAt à la position courante, carte de tempo
@@ -19595,7 +19641,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     root.style.setProperty('--alpha-viewport-h', Math.ceil(viewportH / uiScale) + 'px');
     root.dataset.alphaNative = '1';
     root.dataset.alphaAsio = snapshot.asioAvailable ? '1' : '0';
-    root.dataset.alphaVersion = String(snapshot.appVersion || '0.5.1');
+    root.dataset.alphaVersion = String(snapshot.appVersion || '0.5.2');
   }
 
   let lastRecentsSignature = '';
@@ -19643,6 +19689,11 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
          confirmé par le moteur ne déclenchait AUCUN rafraîchissement de
          l'affichage (l'interface restait sur l'ancienne structure). */
       const signature = JSON.stringify(snapshot.tracks.map(t => ({
+        /* CORRECTIONS POINT 1 — l'identité et la hauteur mémorisée font partie
+           de la signature : sans elles, une suppression suivie d'une création
+           (mêmes noms, mêmes valeurs) ou un changement de hauteur de piste ne
+           déclenchait aucun rafraîchissement de la liste. */
+        id: t.id, height: t.height,
         name: t.name, volumeDb: t.volumeDb, pan: t.pan, mute: t.mute,
         solo: t.solo, arm: t.arm, colour: t.colour,
         channelType: t.channelType, kind: t.kind, parent: t.parent,
@@ -19730,8 +19781,27 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
         }];
         A.TRACKS.splice(4, A.TRACKS.length - 4, ...displayTracks);
         A.PARTS.splice(0, A.PARTS.length, ...nativeParts);
-        A.state.selectedTrack = nativeTracks.length ? nativeTracks[0].id : 'voix';
-        A.state.selTracks = nativeTracks.length ? [nativeTracks[0].id] : ['voix'];
+        /* CORRECTIONS POINT 1 — la sélection n'est plus écrasée à chaque
+           publication : un fader déplacé (volumeDb publié → signature
+           différente) remettait la sélection sur la PREMIÈRE piste, et toute
+           commande suivante (suppression, duplication, routage, départ)
+           agissait sur un canal que l'utilisateur n'avait pas choisi. La
+           sélection en cours est conservée tant que ses canaux existent ;
+           sinon la piste sélectionnée du projet est reprise, à défaut la
+           première ligne. */
+        const publies = Object.create(null);
+        nativeTracks.forEach((r) => { publies[r.id] = true; });
+        const avant = (Array.isArray(A.state.selTracks) && A.state.selTracks.length
+          ? A.state.selTracks : [A.state.selectedTrack]).map(String).filter((id) => publies[id]);
+        let garde = avant;
+        if (!garde.length) {
+          const idxPublie = Number(snapshot.selectedTrack);
+          const idx = (Number.isFinite(idxPublie) && idxPublie >= 0 && idxPublie < nativeTracks.length)
+            ? idxPublie : 0;
+          garde = [nativeTracks.length ? nativeTracks[idx].id : 'voix'];
+        }
+        A.state.selectedTrack = garde[0];
+        A.state.selTracks = garde;
         lastUiSignature = signature;
         A.refresh();
       }
@@ -20816,7 +20886,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
   };
 })();
 
-/* ALPHA Studio 0.5.1 — commandes d'affichage et de fenêtre natives.
+/* ALPHA Studio 0.5.2 — commandes d'affichage et de fenêtre natives.
    Chargé après le pont natif. En repli Web Audio/J1, ce module reste inerte. */
 (function () {
   'use strict';

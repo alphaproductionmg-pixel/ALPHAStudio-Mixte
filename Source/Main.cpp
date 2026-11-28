@@ -124,7 +124,7 @@ void AlphaWebMainComponent::addDisplayMetrics (var& state) const
     object->setProperty ("devicePixelRatio", dpiScale);
     object->setProperty ("fontScale", fontScale);
     object->setProperty ("uiScale", uiScale);
-    object->setProperty ("appVersion", "0.5.1");
+    object->setProperty ("appVersion", "0.5.2");
     auto* safeArea = new DynamicObject();
     safeArea->setProperty ("x", 0);
     safeArea->setProperty ("y", 0);
@@ -1230,7 +1230,7 @@ class AlphaApp final : public JUCEApplication
 {
 public:
     const String getApplicationName() override { return "ALPHA Studio"; }
-    const String getApplicationVersion() override { return "0.5.1"; }
+    const String getApplicationVersion() override { return "0.5.2"; }
     bool moreThanOneInstanceAllowed() override { return true; }
     void initialise (const String&) override { window = std::make_unique<MainWindow>(); }
     void shutdown() override { window.reset(); }

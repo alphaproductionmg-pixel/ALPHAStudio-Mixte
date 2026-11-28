@@ -455,3 +455,140 @@ test('p1cx10 — création des canaux : les 12 types réellement transmis depuis
   // Le navigateur de greffons reste disponible, mais sous son vrai intitulé.
   assert.match(APP, /mi\('Affecter un greffon \\u00e0 la piste s\\u00e9lectionn\\u00e9e\\u2026', '', 'addFX'\)/);
 });
+
+/* ------------------------------------------------------------------ p1cx11 */
+async function readyWithClips() {
+  const snap = makeSnapshot();
+  snap.tracks[1].clips = [{ id: 'clip_21', name: 'Voix prise 1', media: 'Media/voix.wav', startBars: 1, lengthBars: 4 }];
+  snap.tracks[2].clips = [{ id: 'clip_22', name: 'Guitare prise 1', media: 'Media/guitare.wav', startBars: 5, lengthBars: 8 }];
+  return ready({ tracks: snap.tracks });
+}
+
+test('p1cx11 — commit d’interface apparié par identité : aucune propriété versée sur un autre canal', async () => {
+  const { h } = await readyWithClips();
+  // Réorganisation réelle de la liste affichée (ordre inverse de l’instantané) :
+  // c’est le cas d’un déplacement accepté par le moteur et pas encore republié,
+  // ou d’un tri local de la liste.
+  const ordre = ['native_24', 'native_23', 'native_22', 'native_21', 'native_20'];
+  const reordered = ordre.map((id) => rowById(h, id));
+  assert.equal(reordered.length, 5);
+  h.A.TRACKS.splice(4, h.A.TRACKS.length - 4, ...reordered);
+  rows(h)[2].db = -9.5;                       // édition sur GUITARE (native_22)
+  h.document.dispatchEvent({ type: 'change', target: { closest: () => null } });
+  h.runTimers(60);
+  const reps = h.native.calls.filter((c) => c.name === 'replaceState');
+  assert.ok(reps.length >= 1, 'un commit d’interface doit partir');
+  const st = reps[reps.length - 1].data.state;
+  assert.equal(st.tracks.length, 5, 'les 5 canaux du projet, et aucun autre');
+  assert.equal(JSON.stringify(st.tracks.map((t) => t.id)), JSON.stringify(ordre),
+    'l’ordre de l’interface est transmis avec l’identité de CHAQUE canal');
+  const byId = Object.create(null);
+  st.tracks.forEach((t) => { byId[t.id] = t; });
+  // Chaque canal garde SES propriétés structurelles, jamais celles du même rang.
+  assert.equal(byId['native_20'].channelType, 'folder');
+  assert.equal(byId['native_23'].channelType, 'group');
+  assert.equal(byId['native_24'].channelType, 'fx');
+  assert.equal(byId['native_20'].name, ' couplets', 'le nom du dossier suit son canal');
+  assert.equal(byId['native_21'].name, 'VOIX LEAD');
+  assert.equal(byId['native_22'].name, 'GUITARE');
+  assert.equal(byId['native_21'].parent, 'native_20');
+  assert.equal(byId['native_22'].parent, 'native_20');
+  assert.equal(byId['native_21'].busId, 'bus-b');
+  assert.equal(byId['native_22'].busId, 'bus-b');
+  assert.equal(byId['native_23'].busId, 'bus-a');
+  assert.equal(byId['native_24'].busId, 'bus-d');
+  assert.equal(byId['native_22'].outputTrackId, 'native_23');
+  assert.equal(byId['native_21'].height, 88, 'la hauteur mémorisée suit SON canal');
+  assert.equal(byId['native_22'].sends.length, 1);
+  assert.equal(byId['native_22'].sends[0].targetId, 'native_24');
+  assert.equal(byId['native_22'].sends[0].busId, 'bus-c');
+  assert.equal(byId['native_21'].sends.length, 0, 'les départs d’un autre canal ne sont pas versés ici');
+  // L’édition atteint SON canal, pas celui qui occupe le même rang.
+  assert.equal(byId['native_22'].volumeDb, -9.5);
+  assert.notEqual(byId['native_21'].volumeDb, -9.5);
+  assert.notEqual(byId['native_24'].volumeDb, -9.5);
+  // Événements rattachés à la piste dont ils portent l’identifiant.
+  assert.equal(JSON.stringify((byId['native_21'].clips || []).map((c) => c.id)), JSON.stringify(['clip_21']));
+  assert.equal(JSON.stringify((byId['native_22'].clips || []).map((c) => c.id)), JSON.stringify(['clip_22']));
+  assert.equal((byId['native_20'].clips || []).length, 0);
+  assert.equal((byId['native_24'].clips || []).length, 0);
+
+  // Projet vide : la ligne d’affichage « Aucune piste » ne doit créer AUCUN
+  // canal fantôme dans le projet (avant : un canal « native_0 » nommé
+  // « Aucune piste » était envoyé au moteur à la première édition).
+  const h2 = createHarness({ nativeBridge: true });
+  h2.runTimers(0);
+  h2.native.completeNative(makeSnapshot({ tracks: [] }));
+  for (let k = 0; k < 6; k++) await h2.flush();
+  const lignes = h2.A.TRACKS.slice(4);
+  assert.equal(lignes.length, 1, 'une seule ligne d’affichage « Aucune piste »');
+  assert.equal(lignes[0].id, 'voix');
+  lignes[0].db = -3;                                   // édition sur la ligne d’affichage
+  h2.A.state.cycle = true;                             // édition réelle du projet
+  h2.document.dispatchEvent({ type: 'change', target: { closest: () => null } });
+  h2.runTimers(60);
+  const reps2 = h2.native.calls.filter((c) => c.name === 'replaceState');
+  assert.ok(reps2.length >= 1, 'le commit d’interface doit partir');
+  const st2 = reps2[reps2.length - 1].data.state;
+  assert.equal(st2.tracks.length, 0, 'aucun canal fantôme créé pour une ligne d’affichage');
+  assert.equal(st2.looping, true, 'l’édition réelle du projet est transmise');
+});
+
+/* ------------------------------------------------------------------ p1cx12 */
+test('p1cx12 — sélection conservée entre deux publications, identité et hauteur dans la signature', async () => {
+  const { h } = await ready();
+  // L’utilisateur choisit GUITARE.
+  h.A.state.selectedTrack = 'native_22';
+  h.A.state.selTracks = ['native_22'];
+  // Le moteur republie après une édition de niveau (signature différente) : la
+  // sélection ne doit PAS revenir sur la première piste — sinon la commande
+  // suivante (suppression, duplication, routage, départ) agit sur un canal que
+  // l’utilisateur n’a pas choisi.
+  const next = makeSnapshot();
+  next.tracks[1].volumeDb = -3.5;
+  h.window.ALPHA_NATIVE.requestState();
+  h.native.completeNative(next);
+  for (let k = 0; k < 6; k++) await h.flush();
+  assert.equal(h.A.state.selectedTrack, 'native_22', 'la sélection survit à la publication');
+  assert.equal(JSON.stringify(h.A.state.selTracks), JSON.stringify(['native_22']));
+
+  // Identité dans la signature : un canal dont SEUL l’identifiant change
+  // (mêmes noms, mêmes valeurs) doit tout de même rafraîchir la liste.
+  const renamed = JSON.parse(JSON.stringify(makeSnapshot()).split('native_20').join('native_99'));
+  h.window.ALPHA_NATIVE.requestState();
+  h.native.completeNative(renamed);
+  for (let k = 0; k < 6; k++) await h.flush();
+  assert.ok(rowById(h, 'native_99'), 'le canal renommé par identifiant est publié à l’affichage');
+  assert.equal(rowById(h, 'native_99').channelType, 'folder');
+  assert.equal(JSON.stringify(rowById(h, 'native_99').kids), JSON.stringify(['native_21', 'native_22']),
+    'les enfants suivent l’identifiant réel du dossier');
+  assert.equal(h.A.state.selectedTrack, 'native_22', 'la sélection d’un canal inchangé survit');
+
+  // Hauteur dans la signature : un changement de hauteur mémorisée dans le
+  // projet doit rafraîchir la représentation de la ligne.
+  const plusHaute = makeSnapshot();
+  plusHaute.tracks[1].id = 'native_99';
+  plusHaute.tracks[1].channelType = 'folder';
+  plusHaute.tracks[1].kind = 'folder';
+  plusHaute.tracks[2].height = 120;
+  h.window.ALPHA_NATIVE.requestState();
+  h.native.completeNative(plusHaute);
+  for (let k = 0; k < 6; k++) await h.flush();
+  assert.equal(rowById(h, 'native_22').h, 120, 'la hauteur publiée est appliquée à la ligne');
+
+  // Canal sélectionné supprimé : la sélection du PROJET est reprise (jamais un
+  // rang inventé), puis la première ligne à défaut.
+  const sansGuitare = makeSnapshot();
+  sansGuitare.tracks = sansGuitare.tracks.filter((t) => t.id !== 'native_22');
+  sansGuitare.tracks[0].id = 'native_99';
+  sansGuitare.tracks[0].channelType = 'folder';
+  sansGuitare.tracks[0].kind = 'folder';
+  sansGuitare.tracks[1].parent = 'native_99';
+  sansGuitare.selectedTrack = 1;
+  h.window.ALPHA_NATIVE.requestState();
+  h.native.completeNative(sansGuitare);
+  for (let k = 0; k < 6; k++) await h.flush();
+  assert.equal(h.A.state.selectedTrack, sansGuitare.tracks[1].id,
+    'canal disparu : la sélection publiée par le moteur est reprise');
+  assert.ok(rowById(h, h.A.state.selectedTrack), 'la sélection pointe sur un canal réellement affiché');
+});
