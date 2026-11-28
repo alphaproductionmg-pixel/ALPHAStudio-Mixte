@@ -16,9 +16,10 @@
 - Tests ajoutés pour les conversions mixtes 4/4 → 3/4 → 7/8, les événements
   de tempo, les conversions inverses et le transport en modes TRACK/FIX.
 - Cette section décrit les changements de la branche isolée
-  `work/option-7-tempo-signatures` ; CI Windows, installateur et test
-  silencieux installation/désinstallation validés. Le test audio matériel
-  et l'intégration vers `arena` attendent la fin de l'option 1.
+  `work/option-7-tempo-signatures`. La suite interne actuelle est verte
+  (80 tests JavaScript, 11 groupes C++ et test autonome du transport exécuté).
+  La compilation Windows/installation de la dernière version du code est en
+  cours ; le test audio matériel et l'intégration vers `arena` restent en attente.
 
 ---
 
