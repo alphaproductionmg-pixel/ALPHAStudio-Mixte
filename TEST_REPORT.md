@@ -1,6 +1,6 @@
-# TEST_REPORT — ALPHA Studio 0.5.1
+# TEST_REPORT — ALPHA Studio 0.5.2
 
-Rapport des tests **réellement exécutés** pour la version 0.5.1
+Rapport des tests **réellement exécutés** pour la version 0.5.2
 (19 novembre 2026). Aucun résultat simulé : chaque ligne correspond à une
 commande exécutée dont le résultat est vérifiable. Ce qui n'a pas été testé
 est listé explicitement en section 4.
