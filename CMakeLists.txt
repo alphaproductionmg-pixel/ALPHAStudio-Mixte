@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ALPHAStudioMixte VERSION 0.5.0 LANGUAGES CXX)
+project(ALPHAStudioMixte VERSION 0.5.1 LANGUAGES CXX)
 if(NOT WIN32)
     message(FATAL_ERROR "ALPHA Studio Mixte utilise WebView2 et cible Windows.")
 endif()
@@ -34,7 +34,7 @@ find_package(Python3 COMPONENTS Interpreter REQUIRED)
 juce_add_gui_app(AlphaStudio
     PRODUCT_NAME "ALPHA Studio"
     COMPANY_NAME "ALPHA"
-    VERSION 0.5.0
+    VERSION 0.5.1
     NEEDS_WEBVIEW2 TRUE)
 
 # Propager explicitement JUCE_ASIO et les en-têtes Steinberg au module interface.
@@ -68,7 +68,7 @@ target_compile_definitions(AlphaStudio PRIVATE
     JUCE_USE_WIN_WASAPI=1
     JUCE_DIRECTSOUND=1
     JUCE_APPLICATION_NAME_STRING="ALPHA Studio"
-    JUCE_APPLICATION_VERSION_STRING="0.5.0"
+    JUCE_APPLICATION_VERSION_STRING="0.5.1"
     JUCE_ASIO=1)
 
 target_link_libraries(AlphaStudio PRIVATE

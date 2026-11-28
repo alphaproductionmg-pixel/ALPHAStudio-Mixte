@@ -10,8 +10,8 @@ const exists = (p) => fs.existsSync(path.join(ROOT, p));
 
 test('réparation 0.5.0 — installateur Inno Setup, WebView2 Evergreen et CI Windows', () => {
   const iss = read('installer/ALPHAStudio.iss');
-  assert.match(iss, /ALPHAStudio-Setup-0\.5\.0-x64/);
-  assert.match(iss, /#define MyAppVersion "0\.5\.0"/);
+  assert.match(iss, /ALPHAStudio-Setup-0\.5\.1-x64/);
+  assert.match(iss, /#define MyAppVersion "0\.5\.1"/);
   assert.match(iss, /Source: "payload\\\*"/);
   assert.match(iss, /MicrosoftEdgeWebview2Setup\.exe/);
   assert.match(iss, /IsWebView2Installed/);
@@ -30,9 +30,9 @@ test('réparation 0.5.0 — installateur Inno Setup, WebView2 Evergreen et CI Wi
   assert.match(workflow, /Désinstallation silencieuse/);
   assert.match(workflow, /\/DIR=\$install/);
   assert.doesNotMatch(workflow, /DIR=\\\"/);
-  assert.ok(workflow.indexOf("name: Publier l'installateur Windows 0.5.0") < workflow.indexOf('name: Test silencieux installation / désinstallation'));
-  assert.match(workflow, /ALPHAStudio-Setup-0\.5\.0-x64\.exe/);
-  assert.match(workflow, /name: ALPHAStudio-Setup-0\.5\.0-x64/);
+  assert.ok(workflow.indexOf("name: Publier l'installateur Windows 0.5.1") < workflow.indexOf('name: Test silencieux installation / désinstallation'));
+  assert.match(workflow, /ALPHAStudio-Setup-0\.5\.1-x64\.exe/);
+  assert.match(workflow, /name: ALPHAStudio-Setup-0\.5\.1-x64/);
   assert.doesNotMatch(workflow, /CMAKE_BUILD_TYPE/);
 
   assert.ok(exists('installer/THIRD_PARTY_NOTICES.md'));
@@ -45,14 +45,14 @@ test('réparation 0.5.0 — installateur Inno Setup, WebView2 Evergreen et CI Wi
 
 test('réparation 0.5.0 — ASIO réel, version et fenêtre native Full HD/DPI/polices', () => {
   const cmake = read('CMakeLists.txt');
-  assert.match(cmake, /VERSION 0\.5\.0/);
+  assert.match(cmake, /VERSION 0\.5\.1/);
   assert.match(cmake, /JUCE_ASIO=1/);
   assert.match(cmake, /ALPHA_ASIO_SDK_DIR/);
   assert.match(cmake, /iasiodrv\.h/);
   assert.match(cmake, /juce_audio_devices/);
 
   const main = read('Source/Main.cpp');
-  assert.match(main, /0\.5\.0/);
+  assert.match(main, /0\.5\.1/);
   assert.match(main, /alphaInitialWindowBounds/);
   assert.match(main, /alphaWindowsTextScale/);
   assert.match(main, /TextScaleFactor/);
@@ -159,7 +159,7 @@ test('correctif interface — une seule fenêtre native et export de piste réel
   assert.match(css, /html\[data-alpha-native="1"\] #app\{border-top:0\}/);
 
   const html = read('UI/AlphaStudio/src/body.html');
-  assert.match(html, /ALPHA Studio 0\.5\.0/);
+  assert.match(html, /ALPHA Studio 0\.5\.1/);
   assert.doesNotMatch(html, /ALPHA Studio 1\.0 \(interface\)/);
   assert.match(html, /data-alpha-ui-command="windowFitToScreen"/);
 

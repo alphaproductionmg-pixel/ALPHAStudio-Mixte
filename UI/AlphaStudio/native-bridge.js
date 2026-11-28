@@ -369,7 +369,7 @@
     root.style.setProperty('--alpha-viewport-h', Math.ceil(viewportH / uiScale) + 'px');
     root.dataset.alphaNative = '1';
     root.dataset.alphaAsio = snapshot.asioAvailable ? '1' : '0';
-    root.dataset.alphaVersion = String(snapshot.appVersion || '0.5.0');
+    root.dataset.alphaVersion = String(snapshot.appVersion || '0.5.1');
   }
 
   let lastRecentsSignature = '';

@@ -1,0 +1,84 @@
+# FEATURE_STATUS — ALPHA Studio 0.5.1
+
+État honnête des fonctionnalités au 19 novembre 2026, après le cycle 2.
+
+**Légende des statuts** (aucun statut n'est gonflé artificiellement) :
+
+- ✅ **Validée** : implémentée dans le moteur/noyau ET couverte par des tests
+  automatisés réellement exécutés et verts (C++17 `alpha-core.test.cpp`,
+  `node --test`, syntaxe JUCE 8 `-Werror`) et/ou par la CI Windows
+  (compilation MSVC + installateur + installation silencieuse).
+- 🟡 **Partielle** : implémentée et testée automatiquement, mais la validation
+  exige du matériel/médias réels non disponibles dans l'environnement de test
+  (carte son ASIO, fichiers audio, plugins VST3, moniteurs).
+- ⏳ **En attente de test Windows** : nécessite le test réel sur machine
+  Windows avec l'installateur, médias et VST3 avant toute déclaration de
+  validation.
+- ❌ **Non implémentée** : annoncée comme telle dans l'interface (toasts et
+  libellés « non implémenté / non disponible »), vérifié par
+  `tests/disponibilite.test.js`. Jamais simulée.
+
+> Rappel : « validée » ne signifie pas « validée sur matériel audio réel ».
+> Aucune validation audio/micro sur matériel n'a encore eu lieu ; le test
+> intégral Windows utilisateur reste l'étape finale avant acceptation.
+
+## 1. Noyau projet (C++)
+
+| Fonctionnalité | Statut | Preuve / limite |
+|---|---|---|
+| Projet `.alphaproj` JSON : save/load/round-trip | ✅ | groupes C++ j2a, cycle 2 |
+| Historique illimité undo/redo/jump | ✅ | groupe C++ j2b ; ids marqueurs restaurés (cycle 2) |
+| `replaceState` fusionnant par présence de clé (C1) | ✅ | groupe C++ sync C1/C2/C3 |
+| Édition multi-pistes, médias, revert | ✅ | groupe C++ j2c |
+| Punch, automation, EQ, dynamique, LUFS (modèle) | ✅ | groupe C++ j3/j4 |
+| Modèle MIDI, préférences, Control Room (état) | ✅ | groupe C++ j5/j6 |
+| Marqueurs : ids de session, ciblage id>index (C4/R2) | ✅ | groupe C++ cycle 2 + test JS c2b |
+| Raccourcis : set/remove/reset, sans doublon (C6) | ✅ | groupe C++ cycle 2 + test JS c2c |
+| Tempo : setTempo/setFixedTempo (20–400)/setTempoMode/add/removeTempoEvent (C8) | ✅ | groupe C++ cycle 2 + test JS c2a |
+| Signatures : addSignature, signatureAt | ✅ | groupe C++ cycle 2 |
+| Transport persisté : autoRead/Write/KeepVisible/AutoQ(+grille)/RecMode/Punch In-Out | ✅ | groupe C++ cycle 2 |
+| Chargement projets XML `.alpha` (inserts VST3, C3) | ⏳ | code + tests unitaires verts, **non validé sans test réel médias + VST3 sur Windows** |
+
+## 2. Moteur audio JUCE (Engine.h / Main.cpp)
+
+| Fonctionnalité | Statut | Preuve / limite |
+|---|---|---|
+| Compilation MSVC Release + syntaxe JUCE 8 `-Werror` | ✅ | CI Windows succès ; `tests/juce-syntax.sh` |
+| Lecture/stop/record/seek, position en mesures | 🟡 | dispatch réel testé en syntaxe/harnais ; rendu audio réel non testé sur carte |
+| `tempoTick` : suivi réel de la carte de tempo en mode piste | 🟡 | logique testée (C++ bpmAt) ; comportement temps réel à confirmer sur Windows |
+| AutoR : coupe la lecture des courbes (refreshMix) | 🟡 | idem |
+| AutoW : écriture de points d'automation pendant la lecture | 🟡 | idem |
+| RecMode « Remplacer » : purge des événements chevauchés | 🟡 | logique noyau testée ; prise audio réelle à tester |
+| AutoQ : quantification réelle de l'import MIDI | 🟡 | quantizeMidiEvents testé en C++ ; import MIDI réel à tester |
+| Punch In/Out indépendants appliqués à l'enregistrement | 🟡 | état + `setRecordingOptions` ; prise réelle à tester |
+| ASIO (SDK 2.3.4), WASAPI/DirectSound, panneau ASIO | 🟡 | intégration CI (compilation, SDK) ; **aucun test sur matériel audio** |
+| Sorties MIDI, MMC (machineControl) | 🟡 | commandes réelles ; jamais « MTC réel » (MMC seulement) |
+| Rendu/export WAV, stems, export piste | 🟡 | code réel + sélecteurs Windows ; export réel à tester |
+| Hôte VST3 (inserts, scan, bypass, routing bus) | ⏳ | nécessite le test Windows avec plugins réels |
+| WebView2 : fenêtre native unique, DPI, échelles UI/polices | 🟡 | installateur testé silencieusement en CI ; usage réel confirmé une fois par l'utilisateur (0.5.0), à re-confirmer en 0.5.1 |
+| Confirmation réelle des commandes hôtes (`reportHostCommand`) | ✅ | tests JS c2f/c2g + assertions cycle2-native |
+| Vidéo | ❌ verrouillée | verrouillée avant test Windows utilisateur confirmé |
+
+## 3. Interface (UI/AlphaStudio)
+
+| Fonctionnalité | Statut | Preuve / limite |
+|---|---|---|
+| 59 fenêtres natives de l'application (ouverte/fermée/rendues depuis l'état) | 🟡 | tests harnais JS ; audit visuel intégral dans un vrai Chromium jamais fait |
+| C4 UI : lignes marqueurs avec id, del/rename par id, resync moteur | ✅ | test JS c2b |
+| C6 UI : keymap reconstruit depuis snapshot.keyCommands, combos canoniques, rollback | ✅ | tests JS c2c + cycle2-native |
+| C8 UI : A.state.tempo = bpmAt(position), jamais renvoyé ; fenêtres tempo alignées | ✅ | tests JS c2a |
+| Éditeur piste de tempo : Fixed/Track pilotent le moteur (envoi vérifié) | ✅ | test JS cycle2-native (assertions câblage) |
+| C5 UI : workspaces = core.state.workspaces, localStorage cache, rollback | ✅ | test JS c2d |
+| C10 UI : ~85 commandes en `sendChecked`, échec → toast réel, jamais de faux succès | ✅ | tests JS c2f + repair/disponibilité |
+| R1 : purge du commit différé avant commande vérifiée | ✅ | test JS c2g |
+| Projets récents réels (`openRecent`, menu depuis state.recents) | ✅ | test JS verified-results |
+| Fonctions non implémentées annoncées comme telles (ReWire, VST System Link, 9-pin, Process Tempo, Tempo Record, macros, Touch Collect, entrée timecode) | ✅ (honnêteté) / ❌ (fonctions) | test disponibilité ; les fonctions elles-mêmes restent non implémentées |
+
+## 4. Livrable et installation
+
+| Élément | Statut | Preuve / limite |
+|---|---|---|
+| Livrable `alpha-studio.html` reconstruit (build.py) | ✅ | 1 206 702 octets, tests de contenu |
+| Installateur `ALPHAStudio-Setup-0.5.1-x64.exe` | ⏳ | construit par la CI à chaque push ; installation réelle utilisateur à faire en 0.5.1 |
+| Bootstrapper WebView2 Evergreen | ✅ | test silencieux CI |
+| Mentions tierces (THIRD_PARTY_NOTICES) | ✅ | présentes, SDK Steinberg non redistribué |

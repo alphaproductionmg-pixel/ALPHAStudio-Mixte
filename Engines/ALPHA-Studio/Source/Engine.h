@@ -19,7 +19,7 @@ using namespace juce;
 
 #define TR(s) juce::String(juce::CharPointer_UTF8(s))
 
-static inline const char* const alphaStudioVersion = "0.5.0";
+static inline const char* const alphaStudioVersion = "0.5.1";
 static inline String alphaString (const std::string& s) { return String::fromUTF8 (s.c_str()); }
 static inline std::string alphaStd (const String& s) { return s.toStdString(); }
 static inline String alphaColourToHex (const Colour& c) { return "#" + c.toString().substring (2); }

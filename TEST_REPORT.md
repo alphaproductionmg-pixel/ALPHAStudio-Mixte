@@ -1,0 +1,130 @@
+# TEST_REPORT — ALPHA Studio 0.5.1
+
+Rapport des tests **réellement exécutés** pour la version 0.5.1
+(19 novembre 2026). Aucun résultat simulé : chaque ligne correspond à une
+commande exécutée dont le résultat est vérifiable. Ce qui n'a pas été testé
+est listé explicitement en section 4.
+
+## 1. Environnement de test
+
+- Sandbox Linux (Arena) : `g++` C++17, Node.js ≥ 20, Python 3, JUCE 8.0.4
+  (modules officiels téléchargés depuis le tag GitHub `8.0.4`).
+- CI GitHub Actions : runner `windows-2022`, MSVC (Visual Studio 17), CMake,
+  ASIO SDK Steinberg 2.3.4, Inno Setup 6, WebView2 (NuGet
+  `Microsoft.Web.WebView2 1.0.1901.177` + bootstrapper Evergreen).
+
+## 2. Résultats — sandbox (commande : `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh`)
+
+| Étape | Commande réelle | Résultat |
+|---|---|---|
+| Syntaxe JS | `node --check` sur audio-core.js, audio.js, native-bridge.js, src/*.js, tous les tests | OK |
+| Tests JS | `node --test tests/j1-core.test.js tests/j1-runtime.test.js tests/j1-static.test.js tests/j2-j6-native.test.js tests/cycle2-native.test.js tests/repair-0.5.test.js tests/verified-results.test.js tests/disponibilite.test.js` | **64 tests, 64 pass, 0 fail** |
+| Noyau C++ | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **10 groupes PASS** — « OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 (C4/C6/C8/transport) : 10 groupes de tests PASS. » |
+| Syntaxe JUCE 8 | `tests/juce-syntax.sh` avec modules JUCE 8.0.4 réels, `-Werror` (Engine.h, Source/Main.cpp hôte WebView2, application de référence) | OK — **ce n'est pas une compilation MSVC** |
+| Livrable | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 206 702 octets** |
+| Hygiène | `git diff --check` | propre |
+
+### Détail des 64 tests JS (par fichier)
+
+- `j1-core` / `j1-runtime` / `j1-static` : moteur Web Audio J1 (contrat,
+  runtime, preuves statiques).
+- `j2-j6-native` (10 tests) : pont natif simulé — projet, historique,
+  édition, punch/automation/EQ/dynamique/LUFS, modèle MIDI, préférences,
+  Control Room, vidéo verrouillée, installateur/ASIO/fenêtre native.
+- `cycle2-native` (**8 nouveaux tests, cycle 2**) :
+  - c2a — `A.state.tempo` suit `bpmAt` à la position courante ; `bpm` jamais
+    renvoyé au moteur dans `replaceState`.
+  - c2b — marqueurs appliqués avec ids de session ; pass-through dans commit.
+  - c2c — keymap UI reconstruit depuis `snapshot.keyCommands`.
+  - c2d — workspaces : le moteur est la source de vérité.
+  - c2e — transport réel publié (autoRead/autoWrite, keepVisible,
+    autoQuantize+grille, tempoMode, recMode, punchIn/Out).
+  - c2f — C10 : échec moteur → toast d'erreur réel + `sendChecked` renvoie
+    `ok:false` (jamais de faux succès).
+  - c2g — R1 : commit en attente purgé AVANT la commande vérifiée.
+  - c2h — preuves statiques du câblage (app.js / native-bridge.js /
+    Main.cpp `reportHostCommand` / Engine.h `tempoTick` / fenêtre tempo
+    Fixed-Track vérifiée).
+- `repair-0.5` (11 tests) : installateur Inno Setup, WebView2 Evergreen, CI
+  Windows, ASIO réel, version application, fenêtre native Full HD/DPI,
+  interface fluide, audit A1→S9 — **assertions de version mises à jour
+  0.5.0 → 0.5.1** (iss, CMakeLists, Main.cpp, livrable HTML, workflow).
+- `verified-results` (8 tests) : vérification fonctionnelle des résultats
+  (audit utilisateur) : envois vérifiés de bout en bout, persistance
+  multi-format, médias disque-d'abord, `openRecent` réel.
+- `disponibilite` (13 tests) : fonctions non implémentées annoncées comme
+  telles ; Control Room réelle ; commandes réelles dans le livrable. Mise à
+  jour cycle 2 : la mention « suivi de la carte de tempo non implémenté » a
+  été remplacée par la vérification de l'implémentation **réelle**
+  (`nativeChecked('setTrackTempo'`, `Engine::tempoTick`).
+
+### Détail des 10 groupes C++
+
+1. j2a — JSON/`.alphaproj` round-trip.
+2. j2b — historique illimité, undo/redo/jump.
+3. j2c — édition multi-pistes, médias, revert.
+4. j3/j4 — punch, automation, EQ, dynamique, LUFS.
+5. j5/j6 — modèle, MIDI, préférences, Control Room, vidéo verrouillée.
+6. audit S2/S3/S4/S5/S6.
+7. disponibilité (modificateurs, pistes vides, greffons, interface,
+   migration, fermeture, historique).
+8. sync — tempo et signatures réels, échecs refusés sans effet.
+9. sync C1/C2/C3 — `replaceState` fusionnant, sans effet, round-trip complet.
+10. **cycle 2 (nouveau)** — C4 (ids marqueurs, removeMarker id > index
+    erroné, undo/redo restaure l'id, setMarkers ids uniques, round-trip
+    `.alphaproj`), C6 (setKeyCommand sans doublon, remove/reset), C8
+    (setTempo synchronise tempoEvents[0]/fixedTempo/bpmAt ; setFixedTempo
+    valeur choisie 20–400, refus hors limites ; setTempoMode fixed/track,
+    mode invalide refusé), transport (autoRead/Write/KeepVisible/AutoQuantize
+    + grille valide/RecMode valide ; punch In/Out indépendants, legacy
+    punchEnabled arme les deux), persistance des nouveaux champs et fusion
+    C1 (clés absentes conservées, clé présente = intention réelle).
+
+## 3. Résultats — CI GitHub Actions (push `9e295fe`, cycle 2)
+
+| Workflow | Run | Résultat |
+|---|---|---|
+| J1 Web Audio regression (tests JS + noyau sur runner) | 46112103649 | **success** (23 s) |
+| Windows JUCE/WebView2 build (MSVC Release, ASIO SDK, Inno Setup, installation/désinstallation silencieuses) | 46112103631 | **success** (~3 min 30) |
+
+La montée de version 0.5.1 (fichiers de configuration, installateur,
+workflow, livrable) fait l'objet d'un nouveau push dont les runs CI sont
+vérifiés après publication : voir le tableau ajouté en section 3.1.
+
+### 3.1 CI du commit de version 0.5.1
+
+| Workflow | Run | Résultat |
+|---|---|---|
+| J1 Web Audio regression | (à remplir après push) | — |
+| Windows JUCE/WebView2 build — installateur `ALPHAStudio-Setup-0.5.1-x64.exe` | (à remplir après push) | — |
+
+## 4. Ce qui N'A PAS été testé (limites honnêtes)
+
+- **Chargement XML `.alpha` avec médias et plugins VST3 réels** : non testé —
+  ne peut pas être déclaré validé (exigence utilisateur explicite).
+- **Audio sur matériel** : ASIO sur carte réelle, latence, enregistrement
+  multipiste, écoute Control Room sur moniteurs — aucun test matériel.
+- **Compilation MSVC en local** : seule la CI Windows compile avec MSVC ; le
+  sandbox ne fait que la vérification syntaxique JUCE 8 `-Werror` avec g++.
+- **Installateur 0.5.1 sur une machine utilisateur** : installation/
+  désinstallation silencieuses testées en CI uniquement.
+- **Audit visuel intégral des 59 fenêtres dans un vrai Chromium**
+  (`pageerror`) : jamais effectué.
+- **Vidéo** : verrouillée avant test Windows utilisateur confirmé.
+
+## 5. Reproduction
+
+```bash
+# Sandbox / Linux — suite complète (JUCE 8.0.4 requis pour l'étape syntaxe) :
+git clone https://github.com/alphaproductionmg-pixel/ALPHAStudio-Mixte
+cd ALPHAStudio-Mixte
+# modules JUCE : codeload tag 8.0.4, conserver /modules (--strip-components=1)
+JUCE_MODULES_DIR=/chemin/vers/JUCE bash tests/run.sh
+
+# Noyau C++ seul :
+g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp
+/tmp/alpha-core-tests
+
+# Livrable :
+python3 UI/AlphaStudio/build.py
+```

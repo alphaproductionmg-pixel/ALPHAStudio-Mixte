@@ -332,3 +332,19 @@ L'utilisateur a signalé une impression de « fenêtre dans une fenêtre », des
 - documente les points d'audit déjà corrigés côté source et ceux qui restent ouverts.
 
 Cette passe ne corrige pas tous les A01→A136, ne valide pas le matériel audio ni les 59 fenêtres. Test intégral Windows, moteur complet validé visuellement, liste détaillée de bugs / défauts et acceptation finale restent ouverts.
+
+## 8. Version 0.5.1 — cycle 2 : synchronisation UI↔moteur et transport réel (19 novembre 2026)
+
+La version passe de `0.5.0` à `0.5.1` (CMakeLists, installateur Inno Setup, workflow CI, `Engine.h`, `Main.cpp`, pont natif, livrable HTML). Le contenu fonctionnel est le cycle 2 en 7 points, détaillé dans `CHANGELOG.md` :
+
+- **C4** marqueurs par id de session (ciblage id > index erroné, undo/redo fiable, `markersFromSilences` sûr) ;
+- **C5** workspaces : `core.state.workspaces` source de vérité unique, rollback vérifié ;
+- **C6** keymap UI reconstruit depuis `snapshot.keyCommands`, défauts moteur alignés sur les raccourcis réels de l'interface ;
+- **C8** tempo/signatures synchronisés depuis le moteur (`bpmAt` position courante, bpm jamais renvoyé) ;
+- **C10** ~85 commandes en envoi vérifié + confirmation réelle des commandes hôtes (`reportHostCommand`) ;
+- **transport réel** : AutoR, AutoW, KeepVisible, AutoQ, TempoMode (`tempoTick` suit la carte de tempo), RecMode, Punch In/Out indépendants, `setFixedTempo` valeur choisie (plus de 120 imposé) ;
+- **R1/R2** corrigés ; C1/C2/C3 re-vérifiés verts.
+
+Tests réellement exécutés : 10 groupes C++17, 64/64 tests JS (dont 8 nouveaux `cycle2-native`), syntaxe JUCE 8.0.4 `-Werror`, CI Windows succès (commits `25107da`, `9e295fe`). Détails : `TEST_REPORT.md`, statuts honnêtes : `FEATURE_STATUS.md`, problèmes ouverts : `ISSUE_TRACKER.md`, architecture : `ARCHITECTURE.md`.
+
+Le chargement XML `.alpha` n'est PAS validé sans test réel Windows avec médias et VST3 ; la vidéo reste verrouillée avant test utilisateur confirmé ; aucune validation audio sur matériel.

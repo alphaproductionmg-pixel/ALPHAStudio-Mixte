@@ -400,7 +400,7 @@ test('j2f — sources J2-J6, workflow et livrable cohérents', () => {
   assert.doesNotMatch(workflow, /CMAKE_BUILD_TYPE/);
   assert.match(workflow, /Microsoft\.Web\.WebView2/);
   assert.match(workflow, /WebView2Loader\.dll/);
-  assert.match(workflow, /ALPHAStudio-Setup-0\.5\.0-x64/);
+  assert.match(workflow, /ALPHAStudio-Setup-0\.5\.1-x64/);
   assert.match(workflow, /ASIO-SDK_2\.3\.4/);
   assert.match(workflow, /Inno Setup/);
   assert.ok(read('.gitignore').includes('__pycache__/'));

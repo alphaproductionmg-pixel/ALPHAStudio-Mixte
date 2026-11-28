@@ -2878,7 +2878,7 @@ input[type=range]{accent-color:#5d86ad;height:13px;cursor:pointer}
       </svg>
       <span class="lg-name">ALPHA<em>&nbsp;STUDIO</em></span>
     </div>
-    <div class="win-title" id="winTitle"><b>(sans titre)</b> — Fenêtre de projet&nbsp;&nbsp;·&nbsp;&nbsp;ALPHA Studio 0.5.0</div>
+    <div class="win-title" id="winTitle"><b>(sans titre)</b> — Fenêtre de projet&nbsp;&nbsp;·&nbsp;&nbsp;ALPHA Studio 0.5.1</div>
     <div class="winbtns">
       <button class="winbtn alpha-fit" data-alpha-command="windowFitToScreen" title="Adapter à l'écran">⤢</button>
       <button class="winbtn" data-alpha-command="windowMinimize" title="Réduire"><svg><use href="#i-min"/></svg></button>
@@ -6221,7 +6221,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     quickControls: () => WIN('qcontrols'),
     report: () => {
       const b = window.ALPHA_NATIVE;
-      if (!b || !b.sendChecked) { toast('Rapport : version ' + (state.version || '0.5.0') + ' — le moteur natif est requis pour l’export du diagnostic.', 'Aide'); return; }
+      if (!b || !b.sendChecked) { toast('Rapport : version ' + (state.version || '0.5.1') + ' — le moteur natif est requis pour l’export du diagnostic.', 'Aide'); return; }
       nativeChecked('exportPerf').then((r) => {
         toast(r.ok
           ? 'Rapport : export du journal de diagnostic commandé (version, périphériques, performances) — choisissez où l’enregistrer.'
@@ -19076,7 +19076,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     root.style.setProperty('--alpha-viewport-h', Math.ceil(viewportH / uiScale) + 'px');
     root.dataset.alphaNative = '1';
     root.dataset.alphaAsio = snapshot.asioAvailable ? '1' : '0';
-    root.dataset.alphaVersion = String(snapshot.appVersion || '0.5.0');
+    root.dataset.alphaVersion = String(snapshot.appVersion || '0.5.1');
   }
 
   let lastRecentsSignature = '';
@@ -20204,7 +20204,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
   };
 })();
 
-/* ALPHA Studio 0.5.0 — commandes d'affichage et de fenêtre natives.
+/* ALPHA Studio 0.5.1 — commandes d'affichage et de fenêtre natives.
    Chargé après le pont natif. En repli Web Audio/J1, ce module reste inerte. */
 (function () {
   'use strict';
