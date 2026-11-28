@@ -1,3 +1,23 @@
+## Option 7 — tempo et signatures (branche de travail, non publiée)
+
+- Les conversions mesure ↔ secondes intègrent maintenant les changements de
+  tempo ET de signature (3/4, 7/8, etc.), avec conversion inverse cohérente.
+- Le mode tempo fixe ignore les événements de tempo tout en conservant les
+  changements de métrique.
+- Le transport recalcule la position musicale depuis le temps écoulé et suit
+  la carte de tempo sans repartir du BPM précédent.
+- Le métronome reçoit la métrique courante et accentue le premier temps de
+  chaque mesure ; les bornes de boucle suivent la carte en mode TRACK.
+- La piste de tempo affiche les événements réellement reçus du moteur au lieu
+  d'une ligne fictive à 120 BPM.
+- Tests ajoutés pour les conversions mixtes 4/4 → 3/4 → 7/8, les événements
+  de tempo, les conversions inverses et le transport en modes TRACK/FIX.
+- Cette section décrit les changements de la branche isolée
+  `work/option-7-tempo-signatures` ; validation CI Windows et intégration
+  restent en attente.
+
+---
+
 # CHANGELOG — ALPHA Studio Mixte
 
 Ce journal suit la gestion des versions du dépôt `ALPHAStudio-Mixte`.
