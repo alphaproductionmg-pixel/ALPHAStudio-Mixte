@@ -209,6 +209,7 @@ void AlphaWebMainComponent::handleCommand (const Array<var>& args,
         command == "importOmf" || command == "importAaf" || command == "importXml" || command == "importCd" ||
         command == "newFolder" || command == "exportOmf" || command == "exportCd" ||
         command == "exportXml" || command == "exportScore" || command == "exportPerf" ||
+        command == "exportPluginList" || command == "exportProcessLog" ||
         command == "printSheet")
     {
         openDialog (command, payload);
@@ -374,7 +375,8 @@ void AlphaWebMainComponent::openDialog (const String& kind, const var& payload)
     const bool saveProjectFamily = kind == "saveProject" || kind == "saveAs" || kind == "saveNewVersion" ||
                                    kind == "saveTemplate" || kind == "loadTemplateFile";
     const bool saveExchange = kind == "exportMidi" || kind == "exportXml" || kind == "exportScore" ||
-                              kind == "exportPerf" || kind == "printSheet";
+                              kind == "exportPerf" || kind == "exportPluginList" ||
+                              kind == "exportProcessLog" || kind == "printSheet";
     const bool directoryMode = kind == "newFolder" || kind == "exportOmf" || kind == "exportCd" || kind == "importCd";
     const bool importExchange = kind == "importOmf" || kind == "importAaf" || kind == "importXml";
     const bool importAudioFamily = kind == "importAudio" || kind == "importTrack" || kind == "importTrackArchive";
@@ -400,6 +402,8 @@ void AlphaWebMainComponent::openDialog (const String& kind, const var& payload)
         else if (kind == "exportXml")  { title = TR ("Exporter un XML Final Cut Pro");   initial = docs.getChildFile ("Projet.xml");              filters = "*.xml"; }
         else if (kind == "exportScore"){ title = TR ("Exporter une partition MusicXML"); initial = docs.getChildFile ("Partition.musicxml");      filters = "*.musicxml;*.xml"; }
         else if (kind == "exportPerf") { title = TR ("Exporter le journal de performances"); initial = docs.getChildFile ("Performances.csv");    filters = "*.csv;*.txt"; }
+        else if (kind == "exportPluginList") { title = TR ("Exporter l'inventaire réel des greffons"); initial = docs.getChildFile ("Greffons-Alpha.xml"); filters = "*.xml"; }
+        else if (kind == "exportProcessLog") { title = TR ("Exporter le journal des traitements"); initial = docs.getChildFile ("Traitements.csv");  filters = "*.csv;*.txt"; }
         else                           { title = TR ("Générer la fiche de projet imprimable"); initial = docs.getChildFile ("Fiche-projet.html"); filters = "*.html"; }
     }
     else if (directoryMode)
@@ -500,6 +504,21 @@ void AlphaWebMainComponent::openDialog (const String& kind, const var& payload)
         {
             const File f = result.getFileExtension().isEmpty() ? result.withFileExtension ("csv") : result;
             if (! eng.exportPerformanceLog (f)) eng.setNativeStatus (TR ("Export du journal de performances impossible."));
+            safe->publishState();
+            return;
+        }
+        if (kind == "exportPluginList")
+        {
+            const File f = result.getFileExtension().isEmpty() ? result.withFileExtension ("xml") : result;
+            if (! eng.exportPluginList (f)) eng.setNativeStatus (TR ("Export de l'inventaire des greffons impossible."));
+            safe->publishState();
+            return;
+        }
+        if (kind == "exportProcessLog")
+        {
+            const File f = result.getFileExtension().isEmpty() ? result.withFileExtension ("csv") : result;
+            const bool automationOnly = (bool) payload.getProperty (Identifier ("automationOnly"), var (false));
+            if (! eng.exportProcessLog (f, automationOnly)) eng.setNativeStatus (TR ("Export du journal des traitements impossible."));
             safe->publishState();
             return;
         }

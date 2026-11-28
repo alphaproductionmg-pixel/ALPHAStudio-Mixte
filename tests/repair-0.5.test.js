@@ -310,11 +310,13 @@ test('audit v6 — plus aucune simulation dans les fenêtres d’analyse et MIDI
   assert.match(w5, /nativeSend\('getMidiMonitor', \{ maxEvents: 200 \}\)/);
   assert.match(w5, /nativeSend\('clearMidiMonitor'\)/);
   assert.match(w5, /mm\.events/);
-  // Quick Controls et modificateurs MIDI : écriture réelle dans le noyau.
-  assert.match(w5, /nativeSend\('setQuickControl'/);
+  // Quick Controls et modificateurs MIDI : écriture réelle dans le noyau,
+  // annoncée uniquement sur confirmation du moteur (envoi vérifié).
+  assert.match(w5, /nativeChecked\('setQuickControl'/);
   assert.match(w5, /nativeSend\('applyQuickControl'/);
-  assert.match(w5, /nativeSend\('storeMidiModifier'/);
-  assert.match(w5, /nativeSend\('applyMidiModifier'/);
+  assert.match(w5, /nativeChecked\('storeMidiModifier'/);
+  assert.match(w5, /nativeChecked\('applyMidiModifier'/);
+  assert.doesNotMatch(w5, /nativeSend\('storeMidiModifier'/);
 
   // Éditeur logique : règles réellement stockées puis appliquées.
   const w3 = read('UI/AlphaStudio/src/windows3.js');

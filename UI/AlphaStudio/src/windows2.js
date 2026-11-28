@@ -178,7 +178,30 @@
   /* =====================================================================
      2. ÉDITEUR DE PISTE DE TEMPO  (Ctrl+T)
      ===================================================================== */
-  const TEMPO = { fixed: false, base: 120, points: [[1, 120], [9, 120], [17, 128], [25, 122], [33, 128], [41, 118], [49, 126], [57, 120]] };
+  /* AUDIT v6 — piste de tempo RÉELLE : les points affichés sont les événements de
+     tempo réellement mémorisés par le moteur (state.tempoEvents) et chaque clic
+     dans le graphe enregistre un événement (addTempoEvent, confirmé par
+     commandResult). La lecture du moteur suit le tempo du projet : le transport
+     ne suit pas encore la carte de tempo, l'interface l'annonce au lieu de le
+     laisser croire. */
+  const TEMPO = { fixed: false, base: 120, points: [] };
+  function syncTempo() {
+    const n = window.ALPHA_NATIVE;
+    const st = (n && typeof n.getState === 'function' && n.getState()) || {};
+    const ev = Array.isArray(st.tempoEvents) ? st.tempoEvents : [];
+    TEMPO.base = Number(st.bpm || 120);
+    TEMPO.points = ev.map((e) => [Number(e.bars || 1), Number(e.bpm || 120)]).sort((x, y) => x[0] - y[0]);
+    if (!TEMPO.points.length) TEMPO.points = [[1, TEMPO.base]];
+    return TEMPO;
+  }
+  function signatureAt(bars) {
+    const n = window.ALPHA_NATIVE;
+    const st = (n && typeof n.getState === 'function' && n.getState()) || {};
+    const sigs = Array.isArray(st.signatures) ? st.signatures : [];
+    let out = '4/4';
+    sigs.forEach((e) => { if (Number(e.bars || 1) <= Number(bars)) out = (e.numerator || 4) + '/' + (e.denominator || 4); });
+    return out;
+  }
 
   function tempoSVG() {
     const Wd = 620, H = 190;
@@ -210,6 +233,7 @@
   }
 
   function buildTempo() {
+    syncTempo();
     const html =
       '<div class="w-toolbar">' +
       '<button class="w-btn" data-tmfixed="1">Tempo fixe</button>' +
@@ -240,53 +264,94 @@
         function rows() {
           const tb = $('[data-tmtb]', body);
           tb.innerHTML = TEMPO.points.map((pt, i) =>
-            '<tr' + (i === 0 ? ' class="sel"' : '') + '><td>' + (i + 1) + '</td><td class="pos">' + fmt(pt[0]) + '</td>' +
-            '<td class="pos">' + pt[1].toFixed(3).replace('.', ',') + '</td><td>4/4</td><td>Point de tempo</td></tr>').join('') +
-            (TEMPO.points.length ? '' : '<tr><td colspan="5">Tempo fixe : ' + TEMPO.base + ' BPM</td></tr>');
+            '<tr data-tmrow="' + i + '"' + (i === 0 ? ' class="sel"' : '') + ' title="Double-clic : retirer réellement cet événement de tempo">' +
+            '<td>' + (i + 1) + '</td><td class="pos">' + fmt(pt[0]) + '</td>' +
+            '<td class="pos">' + pt[1].toFixed(3).replace('.', ',') + '</td><td>' + signatureAt(pt[0]) + '</td>' +
+            '<td>Événement de tempo réel</td></tr>').join('') +
+            (TEMPO.points.length ? '' : '<tr><td colspan="5">Tempo du projet : ' + TEMPO.base + ' BPM</td></tr>');
+          $$('[data-tmrow]', body).forEach((tr) => tr.addEventListener('dblclick', () => {
+            const pt = TEMPO.points[+tr.dataset.tmrow];
+            if (!pt) return;
+            if (TEMPO.points.length <= 1) {
+              A.showToast('Le projet doit conserver au moins un événement de tempo : rien n’a été retiré.', CTX);
+              return;
+            }
+            nativeCheckedSay('removeTempoEvent', { bars: pt[0] }, 'Événement de tempo retiré', CTX).then((r) => {
+              if (r.ok) { syncTempo(); $('[data-tmgraph]', body).innerHTML = tempoSVG(); rows(); }
+            });
+          }));
         }
+        const CTX = 'Tempo';
+        syncTempo();
         rows();
         $$('[data-tmfixed]', body).forEach((b) => b.addEventListener('click', () => {
           TEMPO.fixed = true;
           b.classList.add('on'); $('[data-tmtrack]', body).classList.remove('on');
-          A.showToast('Mode tempo fixe : la piste de tempo est ignorée.', 'Tempo');
+          $('[data-tmgraph]', body).innerHTML = tempoSVG();
+          A.showToast('Affichage en tempo fixe : ' + TEMPO.base + ' BPM (tempo réel du projet). Les événements de ' +
+            'tempo restent mémorisés dans le projet.', CTX);
           rows();
         }));
         $$('[data-tmtrack]', body).forEach((b) => b.addEventListener('click', () => {
           TEMPO.fixed = false;
           b.classList.add('on'); $('[data-tmfixed]', body).classList.remove('on');
-          A.showToast('Mode piste de tempo activé.', 'Tempo');
+          $('[data-tmgraph]', body).innerHTML = tempoSVG();
+          A.showToast('Affichage de la piste de tempo : ' + TEMPO.points.length + ' événement(s) réel(s) du projet. ' +
+            'Le transport lit au tempo du projet : le suivi de la carte de tempo n’est pas implémenté.', CTX);
           rows();
         }));
         $$('[data-tmauto]', body).forEach((b) => b.addEventListener('click', () => {
           b.classList.toggle('on');
-          A.showToast('Autoscroll ' + (b.classList.contains('on') ? 'activé' : 'désactivé') + '.', 'Tempo');
+          A.showToast('Autoscroll ' + (b.classList.contains('on') ? 'activé' : 'désactivé') +
+            ' (affichage local de cette fenêtre).', CTX);
         }));
         $$('[data-tmrec]', body).forEach((b) => b.addEventListener('click', () => {
-          b.classList.toggle('on');
-          A.showToast('Tempo Record ' + (b.classList.contains('on') ? 'armé : les changements de tempo seront écrits en lecture' : 'désarmé') + '.', 'Tempo');
+          if (b.classList.contains('on')) {
+            b.classList.remove('on');
+            A.showToast('Tempo Record désarmé (affichage local).', CTX);
+            return;
+          }
+          A.showToast('Tempo Record : non implémenté — le moteur n’écrit aucun changement de tempo pendant la ' +
+            'lecture. Utilisez le graphe ou la commande « tempo » pour enregistrer un événement réel.', CTX);
         }));
         $$('[data-tmlinear]', body).forEach((b) => b.addEventListener('click', () => {
           const lin = b.textContent.indexOf('Mesures') === 0;
           b.innerHTML = (lin ? 'Temps linéaire' : 'Mesures+temps') + ' <i class="arr"></i>';
-          A.showToast('Axe du temps : ' + (lin ? 'linéaire (Time Linear)' : 'musical (Bars+Beats Linear)') + '.', 'Tempo');
+          A.showToast('Axe du temps : ' + (lin ? 'linéaire (Time Linear)' : 'musical (Mesures+temps)') +
+            ' — réglage d’affichage de cette fenêtre.', CTX);
         }));
         $$('[data-tmproc]', body).forEach((b) => b.addEventListener('click', () => {
           A.showToast(b.dataset.tmproc === 'tempo'
-            ? 'Process Tempo : interpolation du tempo entre deux points (interface).'
-            : 'Process Bars : insertion / suppression de mesures dans la grille (interface).', 'Tempo');
+            ? 'Process Tempo : non implémenté — aucune interpolation de tempo n’est calculée ni écrite par le moteur.'
+            : 'Process Bars : non implémenté — aucune insertion/suppression de mesures dans la grille.', CTX);
         }));
+        /* Clic dans le graphe : événement de tempo RÉEL, mémorisé par le moteur
+           (addTempoEvent) et confirmé avant tout affichage. */
         const g = $('[data-tmgraph]', body);
         g.addEventListener('click', (e) => {
-          if (TEMPO.fixed) { A.showToast('Tempo fixe : passez en « Piste de tempo » pour éditer la courbe.', 'Tempo'); return; }
+          if (TEMPO.fixed) { A.showToast('Affichage en tempo fixe : passez en « Piste de tempo » pour éditer la courbe.', CTX); return; }
           const r = g.getBoundingClientRect();
           const bar = Math.max(1, Math.round(1 + ((e.clientX - r.left) / r.width) * 63));
-          const bpm = Math.round((80 + ((r.bottom - e.clientY) / r.height) * 80) / 2) * 2;
-          TEMPO.points.push([bar, Math.max(60, Math.min(180, bpm))]);
-          TEMPO.points.sort((a, b2) => a[0] - b2[0]);
-          $('[data-tmgraph]', body).innerHTML = tempoSVG();
-          rows();
-          A.showToast('Point de tempo à la mesure ' + bar + ' : ' + Math.max(60, Math.min(180, bpm)) + ' BPM.', 'Tempo');
+          const bpm = Math.max(20, Math.min(300, Math.round((80 + ((r.bottom - e.clientY) / r.height) * 80) / 2) * 2));
+          nativeCheckedSay('addTempoEvent', { bars: bar, bpm: bpm },
+            'Événement de tempo enregistré', CTX).then((res) => {
+            if (!res.ok) return;
+            TEMPO.fixed = false;
+            syncTempo();
+            g.innerHTML = tempoSVG();
+            rows();
+          });
         });
+        /* Relecture périodique de l'état réel du moteur (tempo et événements). */
+        let guard = 0;
+        const poll = setInterval(() => {
+          if (!document.body.contains(body) || guard++ > 900) { clearInterval(poll); return; }
+          const before = TEMPO.points.map((q) => q.join(':')).join('|') + '#' + TEMPO.base;
+          syncTempo();
+          const after = TEMPO.points.map((q) => q.join(':')).join('|') + '#' + TEMPO.base;
+          if (before !== after) { g.innerHTML = tempoSVG(); rows(); }
+        }, 1000);
+        void poll;
       }
     };
   }
@@ -635,14 +700,13 @@
             /* AUDIT v6 (A112/A119) : les informations du projet sont réellement
                écrites dans le fichier .alphaproj (setProjectInfo). */
             const txt = (sel) => { const el = $(sel, body); return el ? String(el.textContent || el.value || '').trim() : ''; };
-            nativeSend('setProjectInfo', {
+            nativeCheckedSay('setProjectInfo', {
               author: txt('[data-su="author"]') || (deviceState().info || {}).author || '',
               sampleRate: String(PROJECT.sampleRate).replace(/[^0-9]/g, '') || '48000',
               bitDepth: String(PROJECT.bitDepth).replace(/[^0-9]/g, '') || '24',
               startTimecode: txt('[data-su="offset"]') || (deviceState().info || {}).startTimecode || '00:00:00:00',
               notes: 'Project Setup : ' + PROJECT.frameRate + ', ' + PROJECT.display
-            });
-            A.showToast('Configuration du projet enregistrée dans le fichier projet (moteur réel).', 'Project Setup');
+            }, 'Configuration du projet enregistrée dans le fichier projet', 'Project Setup');
           }
           if (b.textContent === 'Annuler') A.showToast('Modifications abandonnées.', 'Project Setup');
           W.close('setup');
@@ -1064,6 +1128,11 @@
     ['Montage — couper aux localisateurs', '3 commandes']
   ];
   function buildKeyCmd() {
+    /* AUDIT v6 — raccourcis RÉELS : chaque affectation est mémorisée dans le
+       projet par le moteur (setKeyCommand / removeKeyCommand / resetKeyCommands)
+       et n'est affichée qu'après confirmation. Les jeux .xml séparés et les
+       macros ne sont pas implémentés et sont annoncés comme tels. */
+    const CTX = 'Commandes clavier';
     const cats = [];
     KEYLIST.forEach((r) => { if (cats.indexOf(r[0]) < 0) cats.push(r[0]); });
     const keysOf = {};
@@ -1173,24 +1242,42 @@
           if (!k) return;
           inp.value = mods.concat([k]).join('+');
         });
+        /* AUDIT v6 — affectation RÉELLE : la commande setKeyCommand mémorise le
+           raccourci dans le projet ; l'affichage et le keymap local ne sont
+           modifiés qu'après confirmation du moteur. */
         $('[data-kcassign]', body).addEventListener('click', () => {
           const v = inp.value.trim();
-          if (!v) { A.showToast('Saisissez d’abord une touche dans le champ « Type in Key ».', 'Commandes clavier'); return; }
-          if (keysOf[sel].indexOf(v) < 0) keysOf[sel].push(v);
-          inp.value = '';
-          if (A.setKey) A.setKey(v, KEYLIST[sel][3], KEYLIST[sel][2]);
-          KEYLIST[sel][2] = keysOf[sel].join(' / ');
-          drawKeys(); drawRows();
-          A.showToast('« ' + v + ' » affecté à « ' + KEYLIST[sel][1] + ' ».', 'Commandes clavier');
+          if (!v) { A.showToast('Saisissez d’abord une touche dans le champ « Type in Key ».', CTX); return; }
+          nativeChecked('setKeyCommand', { combo: v, action: KEYLIST[sel][3], replaceExisting: true }).then((r) => {
+            if (!r.ok) {
+              A.showToast('Échec réel : ' + (r.error || 'raison inconnue') + ' — l’affectation n’a pas été enregistrée.', CTX);
+              return;
+            }
+            if (keysOf[sel].indexOf(v) < 0) keysOf[sel].push(v);
+            inp.value = '';
+            if (A.setKey) A.setKey(v, KEYLIST[sel][3], KEYLIST[sel][2]);
+            KEYLIST[sel][2] = keysOf[sel].join(' / ');
+            drawKeys(); drawRows();
+            A.showToast('« ' + v + ' » affecté à « ' + KEYLIST[sel][1] + ' » et mémorisé dans le projet' +
+              (r.detail ? ' — ' + r.detail : '') + '.', CTX);
+          });
         });
         $('[data-kcdelete]', body).addEventListener('click', () => {
-          if (!keysOf[sel].length) { A.showToast('Aucune touche à supprimer.', 'Commandes clavier'); return; }
-          const k = keysOf[sel].splice(Math.min(keySel, keysOf[sel].length - 1), 1)[0];
-          keySel = 0;
-          if (A.setKey && k) A.setKey('', KEYLIST[sel][3], k);
-          KEYLIST[sel][2] = keysOf[sel].join(' / ');
-          drawKeys(); drawRows();
-          A.showToast('« ' + k + ' » retiré de « ' + KEYLIST[sel][1] + ' ».', 'Commandes clavier');
+          if (!keysOf[sel].length) { A.showToast('Aucune touche à supprimer.', CTX); return; }
+          const k = keysOf[sel][Math.min(keySel, keysOf[sel].length - 1)];
+          nativeChecked('removeKeyCommand', { combo: k, action: KEYLIST[sel][3] }).then((r) => {
+            if (!r.ok) {
+              A.showToast('Retrait refusé par le moteur : ' + (r.error || 'raison inconnue') +
+                ' — la touche reste affectée.', CTX);
+              return;
+            }
+            keysOf[sel].splice(Math.min(keySel, keysOf[sel].length - 1), 1);
+            keySel = 0;
+            if (A.setKey && k) A.setKey('', KEYLIST[sel][3], k);
+            KEYLIST[sel][2] = keysOf[sel].join(' / ');
+            drawKeys(); drawRows();
+            A.showToast('« ' + k + ' » retiré de « ' + KEYLIST[sel][1] + ' » dans le projet.', CTX);
+          });
         });
         $$('[data-kcexp]', body).forEach((b) => b.addEventListener('click', () => {
           const open = b.dataset.kcexp === 'all';
@@ -1216,21 +1303,43 @@
           });
           $('[data-kcinfo]', body).textContent = n + ' commandes affichées';
         });
+        /* Les jeux de commandes ne sont pas des fichiers .xml séparés : ils sont
+           mémorisés dans le projet (.alphaproj). « Stocker… » ouvre donc le
+           véritable enregistrement du projet, seul stockage réel disponible. */
         $('[data-kcstore]', body).addEventListener('click', () => {
-          A.showToast('Jeu de commandes stocké : « Alpha ' + new Date().toLocaleDateString('fr-FR') + ' » (liste des affectations).', 'Commandes clavier');
+          nativeCheckedSay('saveProject', {}, 'Enregistrement du projet demandé', CTX).then((r) => {
+            if (r.ok) A.showToast('Les raccourcis sont mémorisés dans le projet : choisissez le fichier .alphaproj ' +
+              'dans le sélecteur Windows qui s’ouvre.', CTX);
+          });
         });
         $('[data-kcreset]', body).addEventListener('click', () => {
-          KEYLIST.forEach((r, i) => { keysOf[i] = r[2] ? r[2].split(' / ') : []; });
-          if (A.keymap) Object.keys(A.keymap).forEach((k) => { delete A.keymap[k]; });
-          if (A.ACTIONS && !Array.isArray(A.ACTIONS)) {
-            Object.keys(A.ACTIONS).forEach((id) => {});
-          }
-          drawRows(); drawKeys();
-          A.showToast('Tous les raccourcis rétablis à leur valeur d’origine.', 'Commandes clavier');
+          nativeChecked('resetKeyCommands', {}).then((r) => {
+            if (!r.ok) { A.showToast('Réinitialisation refusée : ' + (r.error || 'raison inconnue'), CTX); return; }
+            KEYLIST.forEach((row, i) => { keysOf[i] = row[2] ? row[2].split(' / ') : []; });
+            if (A.keymap) Object.keys(A.keymap).forEach((k) => { delete A.keymap[k]; });
+            drawRows(); drawKeys();
+            A.showToast('Raccourcis rétablis à leur valeur d’origine dans le projet' +
+              (r.detail ? ' — ' + r.detail : '') + '.', CTX);
+          });
         });
+        /* Seul le jeu « Par défaut » correspond à une action réelle du moteur
+           (resetKeyCommands). Les jeux nommés ne sont pas mémorisés : l'interface
+           le dit au lieu d'annoncer un chargement. */
         $$('[data-kcpre]', body).forEach((b) => b.addEventListener('click', () => {
+          const nm = b.dataset.kcpre;
           $$('[data-kcpre]', body).forEach((x) => x.classList.toggle('on', x === b));
-          A.showToast('Jeu de commandes « ' + b.dataset.kcpre + ' » chargé (affichage).', 'Commandes clavier');
+          if (nm !== 'Par défaut') {
+            A.showToast('Jeu « ' + nm + ' » : aucun jeu nommé n’est mémorisé par le moteur — seul le jeu du projet ' +
+              '(fichier .alphaproj) existe. « Par défaut » rétablit les raccourcis d’origine.', CTX);
+            return;
+          }
+          nativeChecked('resetKeyCommands', {}).then((r) => {
+            if (!r.ok) { A.showToast('Réinitialisation refusée : ' + (r.error || 'raison inconnue'), CTX); return; }
+            KEYLIST.forEach((row, i) => { keysOf[i] = row[2] ? row[2].split(' / ') : []; });
+            if (A.keymap) Object.keys(A.keymap).forEach((k) => { delete A.keymap[k]; });
+            drawRows(); drawKeys();
+            A.showToast('Jeu par défaut du moteur rétabli dans le projet.', CTX);
+          });
         }));
         /* Gérer : enregistrer sous, supprimer, importer, exporter */
         const gb = $('[data-kcprestore]', body);
@@ -1251,46 +1360,34 @@
             const t = e.target.closest('[data-kcpm]');
             if (!t) return;
             m.remove();
+            /* AUDIT v6 — honnêteté : le moteur ne gère aucun fichier .xml de jeu
+               de commandes. Les raccourcis vivent dans le projet (.alphaproj). */
             const MSG = {
-              save: 'Jeu de commandes enregistré sous le nom « Alpha ' + new Date().toLocaleDateString('fr-FR') + ' » (.xml dans le dossier des préférences).',
-              del: 'Jeu de commandes supprimé ; le jeu « Alpha » par défaut reste disponible.',
-              imp: 'Import d’un jeu de commandes (.xml) : les raccourcis du fichier remplacent ceux du jeu actif.',
-              exp: 'Export du jeu de commandes actif vers un fichier .xml.'
+              save: 'Enregistrer sous un nom : non implémenté — les raccourcis sont mémorisés dans le projet ' +
+                '(« Stocker… » ouvre l’enregistrement réel du .alphaproj).',
+              del: 'Supprimer un jeu : non implémenté — seul le jeu du projet existe (voir « Réinitialiser »).',
+              imp: 'Importer un jeu .xml : non implémenté — aucun lecteur de fichier de raccourcis dans le moteur.',
+              exp: 'Exporter un jeu .xml : non implémenté — aucun export de raccourcis dans le moteur.'
             };
-            A.showToast(MSG[t.dataset.kcpm], 'Commandes clavier');
+            A.showToast(MSG[t.dataset.kcpm], CTX);
           });
         });
-        /* macros */
+        /* AUDIT v6 — macros NON IMPLÉMENTÉES : aucun moteur de macro n'existe
+           (aucune séquence de commandes mémorisée ni exécutable). La liste
+           affichée est illustrative ; aucune création n'est annoncée. */
         $$('[data-kcmac]', body).forEach((r) => r.addEventListener('click', () => {
           $$('[data-kcmac]', body).forEach((x) => x.classList.toggle('sel', x === r));
+          A.showToast('Macro « ' + r.querySelector('b').textContent + ' » : exemple d’affichage — le moteur ne ' +
+            'mémorise ni n’exécute aucune macro.', CTX);
         }));
         $$('[data-kcmacact]', body).forEach((b) => b.addEventListener('click', () => {
-          const k = b.dataset.kcmacact;
-          const list = $('[data-kcmaclist]', body);
-          const cur = $('[data-kcmac].sel', body);
-          if (k === 'new') {
-            const n = document.createElement('div');
-            n.className = 'kc-macro sel';
-            n.dataset.kcmac = String(list.children.length);
-            n.innerHTML = '<b>Nouvelle macro ' + (list.children.length + 1) + '</b><span>0 commande</span>';
-            $$('[data-kcmac]', body).forEach((x) => x.classList.remove('sel'));
-            list.appendChild(n);
-            n.addEventListener('click', () => {
-              $$('[data-kcmac]', body).forEach((x) => x.classList.toggle('sel', x === n));
-            });
-            A.showToast('Macro créée : ajoutez des commandes dans l’ordre (elles s’exécutent ensuite à la suite, sur une seule touche).', 'Commandes clavier');
-            return;
-          }
-          if (!cur) { A.showToast('Sélectionnez d’abord une macro.', 'Commandes clavier'); return; }
-          if (k === 'del') {
-            cur.remove();
-            A.showToast('Macro supprimée.', 'Commandes clavier');
-            return;
-          }
-          A.showToast('Éditeur de macro « ' + cur.querySelector('b').textContent + ' » : liste ordonnée des commandes, ajout par catégorie, déplacement, suppression.', 'Commandes clavier');
+          A.showToast('Macros : non implémenté — aucune macro ne peut être créée, éditée ou supprimée, rien n’a été ' +
+            'enregistré. Les raccourcis simples (une touche = une commande) sont réels.', CTX);
         }));
+        /* Cases de configuration : effet d'affichage local uniquement, annoncé. */
         $$('[data-kccfg]', body).forEach((c) => c.addEventListener('change', () => {
-          A.showToast('Option de configuration « ' + c.parentNode.textContent.trim() + ' » : ' + (c.checked ? 'activée' : 'désactivée') + '.', 'Commandes clavier');
+          A.showToast('Option « ' + c.parentNode.textContent.trim() + ' » : ' + (c.checked ? 'activée' : 'désactivée') +
+            ' pour l’affichage de cette fenêtre — non mémorisée par le moteur.', CTX);
         }));
       }
     };
@@ -1471,19 +1568,23 @@
         '<button class="w-btn on" data-crmute="' + i + '" title="Couper ce monitor">M</button></div>').join('') +
       '<div class="row"><span class="nm">Niveau de référence</span><span class="bar"><i style="--v:72%"></i></span><span class="v">-18,0 dB</span></div>' +
       '</div>' +
-      '<div class="cr-card"><h5>Studio 1 — retours</h5>' +
-      ['Studio 1 — Cue 1', 'Studio 1 — Cue 2', 'Studio 2 — Cue 1'].map((n, i) =>
-        '<div class="row"><span class="nm">' + n + '</span><span class="bar"><i style="--v:' + (62 - i * 14) + '%"></i></span><span class="v">' + dbTxt(-6 - i * 3) + '</span></div>').join('') +
-      '<div class="row"><span class="nm">Talkback vers Studio 1</span><span class="bar"><i style="--v:48%"></i></span><span class="v">-9,0 dB</span></div>' +
+      /* AUDIT v6 — cartes honnêtes : les retours cue et les entrées externes
+         n'existent pas dans le moteur ; elles sont annoncées comme telles au
+         lieu d'afficher des affectations inventées. La dernière carte expose le
+         chemin RÉEL (sortie physique, niveau master mesuré, trims logiciels). */
+      '<div class="cr-card"><h5>Retours studio (cues) — non implémenté</h5>' +
+      ['Cue 1', 'Cue 2', 'Cue 3'].map((n) =>
+        '<div class="row"><span class="nm">' + n + '</span><span class="bar"><i style="--v:0%"></i></span><span class="v" style="width:118px">aucun bus cue</span></div>').join('') +
+      '<div class="row"><span class="nm">Talkback</span><span class="bar"><i style="--v:0%"></i></span><span class="v" style="width:118px">ducking du mix</span></div>' +
       '</div>' +
-      '<div class="cr-card"><h5>Entrées externes</h5>' +
-      ['Entrée externe 1 — lecteur CD', 'Entrée externe 2 — platine'].map((n) =>
-        '<div class="row"><span class="nm">' + n + '</span><span class="bar"><i style="--v:0%"></i></span><span class="v">—</span></div>').join('') +
+      '<div class="cr-card"><h5>Entrées externes — non câblées</h5>' +
+      ['Entrée externe 1', 'Entrée externe 2'].map((n) =>
+        '<div class="row"><span class="nm">' + n + '</span><span class="bar"><i style="--v:0%"></i></span><span class="v" style="width:118px">non gérée</span></div>').join('') +
       '</div>' +
-      '<div class="cr-card"><h5>Affectations — Connexions VST ▸ Studio</h5>' +
-      [['MON A', 'OUT 15 / OUT 16'], ['MON B', 'OUT 17 / OUT 18'], ['PHONES', 'OUT 19 / OUT 20'],
-       ['MAIN', 'OUT 1 / OUT 2'], ['Talkback', 'IN 8 — micro régie']].map((r) =>
-        '<div class="row"><span class="nm">' + r[0] + '</span><span class="bar"><i style="--v:100%;background:linear-gradient(#b9b7b1,#9b9993)"></i></span><span class="v" style="width:96px">' + r[1] + '</span></div>').join('') +
+      '<div class="cr-card"><h5>Chemin réel du moteur</h5>' +
+      '<div class="row"><span class="nm">Sortie physique</span><span class="bar"><i style="--v:100%;background:linear-gradient(#b9b7b1,#9b9993)"></i></span><span class="v" style="width:118px" data-crdev>—</span></div>' +
+      '<div class="row"><span class="nm">Niveau master mesuré</span><span class="bar"><i style="--v:0%" data-crmeter></i></span><span class="v" style="width:118px" data-crdb>—</span></div>' +
+      '<div class="row"><span class="nm">MON A / B / C / casque</span><span class="bar"><i style="--v:100%;background:linear-gradient(#b9b7b1,#9b9993)"></i></span><span class="v" style="width:118px">trims logiciels</span></div>' +
       '</div>' +
       '</div></div>' +
       '</div>' +
@@ -1491,65 +1592,162 @@
     return {
       title: 'Mixer Control Room <em>· monitoring</em>', ac: '#6f7d86', html,
       after(body) {
-        let excl = true;
+        /* AUDIT v6 — Control Room RÉELLE : chaque réglage est transmis au moteur
+           (setControlRoom) et n'est annoncé que sur sa confirmation vérifiée
+           (commandResult). Les niveaux affichés sont relus de l'état du moteur ;
+           le niveau master est la mesure réelle du callback audio. */
+        const CTX = 'Control Room';
+        const crState = () => (deviceState().controlRoom || {});
+        const FIELD = { talk: 'talkback', listen: 'listen', dim: 'dim', mono: 'mono' };
+        const ROWFIELD = ['monADb', 'monBDb', 'monCDb', 'phonesDb'];      // Monitor A, B, C, casque
+        const STRIPFIELD = ['monADb', 'monBDb', 'phonesDb', 'monitorDb'];  // bandeaux MON A/B/PHONES/MAIN
+        const CYC = { dim: [-20, -10, -30, -40], talk: [-6, 0, -12] };
+        const pct = (db) => Math.max(0, Math.min(100, ((Number(db) + 60) / 72) * 100));
+        const send = (payload, okMsg) => nativeCheckedSay('setControlRoom', payload, okMsg, CTX);
+        const before = {};                                    // niveau réel avant coupure d'un monitor
+        let excl = crState().exclusiveMonitor !== false;
+
+        const sync = () => {
+          const st = crState();
+          $$('[data-cr]', body).forEach((b) => {
+            const f = FIELD[b.dataset.cr];
+            if (f) b.classList.toggle('on', !!st[f]);
+          });
+          $$('[data-crmon]', body).forEach((x) => {
+            const on = String(st.activeMonitor || 'MAIN') === x.dataset.crmon;
+            x.classList.toggle('on', on);
+            const i = ['A', 'B', 'C', 'PH'].indexOf(x.dataset.crmon);
+            const row = $('[data-crrow="' + i + '"]', body);
+            if (row) row.style.background = on ? 'rgba(120,170,220,.22)' : '';
+          });
+          ROWFIELD.forEach((f, i) => {
+            const bar = $('[data-crbar="' + i + '"] i', body);
+            if (bar) bar.style.setProperty('--v', pct(st[f]) + '%');
+            const v = $('[data-crrow="' + i + '"] .v', body);
+            if (v) v.textContent = dbTxt(Number(st[f] || 0));
+          });
+          $$('.cr-strip .cr-db', body).forEach((el, i) => {
+            if (el) el.textContent = dbTxt(Number(st[STRIPFIELD[i]] || 0));
+          });
+          $$('[data-crval]', body).forEach((b) => {
+            b.textContent = dbTxt(Number(b.dataset.crval === 'dim' ? st.dimDb : st.talkDb) || 0) + ' ▾';
+          });
+          const dev = $('[data-crdev]', body);
+          if (dev) dev.textContent = deviceLabel() + ' · ' + deviceHz();
+          if (crState().dim) $$('[data-crrow] .bar i', body).forEach((i2) => { i2.style.opacity = '.45'; });
+        };
+        sync();
+
+        /* Niveau master réellement mesuré par le moteur (aucune valeur simulée). */
+        const dbEl = $('[data-crdb]', body);
+        ticker(() => {
+          if (!body.isConnected) return false;
+          const lvl = Number(deviceState().masterLevelL || 0);
+          const bar = $('[data-crmeter]', body);
+          if (bar) bar.style.setProperty('--v', Math.max(0, Math.min(100, lvl * 100)) + '%');
+          if (dbEl) dbEl.textContent = lvl > 0.0005
+            ? dbTxt(20 * Math.log10(lvl)) : 'silence';
+          return true;
+        }, 140);
+
         $$('[data-cr]', body).forEach((b) => b.addEventListener('click', () => {
           const k = b.dataset.cr;
           if (k === 'recall') {
-            A.showToast('Recall : niveaux de monitoring rappelés (MON A −2,0 dB, MON B −6,0 dB, casque −12,0 dB).', 'Control Room');
+            const st = crState();
+            A.showToast('Niveaux réels lus du moteur : MON A ' + dbTxt(Number(st.monADb || 0)) + ', MON B ' +
+              dbTxt(Number(st.monBDb || 0)) + ', MON C ' + dbTxt(Number(st.monCDb || 0)) + ', casque ' +
+              dbTxt(Number(st.phonesDb || 0)) + ', écoute active « ' + String(st.activeMonitor || 'MAIN') + '».', CTX);
             return;
           }
           if (k === 'config') {
-            A.showToast('Configurer les studios : nom, sorties, cues et talkback — page Connexions VST ▸ Studio.', 'Control Room');
+            A.showToast('Chemins d’écoute réels du moteur : MAIN, MON A, MON B, MON C et casque — tous appliqués ' +
+              'sur la sortie ' + deviceLabel() + '. Les retours cue et entrées externes ne sont pas implémentés.', CTX);
             return;
           }
-          b.classList.toggle('on');
-          const on = b.classList.contains('on');
-          const L = { talk: 'Talkback', listen: 'Listen', dim: 'Dim', mono: 'Mono' }[k];
-          if (k === 'dim') $$('[data-crrow] .bar i', body).forEach((i2) => { i2.style.opacity = on ? '.45' : ''; });
-          A.showToast(L + ' ' + (on ? 'activé' : 'désactivé') + ' (monitoring Control Room).', 'Control Room');
-        }));
-        $$('[data-crmon]', body).forEach((b) => b.addEventListener('click', () => {
-          if (excl) $$('[data-crmon]', body).forEach((x) => x.classList.toggle('on', x === b));
-          else b.classList.toggle('on');
-          $$('[data-crmon]', body).forEach((x) => {
-            const i = ['A', 'B', 'C', 'PH'].indexOf(x.dataset.crmon);
-            const row = $('[data-crrow="' + i + '"]', body);
-            if (row) row.style.background = x.classList.contains('on') ? 'rgba(120,170,220,.22)' : '';
+          const field = FIELD[k];
+          if (!field) return;
+          const on = !b.classList.contains('on');
+          const payload = {}; payload[field] = on;
+          send(payload, 'Control Room').then((r) => {
+            if (!r.ok) return;                                 // rien n'est présenté comme accompli
+            b.classList.toggle('on', on);
+            if (k === 'dim') $$('[data-crrow] .bar i', body).forEach((i2) => { i2.style.opacity = on ? '.45' : ''; });
           });
-          A.showToast('Écoute sur ' + b.textContent + '.', 'Control Room');
         }));
+
+        $$('[data-crmon]', body).forEach((b) => b.addEventListener('click', () => {
+          send({ activeMonitor: b.dataset.crmon, exclusiveMonitor: excl }, 'Écoute').then((r) => {
+            if (!r.ok) return;
+            if (excl) $$('[data-crmon]', body).forEach((x) => x.classList.toggle('on', x === b));
+            else b.classList.toggle('on');
+            sync();
+          });
+        }));
+
         $$('[data-crexcl]', body).forEach((b) => b.addEventListener('click', () => {
-          excl = !excl;
-          b.classList.toggle('on', excl);
-          A.showToast('Sélection des monitors : ' + (excl ? 'exclusive (un seul à la fois)' : 'multiple') + '.', 'Control Room');
+          const next = !excl;
+          send({ exclusiveMonitor: next }, 'Sélection des monitors').then((r) => {
+            if (!r.ok) return;
+            excl = next;
+            b.classList.toggle('on', excl);
+          });
         }));
+
+        /* Coupure réelle d'un chemin d'écoute : son niveau passe à −60 dB dans
+           l'état du moteur (donc dans le mix), puis retrouve sa valeur exacte. */
         $$('[data-crmute]', body).forEach((b) => b.addEventListener('click', () => {
-          b.classList.toggle('on');
-          const i = b.dataset.crmute;
-          $('[data-crbar="' + i + '"] i', body).style.opacity = b.classList.contains('on') ? '' : '.25';
+          const i = Number(b.dataset.crmute);
+          const field = ROWFIELD[i];
+          if (!field) return;
+          const muted = !b.classList.contains('on');
+          const st = crState();
+          if (!muted) before[field] = Number(st[field] || 0);
+          const payload = {}; payload[field] = muted ? -60 : Number(before[field] !== undefined ? before[field] : 0);
+          send(payload, muted ? 'Monitor coupé' : 'Monitor rétabli').then((r) => {
+            if (!r.ok) return;
+            b.classList.toggle('on', muted);
+            sync();
+          });
         }));
+
+        /* Atténuation Dim et niveau Talkback réellement appliqués au mix. */
         $$('[data-crval]', body).forEach((b) => b.addEventListener('click', () => {
-          const CYC = { dim: ['−20 dB', '−10 dB', '−30 dB', '−40 dB'], talk: ['−6 dB', '0,0 dB', '−12 dB'] };
           const k = b.dataset.crval;
-          const cur = CYC[k].indexOf(b.textContent.replace(' ▾', ''));
-          const nx = CYC[k][(cur + 1) % CYC[k].length];
-          b.textContent = nx + ' ▾';
-          A.showToast((k === 'dim' ? 'Atténuation Dim' : 'Niveau Talkback') + ' : ' + nx + '.', 'Control Room');
+          const field = k === 'dim' ? 'dimDb' : 'talkDb';
+          const list = CYC[k];
+          const cur = Math.round(Number(crState()[field] || 0));
+          const nx = list[(list.indexOf(cur) + 1) % list.length];
+          const payload = {}; payload[field] = nx;
+          send(payload, k === 'dim' ? 'Atténuation Dim' : 'Niveau Talkback').then((r) => { if (r.ok) sync(); });
         }));
+
+        /* Glisser un nom de monitor règle réellement son niveau (−60…+12 dB). */
         $$('[data-crsel]', body).forEach((nm) => nm.addEventListener('click', () => {
           const i = +nm.dataset.crsel;
+          const field = ROWFIELD[i];
+          if (!field) return;
           const w = $('[data-crbar="' + i + '"]', body);
+          if (!w) return;
           w.style.cursor = 'ew-resize';
           w.addEventListener('pointerdown', (e) => {
             e.preventDefault();
             const r = w.getBoundingClientRect();
+            let last = null;
             const set = (ev) => {
               const v = Math.max(0, Math.min(100, ((ev.clientX - r.left) / r.width) * 100));
-              $('i', w).style.setProperty('--v', v + '%');
+              const fill = $('i', w);
+              if (fill) fill.style.setProperty('--v', v + '%');
+              last = Math.round((-60 + (v / 100) * 72) * 10) / 10;
             };
             set(e);
             const mv = (ev) => set(ev);
-            const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+            const up = () => {
+              window.removeEventListener('pointermove', mv);
+              window.removeEventListener('pointerup', up);
+              if (last === null) return;
+              const payload = {}; payload[field] = last;
+              send(payload, 'Niveau d’écoute').then((res) => { if (res.ok) sync(); else sync(); });
+            };
             window.addEventListener('pointermove', mv);
             window.addEventListener('pointerup', up);
           });
@@ -2729,7 +2927,8 @@
       '<div class="mb-user" data-mbuser></div>' +
       '</div></div>' +
       '<div class="aw-foot"><span>' + (cfg.preset || cfg.title) + '</span><span style="flex:1"></span>' +
-      '<span data-mbcount>' + rows.length + ' résultats</span><span style="margin-left:10px">wav · aif · mp3 · rex</span></div>';
+      '<span data-mbcount>' + rows.length + ' résultats (catalogue d’exemple — indexez un dossier réel)</span>' +
+      '<span style="margin-left:10px">wav · aif · mp3 · rex</span></div>';
     return {
       title: cfg.title + ' <em>· ' + (cfg.em || 'vue MediaBay') + '</em>', ac: cfg.ac || '#c99436', html,
       after(body) {
@@ -2773,7 +2972,10 @@
             }, 500);
             return;
           }
-          A.showToast('Scope : ' + scope + '.', cfg.title);
+          A.showToast('Scope « ' + scope + ' » : les lignes affichées sont un catalogue d’EXEMPLE (aucune ' +
+            'bibliothèque de médias dans le moteur). Pour du contenu réel : « Tout le disque » ou « Dossiers du ' +
+            'projet » ouvre un sélecteur Windows et le moteur indexe vraiment les fichiers (durée, fréquence, ' +
+            'canaux).', cfg.title);
         }));
         const pick = (tr) => {
           $$('.mb-res tbody tr', body).forEach((x) => x.classList.toggle('sel', x === tr));

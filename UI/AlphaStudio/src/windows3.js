@@ -107,48 +107,97 @@
   /* =====================================================================
      1. INFORMATIONS SUR LES PLUG-INS  (Plug-in Information)
      ===================================================================== */
-  const PLUGINS = [
-    { n: 'Alpha Reverb Space', v: '1.2.0', sdk: 'VST 2.4', lat: 0, sc: 0, io: '2 / 2', p: 'C:\\Program Files\\Steinberg\\VSTPlugins\\Alpha', on: true, inst: 3, cat: 'Reverb' },
-    { n: 'Alpha Comp VCA', v: '1.0.4', sdk: 'VST 2.3', lat: 64, sc: 1, io: '2 / 2', p: 'C:\\Program Files\\Steinberg\\VSTPlugins\\Alpha', on: true, inst: 5, cat: 'Dynamics' },
-    { n: 'Alpha Delay Echo', v: '2.0.1', sdk: 'VST 2.4', lat: 0, sc: 0, io: '2 / 2', p: 'C:\\Program Files\\Steinberg\\VSTPlugins\\Alpha', on: true, inst: 2, cat: 'Delay' },
-    { n: 'Alpha EQ Studio', v: '1.5.2', sdk: 'VST 2.4', lat: 32, sc: 0, io: '2 / 2', p: 'C:\\Program Files\\Steinberg\\VSTPlugins\\Alpha', on: true, inst: 8, cat: 'EQ' },
-    { n: 'De-Esser Pro', v: '1.0.0', sdk: 'VST 2.3', lat: 0, sc: 1, io: '1 / 1', p: 'C:\\Program Files\\Steinberg\\VSTPlugins\\Alpha', on: true, inst: 1, cat: 'Dynamics' },
-    { n: 'MixConvert', v: '1.1.0', sdk: 'VST 2.4', lat: 0, sc: 0, io: '6 / 2', p: 'C:\\Program Files\\Steinberg\\Nuendo 4\\VSTPlugins', on: true, inst: 0, cat: 'Surround' },
-    { n: 'SurroundPan', v: '1.0.2', sdk: 'VST 2.4', lat: 0, sc: 0, io: '2 / 6', p: 'C:\\Program Files\\Steinberg\\Nuendo 4\\VSTPlugins', on: true, inst: 1, cat: 'Surround' },
-    { n: 'Alpha Sampler', v: '3.0.0', sdk: 'VST 2.4', lat: 0, sc: 0, io: '0 / 2', p: 'C:\\Program Files\\Steinberg\\VSTPlugins\\Alpha', on: true, inst: 1, cat: 'Instrument' },
-    { n: 'AlphaPulse 2', v: '2.1.3', sdk: 'VST 2.4', lat: 0, sc: 0, io: '0 / 2', p: 'C:\\Program Files\\Steinberg\\VSTPlugins\\Alpha', on: true, inst: 1, cat: 'Instrument' },
-    { n: 'UV-22HR', v: '1.0.0', sdk: 'VST 2.2', lat: 0, sc: 0, io: '2 / 2', p: 'C:\\Program Files\\Steinberg\\Nuendo 4\\VSTPlugins', on: true, inst: 0, cat: 'Mastering' },
-    { n: 'Alpha Arp', v: '1.0.1', sdk: 'VST 2.2', lat: 0, sc: 0, io: 'MIDI 1 / 1', p: 'C:\\Program Files\\Steinberg\\Nuendo 4\\VSTPlugins', on: false, inst: 0, cat: 'MIDI' },
-    { n: 'Vintage Chorus', v: '0.9.8', sdk: 'VST 2.3', lat: 16, sc: 0, io: '2 / 2', p: 'D:\\VST\\Divers', on: false, inst: 0, cat: 'Modulation' }
-  ];
+  /* AUDIT v6 — la liste figée de greffons et de dossiers inventés a été
+     SUPPRIMÉE : la fenêtre « Informations sur les plug-ins » lit l'analyse
+     réelle du moteur (state.plugins : greffons VST3 trouvés, dossiers analysés,
+     codecs enregistrés, instances chargées). */
   function buildPluginInfo() {
-    const st = { tab: 'vst', q: '', sort: 'n', asc: true, sel: 0 };
-    const TABS = [['vst', 'Plug-ins VST', 'vst'], ['midi', 'Plug-ins MIDI', 'midi'], ['codec', 'Codecs audio', 'codec']];
-    const CODECS = [
-      { n: 'MPEG 1 Layer 3', v: '1.0', sdk: 'Codec', lat: 0, sc: 0, io: '2 / 2', p: 'Nuendo 4\\Codecs', on: true, inst: 0, cat: 'Encodeur' },
-      { n: 'Ogg Vorbis', v: '1.0', sdk: 'Codec', lat: 0, sc: 0, io: '2 / 2', p: 'Nuendo 4\\Codecs', on: true, inst: 0, cat: 'Encodeur' },
-      { n: 'Windows Media Audio Pro', v: '1.0', sdk: 'Codec', lat: 0, sc: 0, io: '2 / 2', p: 'Nuendo 4\\Codecs', on: true, inst: 0, cat: 'Encodeur' },
-      { n: 'Dolby Digital AC3', v: '1.0', sdk: 'Codec', lat: 0, sc: 0, io: '6 / 1', p: 'Nuendo 4\\Codecs', on: false, inst: 0, cat: 'Encodeur' }
-    ];
+    /* AUDIT v6 — Informations sur les greffons RÉELLES : la liste provient de
+       l'analyse réelle effectuée par le moteur (knownPlugins publié dans
+       state.plugins), les instances sont celles réellement chargées dans le
+       graphe audio, les codecs sont ceux réellement enregistrés, le bypass est
+       appliqué au nœud du graphe et l'export écrit un vrai fichier XML choisi
+       par l'utilisateur. Aucune liste figée, aucun succès annoncé sans
+       confirmation du moteur. */
+    const CTX = 'Plug-in Information';
+    const st = { tab: 'vst', q: '', sel: -1 };
+    const TABS = [['vst', 'Greffons analysés'], ['inst', 'Instances chargées'], ['codec', 'Codecs audio']];
+    const plug = () => (deviceState().plugins || {});
+    const scanned = () => (Array.isArray(plug().plugins) ? plug().plugins : []);
+    const codecs = () => (Array.isArray(plug().codecs) ? plug().codecs : []);
+    const folders = () => (Array.isArray(plug().folders) ? plug().folders : []);
+    function instances() {
+      const s = deviceState();
+      const out = [];
+      (s.tracks || []).forEach((t, ti) => (t.inserts || []).forEach((ins, k) => out.push({
+        name: String(ins.name || ins.uid || 'Greffon'), uid: String(ins.uid || ''),
+        format: String(ins.format || ''), file: String(ins.file || ''),
+        latency: Number(ins.latencySamples || 0), bypassed: !!ins.bypassed,
+        enabled: ins.enabled !== false, where: 'Piste ' + (ti + 1) + ' — ' + String(t.name || ''),
+        trackIndex: ti, insertIndex: k
+      })));
+      (s.buses || []).forEach((b, bi) => (b.inserts || []).forEach((ins, k) => out.push({
+        name: String(ins.name || ins.uid || 'Greffon'), uid: String(ins.uid || ''),
+        format: String(ins.format || ''), file: String(ins.file || ''),
+        latency: Number(ins.latencySamples || 0), bypassed: !!ins.bypassed,
+        enabled: ins.enabled !== false, where: 'Bus ' + (bi + 1) + ' — ' + String(b.name || ''),
+        trackIndex: -1, insertIndex: k
+      })));
+      return out;
+    }
+    const countOf = (uid) => instances().filter((i) => i.uid === String(uid)).length;
+    function head() {
+      if (st.tab === 'inst')
+        return '<th style="width:34px" title="Greffon réellement court-circuité dans le graphe">Bypass</th><th>Nom</th>' +
+               '<th style="width:150px">Emplacement</th><th style="width:56px">Format</th>' +
+               '<th style="width:62px" title="Latence réelle compensée">Latence</th><th style="width:56px">État</th>' +
+               '<th style="width:76px">UID</th><th>Fichier</th>';
+      if (st.tab === 'codec')
+        return '<th style="width:34px"></th><th>Codec audio enregistré</th><th style="width:210px">Extensions</th>' +
+               '<th style="width:110px">Profondeurs</th><th>Statut réel</th>';
+      return '<th style="width:34px" title="Greffon réellement utilisable">VST3</th><th>Nom du greffon</th>' +
+             '<th style="width:96px">Catégorie</th><th style="width:62px">Version</th>' +
+             '<th style="width:56px">Format</th><th style="width:56px">E/S</th>' +
+             '<th style="width:62px" title="Instances réellement chargées">Utilisé</th><th>Fichier</th>';
+    }
     function list() {
-      return st.tab === 'codec' ? CODECS : PLUGINS.filter((p) => (st.tab === 'midi' ? p.cat === 'MIDI' : p.cat !== 'MIDI'));
+      if (st.tab === 'inst') return instances();
+      if (st.tab === 'codec') return codecs();
+      return scanned();
     }
     function rows() {
-      let l = list().slice();
-      l.sort((a, b) => {
-        const k = st.sort;
-        const va = String(a[k]).toLowerCase(), vb = String(b[k]).toLowerCase();
-        return (va < vb ? -1 : va > vb ? 1 : 0) * (st.asc ? 1 : -1);
-      });
-      if (st.q) l = l.filter((p) => (p.n + ' ' + p.p + ' ' + p.cat).toLowerCase().indexOf(st.q) >= 0);
+      const l = list();
+      const q = st.q.toLowerCase();
+      if (!l.length)
+        return '<tr><td colspan="8" style="padding:14px">' +
+          (st.tab === 'vst'
+            ? 'Aucun greffon analysé pour l’instant — cliquez sur « Mettre à jour » pour lancer l’analyse réelle des dossiers VST3.'
+            : st.tab === 'inst'
+              ? 'Aucune instance chargée dans le graphe audio.'
+              : 'Aucun codec enregistré par le moteur.') + '</td></tr>';
       return l.map((p, i) => {
-        const gi = list().indexOf(p);
-        return '<tr data-pl="' + gi + '"' + (gi === st.sel ? ' class="sel"' : '') + '>' +
-          '<td class="on"><span class="w3-cbx' + (p.on ? ' on' : '') + '" data-plon="' + gi + '"></span></td>' +
-          '<td>' + esc(p.n) + '</td><td>' + p.cat + '</td><td class="num">' + p.v + '</td><td class="num">' + p.sdk + '</td>' +
-          '<td class="num">' + p.lat + '</td><td class="num">' + (p.sc || '—') + '</td><td class="num">' + p.io + '</td>' +
-          '<td class="num">' + (p.inst ? '<u data-plinst="' + gi + '">' + p.inst + '</u>' : '') + '</td>' +
-          '<td class="pth">' + esc(p.p) + '</td></tr>';
+        const label = st.tab === 'vst' ? String(p.name || '') : st.tab === 'inst' ? String(p.name || '') : String(p.name || '');
+        if (q && label.toLowerCase().indexOf(q) < 0) return '';
+        if (st.tab === 'inst')
+          return '<tr data-pl="' + i + '"' + (i === st.sel ? ' class="sel"' : '') + '>' +
+            '<td class="on"><span class="w3-cbx' + (p.bypassed ? ' on' : '') + '" data-plbp="' + i + '" title="Court-circuiter réellement ce greffon"></span></td>' +
+            '<td>' + esc(p.name) + '</td><td>' + esc(p.where) + '</td><td class="num">' + esc(p.format || '—') + '</td>' +
+            '<td class="num">' + p.latency + '</td><td class="num">' + (p.enabled ? 'actif' : 'inactif') + '</td>' +
+            '<td class="num">' + esc(p.uid || '—') + '</td><td class="pth">' + esc(p.file || '—') + '</td></tr>';
+        if (st.tab === 'codec')
+          return '<tr data-pl="' + i + '"' + (i === st.sel ? ' class="sel"' : '') + '>' +
+            '<td class="on"><span class="w3-cbx on"></span></td>' +
+            '<td>' + esc(p.name) + '</td><td>' + esc(p.extensions || '—') + '</td>' +
+            '<td class="num">' + esc(p.bitDepths || '—') + '</td>' +
+            '<td class="pth">enregistré dans le moteur (lecture/écriture réelle)</td></tr>';
+      const n = countOf(p.uid);
+        return '<tr data-pl="' + i + '"' + (i === st.sel ? ' class="sel"' : '') + '>' +
+          '<td class="on"><span class="w3-cbx' + (p.pluginFormatName === 'VST3' ? ' on' : '') + '"></span></td>' +
+          '<td>' + esc(p.name) + '</td><td>' + esc(p.category || '—') + '</td><td class="num">' + esc(p.version || '—') + '</td>' +
+          '<td class="num">' + esc(p.pluginFormatName || '—') + '</td>' +
+          '<td class="num">' + (p.numInputChannels || 0) + ' / ' + (p.numOutputChannels || 0) + '</td>' +
+          '<td class="num">' + (n ? '<u data-plinst="' + i + '">' + n + '</u>' : '0') + '</td>' +
+          '<td class="pth">' + esc(p.file || p.fileOrIdentifier || '—') + '</td></tr>';
       }).join('');
     }
     const html = () =>
@@ -158,17 +207,13 @@
       '<span class="w-sep"></span>' +
       '<input class="w-input" data-piq placeholder="Rechercher…" style="width:130px">' +
       '<span style="flex:1"></span>' +
-      '<button class="w-btn" data-pia="update" title="Nouvelle analyse des dossiers VST">Mettre à jour</button>' +
-      '<button class="w-btn" data-pia="paths" title="Dossiers de plug-ins VST 2.x">Chemins VST 2.x…</button>' +
-      '<button class="w-btn" data-pia="export" title="Exporter la liste des plug-ins en XML">Exporter…</button>' +
+      '<button class="w-btn" data-pia="update" title="Analyse réelle des dossiers de greffons">Mettre à jour</button>' +
+      '<button class="w-btn" data-pia="paths" title="Dossiers réellement analysés">Chemins…</button>' +
+      '<button class="w-btn" data-pia="export" title="Écrire un vrai fichier XML d’inventaire">Exporter…</button>' +
       '</div>' +
-      '<div class="w3-scroll"><table class="w3-table pi-table"><thead><tr>' +
-      '<th style="width:34px" title="Plug-in activé pour les menus">Activé</th><th>Nom du plug-in</th><th style="width:74px">Catégorie</th>' +
-      '<th style="width:52px">Version</th><th style="width:52px">SDK VST</th><th style="width:48px">Latence</th>' +
-      '<th style="width:56px" title="Entrées side-chain">Side-ch.</th><th style="width:66px">E/S</th>' +
-      '<th style="width:52px" title="Instances en cours">Utilisé</th><th>Dossier</th>' +
+      '<div class="w3-scroll"><table class="w3-table pi-table"><thead data-pihead><tr>' + head() +
       '</tr></thead><tbody data-pibody>' + rows() + '</tbody></table></div>' +
-      '<div class="w3-foot"><span>Latence en échantillons · compensée automatiquement en insert</span>' +
+      '<div class="w3-foot"><span data-piscan>Analyse réelle : —</span>' +
       '<span style="flex:1"></span><span data-piinfo></span></div>' +
       '</div>';
     return {
@@ -176,79 +221,106 @@
       html: html(),
       after(body) {
         const redraw = () => {
+          const h = $('[data-pihead] tr', body); if (h) h.innerHTML = head();
           $('[data-pibody]', body).innerHTML = rows();
           const l = list();
-          $('[data-piinfo]', body).textContent = l.filter((p) => p.on).length + ' activés · ' + l.length + ' installés · ' +
-            l.reduce((a, p) => a + p.inst, 0) + ' instances';
+          const p = plug();
+          const info = $('[data-piinfo]', body);
+          if (info) info.textContent = st.tab === 'vst'
+            ? l.length + ' greffon(s) analysé(s) · ' + instances().length + ' instance(s) chargée(s) · ' +
+              (p.count || 0) + ' dans la liste du moteur'
+            : st.tab === 'inst'
+              ? l.length + ' instance(s) réellement chargée(s) dans le graphe'
+              : l.length + ' codec(s) réellement enregistré(s)';
+          const sc = $('[data-piscan]', body);
+          if (sc) sc.textContent = p.scanning
+            ? 'Analyse en cours : ' + (p.scanDone || 0) + '/' + (p.scanTotal || 0) + ' — ' + String(p.scanCurrent || '')
+            : 'Formats de greffons actifs : ' + (p.formats || 0) + ' (VST3) · dossiers analysés : ' + folders().length;
           bind();
         };
         function bind() {
           $$('[data-pitab]', body).forEach((b) => b.addEventListener('click', () => {
-            st.tab = b.dataset.pitab; st.sel = 0;
+            st.tab = b.dataset.pitab; st.sel = -1;
             $$('[data-pitab]', body).forEach((x) => x.classList.toggle('on', x === b));
             redraw();
           }));
+          const qi = $('[data-piq]', body);
+          if (qi) qi.addEventListener('input', () => { st.q = qi.value.trim(); redraw(); });
           $$('[data-pl]', body).forEach((tr) => tr.addEventListener('click', () => {
             st.sel = +tr.dataset.pl;
             $$('[data-pl]', body).forEach((x) => x.classList.toggle('sel', x === tr));
           }));
-          $$('[data-plon]', body).forEach((c) => c.addEventListener('click', (e) => {
+          /* Bypass RÉEL : appliqué au nœud du graphe par le moteur. */
+          $$('[data-plbp]', body).forEach((c) => c.addEventListener('click', (e) => {
             e.stopPropagation();
-            const p = list()[+c.dataset.plon];
-            if (!p) return;
-            p.on = !p.on;
-            redraw();
-            A.showToast('« ' + p.n + ' » ' + (p.on ? 'activé : il apparaît dans les menus d’effets.' : 'désactivé : il disparaît des menus, sans retirer les instances existantes.'), 'Plug-in Information');
+            const ins = instances()[+c.dataset.plbp];
+            if (!ins) return;
+            if (ins.trackIndex < 0) {
+              A.showToast('Bypass des greffons de bus : commandé par la table de mixage (bus ' +
+                (ins.insertIndex + 1) + ').', CTX);
+              return;
+            }
+            nativeCheckedSay('setInsertBypass',
+              { index: ins.trackIndex, insertIndex: ins.insertIndex, bypassed: !ins.bypassed },
+              'Bypass', CTX).then((r) => { if (r.ok) redraw(); });
           }));
           $$('[data-plinst]', body).forEach((u) => u.addEventListener('click', (e) => {
             e.stopPropagation();
-            const p = list()[+u.dataset.plinst];
+            const p = scanned()[+u.dataset.plinst];
             if (!p) return;
-            A.showToast('« ' + p.n + ' » : ' + p.inst + ' instance(s) — ' + (p.n.indexOf('Alpha') === 0 ? 'Voix Lead › Inserts 1 · Chœurs › Inserts 2 · Bus Drums › Inserts 1' : 'réparties sur les pistes du projet') + '.', 'Plug-in Information');
+            st.tab = 'inst'; st.q = '';
+            $$('[data-pitab]', body).forEach((x) => x.classList.toggle('on', x.dataset.pitab === 'inst'));
+            redraw();
+            A.showToast('Instances réelles de « ' + p.name + ' » affichées (graphe audio du moteur).', CTX);
           }));
-          const q = $('[data-piq]', body);
-          if (q) q.addEventListener('input', () => { st.q = q.value.toLowerCase().trim(); redraw(); });
-          $$('.pi-table th', body).forEach((th, i) => {
-            th.addEventListener('click', () => {
-              /* le clic sur un en-tête trie : on protège contre tout index hors table */
-              const p = list()[st.sel];
-              if (p && st.sort === 'on' && st.asc === undefined) st.asc = true;
-              st.sort = 'n'; st.asc = true;
-              redraw();
-            });
-          });
           $$('[data-pia]', body).forEach((b) => b.addEventListener('click', () => {
             const k = b.dataset.pia;
-            if (k === 'update') { A.showToast('Analyse des dossiers VST : 12 plug-ins, 3 codecs, aucune erreur.', 'Plug-in Information'); redraw(); }
-            if (k === 'paths') { A.showToast('Dossiers VST 2.x : C:\\Program Files\\Steinberg\\VSTPlugins · C:\\Program Files\\Steinberg\\Nuendo 4\\VSTPlugins · D:\\VST\\Divers — Ajouter / Supprimer / Définir comme dossier partagé.', 'Plug-in Information'); }
-            if (k === 'export') { A.showToast('Liste exportée vers « Plugins_Alpha.xml » (VST, MIDI et codecs).', 'Plug-in Information'); }
+            if (k === 'update') {
+              nativeCheckedSay('scanPlugins', { clear: false }, 'Analyse des greffons lancée', CTX).then((r) => {
+                if (!r.ok) return;
+                let n = 0;
+                const poll = setInterval(() => {
+                  if (!document.body.contains(body) || n++ > 120) { clearInterval(poll); return; }
+                  redraw();
+                  if (!plug().scanning) {
+                    clearInterval(poll);
+                    A.showToast('Analyse réelle terminée : ' + scanned().length + ' greffon(s) VST3 trouvé(s) sur ' +
+                      folders().length + ' dossier(s) ; ' + codecs().length + ' codec(s) audio enregistré(s).', CTX);
+                  }
+                }, 400);
+              });
+              return;
+            }
+            if (k === 'paths') {
+              const f = folders();
+              A.showToast('Dossiers réellement analysés (' + f.length + ') : ' +
+                (f.length ? f.map((x) => esc(x)).join(' · ') : 'aucun — ajoutez un dossier pour lancer une analyse.') +
+                ' · « Chemins… » ouvre le sélecteur Windows natif.', CTX);
+              nativeSend('addPluginFolderDialog');
+              return;
+            }
+            if (k === 'export') {
+              /* Export RÉEL : sélecteur natif puis écriture du fichier XML par le
+                 moteur ; le résultat (chemin écrit) est publié dans l'état. */
+              nativeCheckedSay('exportPluginList', {}, 'Inventaire des greffons demandé', CTX).then((r) => {
+                if (r.ok) A.showToast('Fichier XML réel en cours d’écriture — le chemin apparaît dans « Dernier export ».', CTX);
+              });
+              return;
+            }
           }));
         }
         redraw();
+        /* L'état publié par le moteur est relu : la liste reste vraie après une
+           analyse ou un changement de projet. */
+        let guard = 0;
+        const poll = setInterval(() => {
+          if (!document.body.contains(body) || guard++ > 600) { clearInterval(poll); return; }
+          redraw();
+        }, 1000);
+        void poll;
       }
     };
   }
-
-  /* =====================================================================
-     2. ÉDITEUR LOGIQUE  (Logical Editor)
-     ===================================================================== */
-  const LE_COND = [
-    ['Type', ['Égal', 'Différent', 'Contient'], 'Note'],
-    ['Position', ['Égal', 'Supérieur à', 'Inférieur à', 'Dans la plage'], '1.1.1.0'],
-    ['Longueur', ['Égal', 'Supérieur à', 'Inférieur à'], '0.1.0.0'],
-    ['Valeur 1 (hauteur)', ['Égal', 'Supérieur à', 'Inférieur à', 'Dernière note'], '60'],
-    ['Valeur 2 (vélocité)', ['Égal', 'Supérieur à', 'Inférieur à'], '100'],
-    ['Canal', ['Égal', 'Différent'], '1']
-  ];
-  const LE_FUNC = ['Transpose', 'Égaliser la vélocité', 'Compresser la vélocité', 'Quantifier les longueurs', 'Supprimer', 'Déplacer', 'Sélectionner', 'Insérer'];
-  const LE_ACT = [
-    ['Valeur 1 (hauteur)', ['Ajouter', 'Soustraire', 'Définir'], '12'],
-    ['Valeur 2 (vélocité)', ['Ajouter', 'Soustraire', 'Définir', 'Multiplier par'], '0'],
-    ['Position', ['Ajouter', 'Soustraire', 'Définir'], '0.0.0.0'],
-    ['Longueur', ['Ajouter', 'Soustraire', 'Définir'], '0.0.0.0']
-  ];
-  const LE_PRESETS = ['Transposer les doublages d’une octave', 'Limiter la vélocité à 100', 'Supprimer les notes très courtes',
-    'Quantifier les fins de notes', 'Sélectionner les notes hors gamme', 'Compresser la vélocité vers le centre'];
 
   function logicalWin(cfg) {
     /* cfg : title, em, kind (midi | project), conds, funcs, acts, presets */
@@ -514,205 +586,265 @@
      5. MIDI DEVICE MANAGER
      ===================================================================== */
   function buildMidiDevice() {
-    const DEVICES = [
-      { n: 'Alpha Synth (externe)', port: 'Alpha MIDI 1', ch: 1, bank: 'Banque A', patches: 128, panel: 'Panneau synthé', on: true },
-      { n: 'Nord Lead (externe)', port: 'Alpha MIDI 2', ch: 2, bank: 'Banque 1', patches: 99, panel: 'Panneau Nord', on: true },
-      { n: 'Roland JV-1080', port: 'Alpha MIDI 3', ch: 3, bank: 'User', patches: 128, panel: '—', on: false },
-      { n: 'Talkback / ADR', port: 'Alpha MIDI 4', ch: 10, bank: '—', patches: 0, panel: '—', on: false }
-    ];
-    const st = { sel: 0, tab: 'devices' };
+    /* AUDIT v6 — MIDI Device Manager RÉEL : les ports affichés sont ceux que le
+       système déclare vraiment (state.midiDevices), l'ouverture d'une entrée et
+       l'ouverture d'une sortie sont réellement appliquées par le moteur, et
+       l'envoi d'un programme écrit les octets MIDI sur la sortie ouverte. Les
+       fichiers de définition d'appareils et les panneaux propriétaires ne sont
+       pas implémentés : l'interface le dit au lieu de simuler un appareil. */
+    const CTX = 'MIDI Device Manager';
+    const st = { tab: 'in', sel: 0, channel: 1 };
+    const md = () => (deviceState().midiDevices || {});
+    const mmc = () => (deviceState().mmc || {});
+    const inputs = () => (Array.isArray(md().inputs) ? md().inputs : []);
+    const outputs = () => (Array.isArray(md().outputs) ? md().outputs : []);
+    const opened = () => (Array.isArray(md().opened) ? md().opened : []);
+    const GM = ['Grand Piano', 'Bright Piano', 'Electric Grand', 'Honky-tonk', 'E-Piano 1', 'E-Piano 2',
+      'Clavicorde', 'Celesta', 'Glockenspiel', 'Boîte à musique', 'Vibraphone', 'Marimba',
+      'Xylophone', 'Cloches tubulaires', 'Dulcimer', 'Orgue Hammond', 'Orgue percussif',
+      'Orgue rock', 'Orgue d’église', 'Accordéon'];
     function table() {
-      return '<table class="w3-table md-table"><thead><tr><th style="width:36px">On</th><th>Appareil</th>' +
-        '<th style="width:110px">Port MIDI</th><th style="width:60px">Canal</th><th style="width:92px">Banque</th>' +
-        '<th style="width:70px">Patches</th><th>Panneau</th></tr></thead><tbody>' +
-        DEVICES.map((d, i) => '<tr data-md="' + i + '"' + (i === st.sel ? ' class="sel"' : '') + '>' +
-          '<td class="on"><span class="w3-cbx' + (d.on ? ' on' : '') + '" data-mdon="' + i + '"></span></td>' +
-          '<td>' + esc(d.n) + '</td><td class="num">' + d.port + '</td><td class="num">' + d.ch + '</td>' +
-          '<td>' + d.bank + '</td><td class="num">' + (d.patches || '—') + '</td><td>' + d.panel + '</td></tr>').join('') +
+      if (st.tab === 'out') {
+        const open = String(mmc().outputName || '');
+        return '<table class="w3-table md-table"><thead><tr><th style="width:36px" title="Sortie réellement ouverte par le moteur">On</th>' +
+          '<th>Sortie MIDI détectée par le système</th><th style="width:150px">État réel</th>' +
+          '<th style="width:90px">MMC envoyés</th><th style="width:120px">Derniers octets</th></tr></thead><tbody>' +
+          (outputs().length ? outputs().map((n, i) => {
+            const isOpen = String(n) === open;
+            return '<tr data-md="' + i + '"' + (i === st.sel ? ' class="sel"' : '') + '>' +
+              '<td class="on"><span class="w3-cbx' + (isOpen ? ' on' : '') + '" data-mdout="' + i + '"></span></td>' +
+              '<td>' + esc(n) + '</td><td class="num">' + (isOpen ? 'ouverte' : 'fermée') + '</td>' +
+              '<td class="num">' + (isOpen ? (mmc().messagesSent || 0) : '—') + '</td>' +
+              '<td class="num">' + esc(isOpen ? (mmc().lastBytes || mmc().lastMidiBytes || '—') : '—') + '</td></tr>';
+          }).join('') : '<tr><td colspan="5" style="padding:12px">Aucune sortie MIDI détectée sur ce système.</td></tr>') +
+          '</tbody></table>';
+      }
+      return '<table class="w3-table md-table"><thead><tr><th style="width:36px" title="Entrée réellement ouverte par le moteur">On</th>' +
+        '<th>Entrée MIDI détectée par le système</th><th style="width:230px">Identifiant réel</th>' +
+        '<th style="width:110px">État</th><th style="width:90px">Événements reçus</th></tr></thead><tbody>' +
+        (inputs().length ? inputs().map((d, i) => '<tr data-md="' + i + '"' + (i === st.sel ? ' class="sel"' : '') + '>' +
+          '<td class="on"><span class="w3-cbx' + (d.enabled ? ' on' : '') + '" data-mdin="' + i + '"></span></td>' +
+          '<td>' + esc(d.name) + '</td><td class="pth">' + esc(d.identifier || '') + '</td>' +
+          '<td class="num">' + (d.enabled ? 'ouverte' : 'fermée') + '</td>' +
+          '<td class="num">' + (d.enabled ? (md().eventsReceived || 0) : '—') + '</td></tr>').join('')
+          : '<tr><td colspan="5" style="padding:12px">Aucune entrée MIDI détectée sur ce système.</td></tr>') +
         '</tbody></table>';
     }
     function patches() {
-      const d = DEVICES[st.sel];
-      const names = ['Grand Piano', 'Bright Piano', 'E-Piano', 'Clavinet', 'Celesta', 'Glockenspiel', 'Music Box',
-        'Vibraphone', 'Marimba', 'Xylophone', 'Tubular Bells', 'Dulcimer', 'Drawbar Organ', 'Percussive Organ',
-        'Rock Organ', 'Church Organ', 'Accordion', 'Harmonica', 'Nylon Guitar', 'Steel Guitar'];
-      return '<div class="w3-patch"><h6>Banque « ' + d.bank + ' » — ' + esc(d.n) + '</h6>' +
-        '<div class="pgrid">' + names.map((n, i) => '<div class="pn' + (i === 0 ? ' sel' : '') + '" data-mdp="' + i + '">' +
-          '<span>' + (i + 1) + '</span>' + n + '</div>').join('') + '</div>' +
-        '<div class="w3-foot"><span data-mdpc>Programme 1 · ' + names[0] + '</span><span style="flex:1"></span>' +
-        '<span>Double-clic = envoyer le programme</span></div></div>';
+      const open = mmc().outputOpen ? String(mmc().outputName || '') : '';
+      return '<div class="w3-patch"><h6>Envoi réel de programmes — General Midi 1 à 20 · canal ' + st.channel + '</h6>' +
+        '<div class="pgrid">' + GM.map((n, i) => '<div class="pn" data-mdp="' + i + '" title="Double-clic : envoyer le programme ' +
+          (i + 1) + ' sur la sortie MIDI ouverte"><span>' + (i + 1) + '</span>' + n + '</div>').join('') + '</div>' +
+        '<div class="w3-foot"><span data-mdpc>' + (open ? 'Sortie ouverte : ' + esc(open) : 'Aucune sortie MIDI ouverte — aucun octet ne peut être transmis') + '</span>' +
+        '<span style="flex:1"></span><span>Canal <button class="w-btn" data-mdch>' + st.channel + ' ▾</button> · Double-clic = envoi réel</span></div></div>';
     }
     const html = () =>
       '<div class="w3-md">' +
       '<div class="w-toolbar">' +
-      '<button class="w-btn" data-mda="install" title="Assistant d’installation d’un appareil MIDI (fichier de définition)">Installer l’appareil…</button>' +
-      '<button class="w-btn" data-mda="open" title="Ouvrir le panneau de l’appareil (éditeur de surface)">Ouvrir le panneau</button>' +
-      '<button class="w-btn" data-mda="rename">Renommer</button>' +
-      '<button class="w-btn" data-mda="remove">Supprimer l’appareil</button>' +
+      '<button class="w-btn' + (st.tab === 'in' ? ' on' : '') + '" data-mdtab="in">Entrées MIDI</button>' +
+      '<button class="w-btn' + (st.tab === 'out' ? ' on' : '') + '" data-mdtab="out">Sorties MIDI</button>' +
       '<span class="w-sep"></span>' +
-      '<button class="w-btn" data-mda="export">Exporter la configuration…</button>' +
+      '<button class="w-btn" data-mda="refresh" title="Réouvrir réellement les entrées MIDI du système">Actualiser les ports</button>' +
+      '<button class="w-btn" data-mda="monitor" title="Ouvrir le moniteur MIDI (événements réellement reçus)">Moniteur MIDI</button>' +
       '<span style="flex:1"></span>' +
-      '<span class="w-lbl">4 appareils · sorties MIDI disponibles : 4</span>' +
+      '<span class="w-lbl" data-mdsum>—</span>' +
       '</div>' +
       '<div class="w3-scroll">' + table() + patches() + '</div>' +
       '<div class="w3-foot"><span>Appareils MIDI — Devices ▸ MIDI Device Manager</span><span style="flex:1"></span>' +
-      '<span>Le panneau reprend les commandes de l’appareil : banques, programmes, paramètres</span></div>' +
+      '<span>Fichiers de définition d’appareil et panneaux propriétaires : non implémentés</span></div>' +
       '</div>';
     return {
-      title: 'MIDI Device Manager <em>· appareils MIDI</em>', ac: '#6a5d94', fit: false,
+      title: 'MIDI Device Manager <em>· ports MIDI réels</em>', ac: '#6a5d94', fit: false,
       html: html(),
       after(body) {
         const redraw = () => {
           const sc = $('.w3-scroll', body);
-          sc.innerHTML = table() + patches();
+          if (sc) sc.innerHTML = table() + patches();
+          const sum = $('[data-mdsum]', body);
+          if (sum) sum.textContent = inputs().length + ' entrée(s) · ' + outputs().length + ' sortie(s) · ' +
+            opened().length + ' ouverte(s) par le moteur';
           bind();
         };
         function bind() {
+          $$('[data-mdtab]', body).forEach((b) => b.addEventListener('click', () => {
+            st.tab = b.dataset.mdtab; st.sel = 0;
+            $$('[data-mdtab]', body).forEach((x) => x.classList.toggle('on', x === b));
+            redraw();
+          }));
           $$('[data-md]', body).forEach((tr) => tr.addEventListener('click', () => {
             st.sel = +tr.dataset.md;
             $$('[data-md]', body).forEach((x) => x.classList.toggle('sel', x === tr));
-            redraw();
           }));
-          $$('[data-mdon]', body).forEach((c) => c.addEventListener('click', (e) => {
+          /* Ouverture / fermeture RÉELLE d'une entrée MIDI du système. */
+          $$('[data-mdin]', body).forEach((c) => c.addEventListener('click', (e) => {
             e.stopPropagation();
-            const d = DEVICES[+c.dataset.mdon];
+            const d = inputs()[+c.dataset.mdin];
             if (!d) return;
-            d.on = !d.on;
+            nativeCheckedSay('setMidiInput', { identifier: d.identifier || d.name, enabled: !d.enabled },
+              d.enabled ? 'Entrée MIDI fermée' : 'Entrée MIDI ouverte', CTX).then((r) => { if (r.ok) redraw(); });
+          }));
+          /* Ouverture / fermeture RÉELLE de la sortie MIDI (MMC et programmes). */
+          $$('[data-mdout]', body).forEach((c) => c.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const name = outputs()[+c.dataset.mdout];
+            if (!name) return;
+            const next = String(mmc().outputName || '') !== String(name);
+            nativeCheckedSay('setMidiOutputDevice', { name: String(name), enabled: next },
+              next ? 'Sortie MIDI ouverte' : 'Sortie MIDI fermée', CTX).then((r) => { if (r.ok) redraw(); });
+          }));
+          const ch = $('[data-mdch]', body);
+          if (ch) ch.addEventListener('click', () => {
+            st.channel = st.channel >= 16 ? 1 : st.channel + 1;
             redraw();
-            A.showToast('« ' + d.n + ' » ' + (d.on ? 'connecté sur ' + d.port + '.' : 'déconnecté : ses pistes MIDI ne reçoivent plus de programme.'), 'MIDI Device Manager');
-          }));
+          });
+          /* Envoi RÉEL d'un changement de programme (octets écrits sur la sortie). */
           $$('[data-mdp]', body).forEach((p) => p.addEventListener('dblclick', () => {
-            const dd = DEVICES[st.sel]; if (!dd) return;
+            const prog = +p.dataset.mdp;
             $$('[data-mdp]', body).forEach((x) => x.classList.toggle('sel', x === p));
-            A.showToast('Programme envoyé : « ' + p.textContent.replace(/^\d+/, '') + ' » sur ' + dd.port + ' canal ' + dd.ch + '.', 'MIDI Device Manager');
-          }));
-          $$('[data-mdp]', body).forEach((p) => p.addEventListener('click', () => {
-            const pc = $('[data-mdpc]', body);
-            if (pc) pc.textContent = p.textContent.replace(/(^\d+)/, 'Programme $1 ·').replace('Programme', 'Programme');
-            $$('[data-mdp]', body).forEach((x) => x.classList.toggle('sel', x === p));
+            if (!mmc().outputOpen) {
+              A.showToast('Aucune sortie MIDI ouverte : le programme « ' + GM[prog] + ' » n’a PAS été envoyé. ' +
+                'Ouvrez d’abord une sortie dans l’onglet « Sorties MIDI ».', CTX);
+              return;
+            }
+            nativeCheckedSay('sendMidiMessage', { status: 192, channel: st.channel, data1: prog, data2: 0 },
+              'Programme ' + (prog + 1) + ' — ' + GM[prog], CTX).then((r) => {
+                const pc = $('[data-mdpc]', body);
+                if (pc && r.ok) pc.textContent = 'Programme ' + (prog + 1) + ' (' + GM[prog] + ') réellement envoyé sur ' +
+                  mmc().outputName + ' · canal ' + st.channel;
+              });
           }));
           $$('[data-mda]', body).forEach((b) => b.addEventListener('click', () => {
             const k = b.dataset.mda;
-            const devName = (DEVICES[st.sel] || DEVICES[0] || {}).n || '—';
-            const MSG = {
-              install: 'Assistant d’installation : choisir un fichier de définition (.xml / .dev), attribuer les ports MIDI et le canal, puis générer le panneau.',
-              open: 'Panneau de « ' + devName + ' » ouvert : commandes de l’appareil (volume, patch, paramètres).',
-              rename: 'Appareil renommé (le nom sert d’en-tête dans les menus de programme).',
-              remove: 'L’appareil est retiré de la liste ; ses pistes MIDI restent mais perdent leurs noms de programme.',
-              export: 'Configuration MIDI exportée (.xml) : appareils, ports, canaux et banques.'
-            };
-            A.showToast(MSG[k] || '', 'MIDI Device Manager');
+            if (k === 'refresh') {
+              nativeCheckedSay('refreshMidiInputs', {}, 'Entrées MIDI réouvertes', CTX).then((r) => { if (r.ok) redraw(); });
+              return;
+            }
+            if (k === 'monitor') { W.open('midimonitor'); return; }
           }));
         }
-        bind();
+        redraw();
+        let guard = 0;
+        const poll = setInterval(() => {
+          if (!document.body.contains(body) || guard++ > 600) { clearInterval(poll); return; }
+          redraw();
+        }, 1000);
+        void poll;
       }
     };
   }
 
-  /* =====================================================================
-     6. PRESETS DE PISTE  (Track Presets)
-     ===================================================================== */
-  const TP = [
-    { n: 'Voix lead — comp + EQ', t: 'Audio', cat: 'Voix', ins: ['Comp Alpha VCA', 'Alpha EQ Studio'], sends: 2, color: '#4f7fa8', date: '12/11/2026' },
-    { n: 'Voix double — delay', t: 'Audio', cat: 'Voix', ins: ['Alpha Delay Echo'], sends: 3, color: '#4f7fa8', date: '12/11/2026' },
-    { n: 'Basse DI — comp', t: 'Audio', cat: 'Basse', ins: ['Alpha Comp VCA'], sends: 1, color: '#61865e', date: '10/11/2026' },
-    { n: 'Guitare rythmique', t: 'Audio', cat: 'Guitare', ins: ['Alpha EQ Studio'], sends: 1, color: '#9a8450', date: '09/11/2026' },
-    { n: 'Bus batterie', t: 'Groupe', cat: 'Batterie', ins: ['Comp Alpha VCA', 'Alpha EQ Studio'], sends: 2, color: '#4f7188', date: '09/11/2026' },
-    { n: 'Reverb 2,8 s', t: 'FX', cat: 'Reverb', ins: ['Alpha Reverb Space'], sends: 0, color: '#6f7d86', date: '08/11/2026' },
-    { n: 'Piste MIDI — clavier', t: 'MIDI', cat: 'Clavier', ins: [], sends: 1, color: '#7466a0', date: '08/11/2026' },
-    { n: 'Nappe Pad', t: 'Instrument', cat: 'Synthé', ins: ['Alpha EQ Studio'], sends: 2, color: '#7c5f95', date: '06/11/2026' },
-    { n: 'Kit électro', t: 'Instrument', cat: 'Batterie', ins: ['Comp Alpha VCA'], sends: 1, color: '#5d87a3', date: '05/11/2026' }
-  ];
   function buildTrackPresets() {
-    const st = { q: '', cat: 'Tous', sel: 0, attr: true, tmp: [] };
-    const CATS = ['Tous', 'Voix', 'Basse', 'Guitare', 'Batterie', 'Clavier', 'Synthé', 'Reverb'];
-    const list = () => TP.filter((p) => (st.cat === 'Tous' || p.cat === st.cat) && (!st.q || p.n.toLowerCase().indexOf(st.q) >= 0));
+    /* AUDIT v6 — Presets de piste : le stockage de presets (.trackpreset) n'est
+       PAS implémenté dans le moteur. Cette fenêtre affiche donc les réglages
+       RÉELS des pistes du projet (lus de l'état du moteur) et annonce clairement
+       qu'aucun preset n'est créé, renommé, supprimé ni appliqué. */
+    const CTX = 'Presets de piste';
+    const st = { q: '', cat: 'Toutes', sel: 0 };
+    const CATS = ['Toutes', 'Audio', 'MIDI / Instrument'];
+    const tracks = () => (deviceState().tracks || []);
+    const kindOf = (t) => (t.instrument ? 'MIDI / Instrument' : 'Audio');
+    function list() {
+      const q = st.q.toLowerCase();
+      return tracks().map((t, i) => ({ t: t, i: i })).filter((x) =>
+        (st.cat === 'Toutes' || kindOf(x.t) === st.cat) &&
+        (!q || String(x.t.name || '').toLowerCase().indexOf(q) >= 0));
+    }
     function rows() {
-      return list().map((p, i) => '<tr data-tp="' + TP.indexOf(p) + '"' + (TP.indexOf(p) === st.sel ? ' class="sel"' : '') + '>' +
-        '<td><i class="w3-dot" style="background:' + p.color + '"></i>' + esc(p.n) + '</td><td>' + p.t + '</td><td>' + p.cat + '</td>' +
-        '<td class="num">' + p.ins.length + '</td><td class="num">' + p.sends + '</td><td class="num">' + p.date + '</td></tr>').join('');
+      const L = list();
+      if (!L.length) return '<tr><td colspan="6" style="padding:12px">Aucune piste ne correspond au filtre.</td></tr>';
+      return L.map((x) => {
+        const t = x.t;
+        return '<tr data-tp="' + x.i + '"' + (x.i === st.sel ? ' class="sel"' : '') + '>' +
+          '<td><i class="w3-dot" style="background:' + esc(String(t.colour || '#4f7fa8')) + '"></i>' + esc(String(t.name || 'Piste')) + '</td>' +
+          '<td>' + kindOf(t) + '</td>' +
+          '<td class="num">' + Number(t.volumeDb || 0).toFixed(1).replace('.', ',') + ' dB</td>' +
+          '<td class="num">' + Number(t.pan || 0).toFixed(2).replace('.', ',') + '</td>' +
+          '<td class="num">' + ((t.inserts || []).length) + '</td>' +
+          '<td class="num">' + ((t.sends || []).length) + '</td></tr>';
+      }).join('');
     }
     function detail() {
-      const p = TP[st.sel] || TP[0];
-      return '<div class="w3-detail"><h6>' + esc(p.n) + '</h6>' +
-        '<div class="row"><span>Type de piste</span><b>' + p.t + '</b></div>' +
-        '<div class="row"><span>Catégorie</span><b>' + p.cat + '</b></div>' +
-        '<div class="row"><span>Inserts</span><b>' + (p.ins.length ? p.ins.join(' · ') : '—') + '</b></div>' +
-        '<div class="row"><span>Départs FX</span><b>' + p.sends + '</b></div>' +
-        '<div class="row"><span>EQ</span><b>' + (p.cat === 'Voix' ? '4 bandes actives' : 'plat') + '</b></div>' +
-        '<div class="row"><span>Couleur</span><b><i class="w3-dot" style="background:' + p.color + '"></i> piste</b></div>' +
-        '<div class="row"><span>VU-mètre</span><b>post-fader</b></div>' +
-        '<div class="w3-note">Un preset de piste mémorise les inserts, l’EQ, les départs, le volume, le pan et la couleur — pas les événements.</div></div>';
+      const t = tracks()[st.sel];
+      if (!t) return '<div class="w3-detail"><h6>Aucune piste</h6><div class="w3-note">Le projet ne contient aucune piste.</div></div>';
+      const ins = (t.inserts || []).map((i) => String(i.name || i.uid || 'Greffon')).join(' · ') || '—';
+      return '<div class="w3-detail"><h6>' + esc(String(t.name || 'Piste')) + ' — réglages réels</h6>' +
+        '<div class="row"><span>Type de piste</span><b>' + kindOf(t) + '</b></div>' +
+        '<div class="row"><span>Volume</span><b>' + Number(t.volumeDb || 0).toFixed(1).replace('.', ',') + ' dB</b></div>' +
+        '<div class="row"><span>Panoramique</span><b>' + Number(t.pan || 0).toFixed(2).replace('.', ',') + '</b></div>' +
+        '<div class="row"><span>Bus de sortie</span><b>' + Number(t.bus || 0) + '</b></div>' +
+        '<div class="row"><span>Départ FX</span><b>' + Number(t.sendDb || 0).toFixed(1).replace('.', ',') + ' dB</b></div>' +
+        '<div class="row"><span>Inserts chargés</span><b>' + esc(ins) + '</b></div>' +
+        '<div class="row"><span>Événements</span><b>' + ((t.clips || []).length) + ' clip(s) · ' +
+          ((t.midiNotes || []).length) + ' note(s) MIDI</b></div>' +
+        '<div class="w3-note">Presets de piste NON IMPLÉMENTÉS : aucun fichier .trackpreset n’est écrit, aucun preset ' +
+        'n’est mémorisé ni appliqué. Les valeurs ci-dessus sont l’état réel de la piste dans le moteur.</div></div>';
     }
     const html = () =>
       '<div class="w3-tp">' +
       '<div class="w-toolbar">' +
-      '<input class="w-input" data-tpq placeholder="Rechercher un preset…" style="width:170px">' +
+      '<input class="w-input" data-tpq placeholder="Rechercher une piste…" style="width:170px">' +
       '<span class="w-sep"></span>' +
-      '<span class="w-lbl">Catégorie</span><button class="w-btn" data-tpcat="1">' + st.cat + ' ▾</button>' +
+      '<span class="w-lbl">Filtre</span><button class="w-btn" data-tpcat="1">' + esc(st.cat) + ' ▾</button>' +
       '<span style="flex:1"></span>' +
-      '<button class="w-btn" data-tpa="store" title="Créer un preset à partir de la piste sélectionnée">Créer à partir de la piste…</button>' +
-      '<button class="w-btn" data-tpa="apply">Appliquer à la piste</button>' +
-      '<button class="w-btn" data-tpa="rename">Renommer</button>' +
-      '<button class="w-btn" data-tpa="del">Supprimer</button>' +
+      '<button class="w-btn" data-tpa="store" title="Non implémenté">Créer à partir de la piste…</button>' +
+      '<button class="w-btn" data-tpa="apply" title="Non implémenté">Appliquer à la piste</button>' +
+      '<button class="w-btn" data-tpa="rename" title="Non implémenté">Renommer</button>' +
+      '<button class="w-btn" data-tpa="del" title="Non implémenté">Supprimer</button>' +
       '</div>' +
       '<div class="w3-tpbody">' +
       '<div class="w3-cats">' + CATS.map((c) => '<div class="c' + (c === st.cat ? ' on' : '') + '" data-tpcatx="' + c + '">' + c +
-        '<span>' + (c === 'Tous' ? TP.length : TP.filter((p) => p.cat === c).length) + '</span></div>').join('') + '</div>' +
-      '<div class="w3-scroll"><table class="w3-table"><thead><tr><th>Preset</th><th style="width:74px">Type</th>' +
-      '<th style="width:78px">Catégorie</th><th style="width:54px">Inserts</th><th style="width:58px">Départs</th>' +
-      '<th style="width:70px">Modifié</th></tr></thead><tbody data-tpbody>' + rows() + '</tbody></table></div>' +
+        '<span>' + (c === 'Toutes' ? tracks().length : tracks().filter((t) => kindOf(t) === c).length) + '</span></div>').join('') + '</div>' +
+      '<div class="w3-scroll"><table class="w3-table"><thead><tr><th>Piste du projet</th><th style="width:104px">Type</th>' +
+      '<th style="width:66px">Volume</th><th style="width:52px">Pan</th><th style="width:54px">Inserts</th>' +
+      '<th style="width:58px">Départs</th></tr></thead><tbody data-tpbody>' + rows() + '</tbody></table></div>' +
       '<div data-tpdetail>' + detail() + '</div>' +
       '</div>' +
       '<div class="w3-foot"><span>Presets de piste — Media ▸ Presets de piste</span><span style="flex:1"></span>' +
       '<span data-tpinfo></span></div></div>';
     return {
-      title: 'Presets de piste <em>· Track Presets</em>', ac: '#3f6c98', fit: false, html: html(),
+      title: 'Presets de piste <em>· non implémenté — réglages réels</em>', ac: '#3f6c98', fit: false, html: html(),
       after(body) {
         const redraw = () => {
           $('[data-tpbody]', body).innerHTML = rows();
           $('[data-tpdetail]', body).innerHTML = detail();
           $$('.w3-cats .c', body).forEach((c) => c.classList.toggle('on', c.dataset.tpcatx === st.cat));
-          $('[data-tpinfo]', body).textContent = list().length + ' preset(s) affiché(s) · ' + TP.length + ' au total';
+          $('[data-tpinfo]', body).textContent = list().length + ' piste(s) affichée(s) · ' + tracks().length +
+            ' dans le projet · presets non implémentés';
           bind();
         };
         function bind() {
           $$('[data-tp]', body).forEach((tr) => tr.addEventListener('click', () => { st.sel = +tr.dataset.tp; redraw(); }));
           $$('[data-tp]', body).forEach((tr) => tr.addEventListener('dblclick', () => {
             st.sel = +tr.dataset.tp;
-            if (!TP[st.sel]) return;
-            A.showToast('Preset « ' + TP[st.sel].n + ' » appliqué à la piste sélectionnée : inserts, EQ, départs, volume et couleur.', 'Presets de piste');
+            redraw();
+            A.showToast('Aucun preset appliqué : le stockage de presets de piste n’est pas implémenté. ' +
+              'Les réglages réels de la piste sont affichés à droite.', CTX);
           }));
           $$('[data-tpcatx]', body).forEach((c) => c.addEventListener('click', () => { st.cat = c.dataset.tpcatx; redraw(); }));
           const q = $('[data-tpq]', body);
           if (q) q.addEventListener('input', () => { st.q = q.value.toLowerCase().trim(); redraw(); });
           const cb = $('[data-tpcat]', body);
           if (cb) cb.addEventListener('click', () => {
-            popMenu(cb, 'tpCatMenu', 'Catégorie', CATS.map((c) => [c, c, c === st.cat]), (k) => { st.cat = k; redraw(); });
+            st.cat = CATS[(CATS.indexOf(st.cat) + 1) % CATS.length];
+            cb.textContent = st.cat + ' ▾';
+            redraw();
           });
           $$('[data-tpa]', body).forEach((b) => b.addEventListener('click', () => {
-            const k = b.dataset.tpa;
-            if (k === 'store') {
-              const n = { n: 'Nouveau preset ' + (TP.length + 1), t: 'Audio', cat: 'Voix', ins: ['Comp Alpha VCA'], sends: 1, color: '#4f7fa8', date: '15/11/2026' };
-              TP.push(n); st.sel = TP.length - 1; redraw();
-              A.showToast('Preset créé depuis la piste sélectionnée : « ' + n.n + ' » (insérer, EQ, départs, volume, pan, couleur).', 'Presets de piste');
-              return;
-            }
-            if (k === 'del') { const p = TP.splice(st.sel, 1)[0] || { n: '—' }; st.sel = Math.max(0, st.sel - 1); redraw(); A.showToast('Preset « ' + p.n + ' » supprimé.', 'Presets de piste'); return; }
-            const curp = TP[st.sel];
-            if (!curp) return;
-            if (k === 'apply') { A.showToast('« ' + curp.n + ' » appliqué à la piste sélectionnée (les événements sont conservés).', 'Presets de piste'); return; }
-            A.showToast('Renommer « ' + curp.n + ' » : le nom sert aussi de nom de fichier (.trackpreset).', 'Presets de piste');
+            A.showToast('Presets de piste non implémentés : aucune création, application, renommage ni suppression — ' +
+              'rien n’a été écrit. Utilisez les instantanés de mix (réels) pour mémoriser un état complet.', CTX);
           }));
         }
         redraw();
+        let guard = 0;
+        const poll = setInterval(() => {
+          if (!document.body.contains(body) || guard++ > 900) { clearInterval(poll); return; }
+          redraw();
+        }, 1200);
+        void poll;
       }
     };
   }
 
-  /* =====================================================================
-     7. SETUP DE QUANTIZE  (Quantize Setup)
-     ===================================================================== */
   function buildQuantize() {
     const st = { grid: '1/16', type: 'Auto', swing: 0, tuplet: false, magnet: 0, seed: 1, preset: 'Standard 1/16' };
     const GRIDS = ['1/1', '1/2', '1/4', '1/8', '1/16', '1/32', '1/64', '1/8 T', '1/16 T', '1/4 pointé'];
@@ -764,7 +896,7 @@
       '<div class="row"><label>Quantifier les fins</label>' + chk('Longueur non nulle', true) + '</div>' +
       '</div></div>' +
       '<div class="w3-foot"><span>Setup de quantize — MIDI ▸ Quantize Setup…</span><span style="flex:1"></span>' +
-      '<span>Les réglages apparaissent aussitôt dans les menus Quantize des barres d’outils</span>' +
+      '<span>OK : quantification MIDI réelle de la piste sélectionnée (swing/magnétique : aperçu local)</span>' +
       '<button class="w-btn on" data-qsa="ok">OK</button></div></div>';
     return {
       title: 'Setup de quantize <em>· Quantize Setup</em>', ac: '#6a5d94', fit: false, html: html(),
@@ -786,7 +918,18 @@
           const k = b.dataset.qs;
           if (k === 'grid') popMenu(b, 'qsGridMenu', 'Valeur de note', GRIDS.map((g) => [g, g, g === st.grid]), (v) => { st.grid = v; redraw(); });
           if (k === 'type') popMenu(b, 'qsTypeMenu', 'Type', TYPES.map((g) => [g, g, g === st.type]), (v) => { st.type = v; redraw(); });
-          if (k === 'preset') popMenu(b, 'qsPresetMenu', 'Presets', PRESETS.map((g) => [g, g, g === st.preset]), (v) => { st.preset = v; redraw(); A.showToast('Preset de quantize « ' + v + ' » chargé.', 'Quantize Setup'); });
+          if (k === 'preset') popMenu(b, 'qsPresetMenu', 'Presets', PRESETS.map((g) => [g, g, g === st.preset]), (v) => {
+            st.preset = v;
+            /* les presets connus règlent réellement la grille et le swing locaux */
+            if (v === 'Standard 1/16') { st.grid = '1/16'; st.swing = 0; }
+            else if (v === 'Swing 8e (58 %)') { st.grid = '1/8'; st.swing = 58; }
+            else if (v === 'Triolets 1/8 T') { st.grid = '1/8 T'; st.swing = 0; st.tuplet = true; }
+            else if (v === 'Quantize léger 1/32') { st.grid = '1/32'; st.swing = 0; }
+            else if (v === 'Magnetic 40 %') { st.grid = '1/16'; st.magnet = 40; }
+            redraw();
+            A.showToast('Preset « ' + v + ' » appliqué aux réglages locaux (grille ' + st.grid + ', swing ' + st.swing +
+              ' %). Le stockage de presets personnalisés n’est pas implémenté dans le moteur.', 'Quantize Setup');
+          });
         }));
         const sw = $('[data-qswing]', body);
         if (sw) sw.addEventListener('input', () => { st.swing = +sw.value; redraw(); });
@@ -800,9 +943,22 @@
         }));
         $$('[data-qsa]', body).forEach((b) => b.addEventListener('click', () => {
           const k = b.dataset.qsa;
-          if (k === 'store') A.showToast('Réglages stockés comme preset « ' + st.preset + ' » et ajoutés au menu Quantize.', 'Quantize Setup');
-          if (k === 'del') A.showToast('Preset « ' + st.preset + ' » supprimé du menu Quantize.', 'Quantize Setup');
-          if (k === 'ok') { W.close('quantize'); }
+          if (k === 'store') A.showToast('Stocker un preset de quantize : non implémenté — le moteur ne stocke ' +
+            'aucun preset personnalisé ; les réglages restent locaux à cette fenêtre.', 'Quantize Setup');
+          if (k === 'del') A.showToast('Supprimer un preset de quantize : non implémenté — aucun preset n’est stocké ' +
+            'dans le moteur.', 'Quantize Setup');
+          if (k === 'ok') {
+            /* AUDIT v6 : OK applique RÉELLEMENT la quantification MIDI sur la
+               piste sélectionnée (commande quantizeMidi du noyau) — la grille
+               est convertie en mesures ; l'échec réel du moteur est rapporté. */
+            const gridBars = ({ '1/1': 1, '1/2': 0.5, '1/4': 0.25, '1/8': 0.125, '1/16': 0.0625,
+              '1/32': 0.03125, '1/64': 0.015625, '1/8 T': 1 / 12, '1/16 T': 1 / 24, '1/4 pointé': 0.375 })[st.grid] || 0.0625;
+            const ti = Number(deviceState().selectedTrack) || 0;
+            nativeCheckedSay('quantizeMidi', { trackIndex: ti, gridBars: gridBars },
+              'Notes MIDI de la piste ' + (ti + 1) + ' réellement quantifiées sur ' + st.grid +
+              ' (grille ' + String(gridBars).replace('.', ',') + ' mesure)', 'Quantize Setup')
+              .then(() => W.close('quantize'));
+          }
         }));
       }
     };
@@ -812,28 +968,39 @@
      8. BEAT CALCULATOR
      ===================================================================== */
   function buildBeatCalc() {
+    /* AUDIT v6 — Beat Calculator RÉEL : la durée de la sélection est calculée
+       depuis l'état réel du moteur (cycle et tempo), le tap tempo mesure le
+       temps réel entre les frappes, et l'insertion écrit un véritable événement
+       de tempo (addTempoEvent) ou une véritable signature (addSignature). */
+    const CTX = 'Beat Calculator';
     const st = { beats: 8, bpm: 120, taps: [], mode: 'calc', ts: '4/4' };
-    const TAPS = [];
+    function selectionBars() {
+      const s = deviceState();
+      const l = Number(s.loopStartBars || 1), r = Number(s.loopEndBars || l + 2);
+      return Math.max(0.25, r - l);
+    }
+    function selectionSeconds() {
+      const bpm = Math.max(20, Number(deviceState().bpm || 120));
+      return selectionBars() * 4 * 60 / bpm;
+    }
     function calc() {
-      /* sélection de 2 mesures à 120 BPM = 4 s → BPM = beats / temps * 60 */
-      const secs = 4.0;
-      const bpm = st.beats / secs * 60;
-      st.bpm = bpm;
-      return bpm;
+      const secs = Math.max(0.001, selectionSeconds());
+      st.bpm = st.beats / secs * 60;
+      return st.bpm;
     }
     const html = () =>
       '<div class="w3-bc">' +
       '<div class="w-toolbar">' +
       '<button class="w-btn' + (st.mode === 'calc' ? ' on' : '') + '" data-bcm="calc">Calculer</button>' +
       '<button class="w-btn' + (st.mode === 'tap' ? ' on' : '') + '" data-bcm="tap">Tap tempo</button>' +
-      '<span style="flex:1"></span><span class="w-lbl">Sélection : 2 mesures · 4,000 s</span>' +
+      '<span style="flex:1"></span><span class="w-lbl" data-bcsel>Sélection : —</span>' +
       '</div>' +
       '<div class="w3-bcbody">' +
       '<div class="bc-lcd"><div class="t">TEMPO CALCULÉ</div><div class="v" data-bcbpm>' + calc().toFixed(3).replace('.', ',') + '</div>' +
       '<div class="u">BPM</div></div>' +
       '<div class="bc-fields">' +
       dlgRow('Battements dans la sélection', '<input class="w-input w3-mini" data-bcbeats value="' + st.beats + '">') +
-      dlgRow('Durée de la sélection', '4,000 s') +
+      dlgRow('Durée réelle de la sélection', '<span data-bcdur>—</span>') +
       dlgRow('Signature', st.ts + ' <i class="arr" data-bcts></i>') +
       '<div class="bc-row">' + chk('Ajuster la sélection depuis la règle', false) + '</div>' +
       '<div class="bc-row" data-bctapwrap>' + btn('Taper', '', ' data-bctap="1"') +
@@ -849,6 +1016,11 @@
         const show = () => {
           const el = $('[data-bcbpm]', body);
           if (el) el.textContent = st.mode === 'tap' ? (st.bpm || 0).toFixed(3).replace('.', ',') : calc().toFixed(3).replace('.', ',');
+          const sel = $('[data-bcsel]', body);
+          if (sel) sel.textContent = 'Sélection réelle : ' + selectionBars().toFixed(2).replace('.', ',') + ' mesure(s) · ' +
+            selectionSeconds().toFixed(3).replace('.', ',') + ' s';
+          const dur = $('[data-bcdur]', body);
+          if (dur) dur.textContent = selectionSeconds().toFixed(3).replace('.', ',') + ' s';
         };
         const inp = $('[data-bcbeats]', body);
         if (inp) inp.addEventListener('input', () => {
@@ -882,15 +1054,35 @@
         });
         const ts = $('[data-bcts]', body);
         if (ts) ts.addEventListener('click', () => {
-          popMenu(ts, 'bcTsMenu', 'Signature', ['4/4', '3/4', '6/8', '5/4', '7/8'].map((x) => [x, x, x === st.ts]), (v) => { st.ts = v; A.showToast('Signature : ' + v, 'Beat Calculator'); });
+          popMenu(ts, 'bcTsMenu', 'Signature réelle du projet', ['4/4', '3/4', '6/8', '5/4', '7/8'].map((x) => [x, x, x === st.ts]), (v) => {
+            st.ts = v;
+            const parts = v.split('/');
+            /* Écriture RÉELLE du changement de mesure à la position du curseur. */
+            nativeCheckedSay('addSignature',
+              { bars: Math.max(1, Number(deviceState().positionBars || 1)), numerator: +parts[0], denominator: +parts[1] },
+              'Signature ' + v + ' enregistrée', CTX);
+          });
         });
+        /* Insertion RÉELLE d'un événement de tempo confirmé par le moteur. */
         $$('[data-bcins]', body).forEach((b) => b.addEventListener('click', () => {
           $$('[data-bcins]', body).forEach((x) => x.classList.toggle('on', x === b));
-          A.showToast('Tempo ' + st.bpm.toFixed(3).replace('.', ',') + ' BPM inséré ' +
-            (b.dataset.bcins === 'start' ? 'au début de la piste de tempo (premier point ajusté)' : 'au début de la sélection (nouveau point, courbe « Saut »)') + '.', 'Beat Calculator');
+          const atStart = b.dataset.bcins === 'start';
+          const s = deviceState();
+          const bars = atStart ? 1 : Math.max(1, Number(s.positionBars || 1));
+          const bpm = Math.max(20, Math.min(300, Math.round((st.bpm || 0) * 1000) / 1000));
+          nativeCheckedSay('addTempoEvent', { bars: bars, bpm: bpm },
+            'Tempo ' + bpm.toFixed(3).replace('.', ',') + ' BPM enregistré à la mesure ' + bars.toFixed(0), CTX);
         }));
         const cl = $('[data-bcclose]', body);
         if (cl) cl.addEventListener('click', () => W.close('beatcalc'));
+        show();
+        /* La sélection et le tempo réels du moteur sont relus en continu. */
+        let guard = 0;
+        const poll = setInterval(() => {
+          if (!document.body.contains(body) || guard++ > 900) { clearInterval(poll); return; }
+          if (st.mode !== 'tap') show();
+        }, 500);
+        void poll;
       }
     };
   }
@@ -998,86 +1190,118 @@
      10. EXPORT / IMPORT OMF — AAF
      ===================================================================== */
   function buildOmf() {
-    const st = { ver: '2.0 File', all: false, copy: true, cons: true, handles: '0 ms', vol: true, fade: true, names: true,
-      res: '24 bit', quantize: false, path: 'Alpha/Export/', fmt: 'OMF' };
+    /* AUDIT v6 — Export OMF RÉEL : le moteur rend réellement une essence WAV
+       44,1 kHz / 24 bits par piste audio, écrit OMFDescriptor.xml et une copie
+       du projet dans le dossier choisi via le sélecteur Windows natif. AAF est
+       réel en IMPORT uniquement ; AES31 et OpenTL ne sont pas implémentés et
+       l'interface l'annonce. Le rapport affiché est celui que le moteur publie
+       (state.status) — jamais un succès inventé. */
+    const CTX = 'Export OMF';
+    const st = { fmt: 'OMF' };
+    const FORMATS = [
+      ['OMF', 'OMF — export réel (paquet ALPHA)'],
+      ['AAF', 'AAF — import réel uniquement'],
+      ['AES31', 'AES31 — non implémenté'],
+      ['OpenTL', 'OpenTL — non implémenté']
+    ];
+    const s = () => deviceState();
+    const audioTracks = () => (s().tracks || []).filter((t) => ((t.clips || []).length > 0)).length;
     const html = () =>
       '<div class="w3-omf">' +
       '<div class="w-toolbar">' +
-      '<span class="w-lbl">Format</span><button class="w-btn" data-omf="fmt">' + st.fmt + ' ▾</button>' +
-      '<span class="w-lbl">Version</span><button class="w-btn" data-omf="ver">' + st.ver + ' ▾</button>' +
-      '<span style="flex:1"></span><span class="w-lbl">Export · ' + st.fmt + '</span>' +
+      '<span class="w-lbl">Format</span><button class="w-btn" data-omf="fmt">' + esc(st.fmt) + ' ▾</button>' +
+      '<span style="flex:1"></span><span class="w-lbl" data-omfstate>—</span>' +
       '</div>' +
       '<div class="w3-omfbody">' +
-      sec('Destination') +
-      dlgRow('Dossier d’export', st.path) +
-      dlgRow('Chemin des médias', 'Alpha/Export/Media') +
-      '<div class="row">' + chk('Copier les médias', st.copy) + chk('Consolider les événements', st.cons) + '</div>' +
-      dlgRow('Poignées de consolidation', st.handles + ' <i class="arr"></i>') +
-      sec('Contenu') +
-      '<div class="row">' + chk('Exporter toute l’audio dans un seul fichier', st.all) +
-      chk('Exporter seulement les références aux fichiers', !st.all) + '</div>' +
-      '<div class="row">' + chk('Volume des clips', st.vol) + chk('Courbes de fondu', st.fade) + chk('Noms des clips', st.names) + '</div>' +
-      sec('Audio') +
-      dlgRow('Résolution', st.res + ' <i class="arr"></i>') +
-      '<div class="row">' + chk('Quantifier les événements sur les images', st.quantize) + '</div>' +
-      '<div class="w3-note">L’export ' + st.fmt + ' ne contient pas les fichiers non utilisés du Pool ni les données MIDI. ' +
-      'Seuls les fichiers stéréo sont exportés en OMF.</div>' +
+      sec('Destination (réelle)') +
+      dlgRow('Dossier d’export', 'choisi par le sélecteur Windows natif') +
+      dlgRow('Contenu du paquet', 'Essence/*.wav · OMFDescriptor.xml · Project.alphaproj') +
+      dlgRow('Essence rendue', '44 100 Hz · 24 bits · une piste audio par fichier') +
+      sec('État réel du projet') +
+      dlgRow('Pistes audio exportables', '<span data-omfnb>' + audioTracks() + '</span>') +
+      dlgRow('Tempo du projet', '<span data-omfbpm>' + Number(s().bpm || 120) + ' BPM</span>') +
+      dlgRow('Consolidation', 'oui — poignées 0 ms (non configurable)') +
+      dlgRow('Volume, fondu, noms de clips', 'écrits dans le descripteur (événements)') +
+      '<div class="row">' + chk('Données MIDI exportées — non implémenté', false) +
+        chk('Quantifier sur les images — non implémenté', false) + '</div>' +
+      sec('Rapport réel du moteur') +
+      dlgRow('Dernier statut', '<span data-omfreport>' + esc(String(s().status || '—')) + '</span>') +
+      dlgRow('Dernier export', '<span data-omfpath>' + esc(String(s().lastExportPath || '—')) + '</span>') +
+      '<div class="w3-note" data-omfnote>Le paquet OMF ne contient ni les fichiers inutilisés du Pool ni les données MIDI. ' +
+      'Seules les pistes qui contiennent réellement de l’audio sont rendues.</div>' +
       '</div>' +
-      '<div class="w3-foot"><span>Échange avec les stations de montage (OMF 1.0 / 2.0 · AAF)</span><span style="flex:1"></span>' +
-      '<button class="w-btn" data-omfa="cancel">Annuler</button><button class="w-btn on" data-omfa="ok">Exporter</button></div></div>';
+      '<div class="w3-foot"><span>Échange avec les stations de montage</span><span style="flex:1"></span>' +
+      '<button class="w-btn" data-omfa="import">Importer OMF/AAF…</button>' +
+      '<button class="w-btn" data-omfa="cancel">Annuler</button>' +
+      '<button class="w-btn on" data-omfa="ok">Exporter…</button></div></div>';
     return {
-      title: 'Exportation OMF / AAF <em>· échange de projets</em>', ac: '#8a7a4c', fit: false, html: html(),
+      title: 'Exportation OMF / AAF <em>· échange réel de projets</em>', ac: '#8a7a4c', fit: false, html: html(),
       after(body) {
-        cycleField(body, body, (lbl, val) => {
-          if (lbl === 'Résolution') st.res = val;
-          if (lbl === 'Poignées de consolidation') st.handles = val;
-        });
-        const label = (t) => String(t || '').replace(/\s+/g, ' ');
-        $$('[data-omf]', body).forEach((b) => b.addEventListener('click', () => {
-          if (b.dataset.omf === 'ver') popMenu(b, 'omfVer', 'Version de fichier', ['1.0 File', '2.0 File'].map((v) => [v, v, v === st.ver]), (v) => {
-            st.ver = v;
-            b.textContent = v + ' ▾';
-            A.showToast('Version ' + v + ' : ' + (v === '1.0 File' ? 'les fondus et volumes de clip ne sont pas exportés.' : 'fondus, volumes de clip et noms de clips disponibles.'), 'Export OMF');
-          });
-          if (b.dataset.omf === 'fmt') popMenu(b, 'omfFmt', 'Format d’échange', ['OMF', 'AAF', 'AES31', 'OpenTL'].map((v) => [v, v, v === st.fmt]), (v) => {
+        const note = $('[data-omfnote]', body);
+        const state = $('[data-omfstate]', body);
+        const refresh = () => {
+          const nb = $('[data-omfnb]', body); if (nb) nb.textContent = audioTracks();
+          const bpm = $('[data-omfbpm]', body); if (bpm) bpm.textContent = Number(s().bpm || 120) + ' BPM';
+          const rep = $('[data-omfreport]', body); if (rep) rep.textContent = String(s().status || '—');
+          const pa = $('[data-omfpath]', body); if (pa) pa.textContent = String(s().lastExportPath || '—');
+          if (state) state.textContent = st.fmt === 'OMF'
+            ? 'Export réel disponible · ' + audioTracks() + ' piste(s) audio'
+            : st.fmt === 'AAF' ? 'Import réel disponible · export non implémenté' : 'Non implémenté';
+        };
+        refresh();
+        const b = $('[data-omf]', body);
+        if (b) b.addEventListener('click', () => {
+          popMenu(b, 'omfFmt', 'Format d’échange', FORMATS.map((f) => [f[1], f[0], f[0] === st.fmt]), (v) => {
             st.fmt = v;
             b.textContent = v + ' ▾';
-            const h = $('.w3-omfbody .w3-note', body);
-            if (h) h.innerHTML = 'L’export ' + v + ' ne contient pas les fichiers non utilisés du Pool ni les données MIDI.' +
-              (v === 'OMF' ? ' Seuls les fichiers stéréo sont exportés en OMF.' : '');
+            if (note) note.textContent = v === 'OMF'
+              ? 'Le paquet OMF ne contient ni les fichiers inutilisés du Pool ni les données MIDI. ' +
+                'Seules les pistes qui contiennent réellement de l’audio sont rendues.'
+              : v === 'AAF'
+                ? 'AAF : la lecture réelle est implémentée (import). L’écriture AAF ne l’est pas — ' +
+                  'utilisez OMF pour exporter.'
+                : v + ' : aucun code d’écriture dans le moteur. L’export est désactivé, rien ne sera annoncé comme produit.';
+            refresh();
+          });
+        });
+        $$('[data-omfa]', body).forEach((btn) => btn.addEventListener('click', () => {
+          const k = btn.dataset.omfa;
+          if (k === 'cancel') { W.close('omf'); return; }
+          if (k === 'import') {
+            /* Import RÉEL : sélecteur natif puis lecture OMF/AAF par le moteur. */
+            nativeCheckedSay('importOmf', {}, 'Sélecteur de fichier OMF/AAF ouvert', CTX).then((r) => {
+              if (r.ok) A.showToast('Choisissez le paquet OMF ou le fichier AAF : l’import réel démarre ensuite ' +
+                'et le rapport du moteur s’affiche ci-dessus.', CTX);
+            });
+            return;
+          }
+          if (st.fmt !== 'OMF') {
+            A.showToast('Format « ' + st.fmt + ' » : aucune écriture réelle dans le moteur — rien n’a été exporté. ' +
+              'Choisissez OMF pour un export réel.', CTX);
+            return;
+          }
+          if (!audioTracks()) {
+            A.showToast('Aucune piste audio dans le projet : l’export OMF est impossible, rien n’a été écrit.', CTX);
+            return;
+          }
+          /* Export RÉEL : le moteur ouvre le sélecteur de dossier Windows, rend
+             les essences puis publie son rapport (lu ci-dessus, sans invention). */
+          nativeCheckedSay('exportOmf', {}, 'Sélecteur de dossier ouvert', CTX).then((r) => {
+            if (!r.ok) return;
+            A.showToast('Choisissez le dossier de destination : le rendu réel des essences WAV démarre, ' +
+              'puis le rapport du moteur s’affiche dans « Dernier statut ».', CTX);
           });
         }));
-        $$('.w3-omfbody .dlg-check', body).forEach((c) => c.addEventListener('click', () => {
-          c.classList.toggle('on');
-          const on = c.classList.contains('on');
-          if (/toute l’audio/.test(c.textContent)) { st.all = on; redrawCheck(body, 'références', !on); }
-          else if (/références/.test(c.textContent)) { st.all = !on; redrawCheck(body, 'toute l’audio', !on); }
-          else if (/Copier/.test(c.textContent)) st.copy = on;
-          else if (/Consolider/.test(c.textContent)) st.cons = on;
-          else if (/Volume/.test(c.textContent)) st.vol = on;
-          else if (/Courbes/.test(c.textContent)) st.fade = on;
-          else if (/Noms/.test(c.textContent)) st.names = on;
-          else if (/Quantifier/.test(c.textContent)) st.quantize = on;
-        }));
-        function redrawCheck(host, label, val) {
-          $$('.w3-omfbody .dlg-check', host).forEach((c) => {
-            if (c.textContent.indexOf(label) >= 0) c.classList.toggle('on', val);
-          });
-        }
-        $$('[data-omfa]', body).forEach((b) => b.addEventListener('click', () => {
-          if (b.dataset.omfa === 'cancel') { W.close('omf'); return; }
-          A.showToast('Export ' + st.fmt + ' ' + (st.fmt === 'OMF' ? st.ver : '') + ' créé : « ' + st.path + 'Démo_Alpha_01.' +
-            st.fmt.toLowerCase().replace('aes31', 'aes').replace('omf', 'omf').replace('aaf', 'aaf').replace('opentl', 'tl') + ' »' +
-            (st.copy ? ' · médias copiés' : ' · références seules') + (st.cons ? ' · événements consolidés (' + st.handles + ')' : '') + '.', 'Export OMF');
-          W.close('omf');
-        }));
+        let guard = 0;
+        const poll = setInterval(() => {
+          if (!document.body.contains(body) || guard++ > 600) { clearInterval(poll); return; }
+          refresh();
+        }, 700);
+        void poll;
       }
     };
   }
 
-  /* =====================================================================
-     11. TRAITEMENT PAR LOT  (Batch Processing)
-     ===================================================================== */
   function buildBatch() {
     /* AUDIT v6 (A80) : chaque opération est RÉELLEMENT exécutée par le
        moteur sur les échantillons — plus de chaîne de traitement fictive. */
@@ -1306,9 +1530,11 @@
       '<div class="row"><label>Divergence X avant</label><span class="w-field" style="min-width:56px">' + st.div.xf + ' %</span></div>' +
       '<div class="row"><label>Divergence X arrière</label><span class="w-field" style="min-width:56px">' + st.div.xb + ' %</span></div>' +
       '<div class="row"><label>Divergence Y</label><span class="w-field" style="min-width:56px">' + st.div.y + ' %</span></div>' +
-      '<div class="w3-note">Alt+clic sur un haut-parleur = activer / désactiver ce canal. Maj = axe horizontal, Ctrl = axe vertical.</div>' +
+      '<div class="w3-note">Alt+clic sur un haut-parleur = activer / désactiver ce canal. Maj = axe horizontal, Ctrl = axe vertical. ' +
+      'AUDIT : les gains 5.1 sont calculés localement pour l’aperçu — le moteur ne possède ni bus surround ni sortie ' +
+      'multicanal, ils ne sont donc pas appliqués au mix.</div>' +
       '</div></div>' +
-      '<div class="w3-foot"><span>Surround Panner — SurroundPan · bus 5.1 (Surround 5.1 — OUT 3 à OUT 8)</span>' +
+      '<div class="w3-foot"><span>Surround Panner — NON IMPLÉMENTÉ : le moteur sort en stéréo, aucun bus 5.1</span>' +
       '<span style="flex:1"></span><span data-svinfo></span></div></div>';
     return {
       title: 'Surround Panner <em>· panoramique surround</em>', ac: '#4c6a52', fit: false, html: html(),
@@ -1344,7 +1570,8 @@
               const k = spk.dataset.spk;
               st.spk[k] = !st.spk[k];
               redraw();
-              A.showToast('Haut-parleur ' + k + ' ' + (st.spk[k] ? 'activé' : 'désactivé : aucun son ne lui sera envoyé'), 'Surround Panner');
+              A.showToast('Haut-parleur ' + k + ' ' + (st.spk[k] ? 'activé' : 'désactivé') +
+                ' dans l’aperçu local — aucun bus surround n’existe dans le moteur, le mix reste stéréo.', 'Surround Panner');
               return;
             }
             if (spk) return;
@@ -1358,12 +1585,14 @@
         $$('[data-sv]', body).forEach((b) => b.addEventListener('click', () => {
           if (b.dataset.sv === 'mode') popMenu(b, 'svMode', 'Mode du panner', ['Standard', 'Position', 'Angle'].map((m) => [m, m, m === st.mode]), (m) => {
             st.mode = m; b.textContent = m + ' ▾'; redraw();
-            A.showToast('Mode ' + m + ' : ' + (m === 'Standard' ? 'haut-parleurs frontaux alignés, meilleur déplacement entre enceintes.' :
-              m === 'Position' ? 'cercles concentriques −3 / −6 / −12 dB.' : 'définition traditionnelle, haut-parleurs équidistants (arc rouge).'), 'Surround Panner');
+            A.showToast('Mode d’aperçu ' + m + ' : ' + (m === 'Standard' ? 'haut-parleurs frontaux alignés.' :
+              m === 'Position' ? 'cercles concentriques −3 / −6 / −12 dB.' : 'haut-parleurs équidistants (arc rouge).') +
+              ' Calcul local uniquement — non appliqué au mix (surround non implémenté).', 'Surround Panner');
           });
           if (b.dataset.sv === 'ms') popMenu(b, 'svMS', 'Mono / Stéréo', ['Mix mono', 'Y-Mirror', 'X-Mirror', 'Rotate'].map((m) => [m, m, m === st.ms]), (m) => {
             st.ms = m; b.textContent = m + ' ▾';
-            A.showToast('Mode stéréo « ' + m + ' » : ' + (m === 'Mix mono' ? 'les deux canaux sont mélangés avant le panner.' : 'deux ballons symétriques, axe de symétrie ' + m.split('-')[0] + '.'), 'Surround Panner');
+            A.showToast('Mode stéréo d’aperçu « ' + m + ' » : ' + (m === 'Mix mono' ? 'les deux canaux sont mélangés avant le panner.' :
+              'deux ballons symétriques, axe ' + m.split('-')[0] + '.') + ' Non appliqué au mix (surround non implémenté).', 'Surround Panner');
           });
         }));
         $$('[data-sva]', body).forEach((b) => b.addEventListener('click', () => {
@@ -1372,8 +1601,8 @@
           if (k === 'reset') { st.x = 0; st.y = 0; st.lfe = -6; st.att = 0; st.center = 100; Object.keys(st.spk).forEach((s) => { st.spk[s] = true; }); redraw(); }
           if (k === 'mixconvert') {
             st.conv = !st.conv;
-            A.showToast('MixConvert inséré à la place du panner : downmix ' + (st.conv ? '5.1 → stéréo (réglages du plug-in)' : 'désactivé') + '. ' +
-              'Rappel : il s’insère automatiquement quand la destination a moins de canaux que la source.', 'Surround Panner');
+            A.showToast('MixConvert : downmix 5.1 → stéréo ' + (st.conv ? 'demandé' : 'désactivé') +
+              ' — aucun greffon MixConvert n’est chargé et aucun bus surround n’existe : rien n’a été inséré dans le moteur.', 'Surround Panner');
           }
         }));
         const lf = $('[data-svlfe]', body);
@@ -1390,241 +1619,364 @@
      13. SYNCHRONISATION  (Synchronization Setup)
      ===================================================================== */
   function buildSync() {
-    const st = { src: 'Internal', fps: '25 im/s', drop: false, offset: '0:00:00:00', tcStart: '00:00:00:00',
-      gen: 'Aucun', ltc: true, mtc: true, vst: true, full: false, port: 'Alpha MIDI 1' };
+    /* AUDIT v6 — Synchronisation : ce qui est RÉEL est le timecode du projet
+       (position de départ et cadence), mémorisé par le moteur (setTimecode),
+       utilisé par l'export XML Final Cut Pro, la fiche de projet et les ordres
+       MMC « locate ». L'entrée/sortie LTC, MTC, VST System Link et le 9-pin ne
+       sont PAS implémentés : l'interface l'annonce au lieu de simuler une
+       verrouillage sur un signal absent. */
+    const CTX = 'Synchronisation';
+    const s = () => deviceState();
+    const st = { src: 'Interne (projet)', follow: true };
+    const FPS = [['23,976 im/s', 23.976], ['24 im/s', 24], ['25 im/s', 25], ['29,97 im/s', 29.97], ['30 im/s', 30]];
+    const outputs = () => {
+      const d = s().midiDevices || {};
+      return Array.isArray(d.outputs) ? d.outputs.slice() : [];
+    };
+    const fpsOf = () => Math.max(1, Number(s().timecodeFps || 25));
+    const liveTimecode = () => {
+      const start = String(s().timecode || '00:00:00:00').split(':').map((x) => parseInt(x, 10) || 0);
+      const bpm = Math.max(20, Number(s().bpm || 120));
+      const seconds = ((Number(s().positionBars || 1) - 1) * 4 * 60) / bpm;
+      const fps = fpsOf();
+      const total = Math.round((((start[0] || 0) * 3600 + (start[1] || 0) * 60 + (start[2] || 0)) + seconds) * fps) + (start[3] || 0);
+      const f = total % Math.round(fps);
+      const secs = Math.floor(total / fps);
+      return [Math.floor(secs / 3600) % 24, Math.floor(secs / 60) % 60, secs % 60, f]
+        .map((x) => String(x).padStart(2, '0')).join(':');
+    };
     const html = () =>
       '<div class="w3-sync">' +
       '<div class="w-toolbar"><span class="w-lbl">Source de timecode</span>' +
-      '<button class="w-btn" data-sy="src">' + st.src + ' ▾</button>' +
-      '<span class="w-sep"></span><span class="w-lbl">Image</span><button class="w-btn" data-sy="fps">' + st.fps + ' ▾</button>' +
-      '<span style="flex:1"></span><span class="w-lbl">' + (st.ltc ? 'LTC ●' : 'LTC ○') + ' · ' + (st.mtc ? 'MTC ●' : 'MTC ○') + ' · ' + (st.vst ? 'VST Link ●' : 'VST Link ○') + '</span>' +
+      '<button class="w-btn" data-sy="src">' + esc(st.src) + ' ▾</button>' +
+      '<span class="w-sep"></span><span class="w-lbl">Cadence</span><button class="w-btn" data-sy="fps">' +
+        fpsOf().toString().replace('.', ',') + ' im/s ▾</button>' +
+      '<span style="flex:1"></span><span class="w-lbl">LTC ○ · MTC ○ · VST Link ○ (non implémentés)</span>' +
       '</div>' +
       '<div class="w3-syncbody">' +
-      sec('Réglages du timecode') +
-      dlgRow('Fréquence d’image', st.fps) +
-      dlgRow('Décalage temporel', st.tcStart) +
-      '<div class="row">' + chk('Drop frame (29,97)', st.drop) + chk('Le timecode suit la position du curseur', true) + '</div>' +
-      sec('Signaux') +
-      '<div class="row">' + chk('LTC (longitudinal)', st.ltc) + chk('MTC (MIDI Time Code)', st.mtc) +
-      chk('VST System Link', st.vst) + chk('MTC plein cadre (Full Frame)', st.full) + '</div>' +
-      dlgRow('Générateur', st.gen + ' <i class="arr"></i>') +
-      dlgRow('Port MIDI', st.port + ' <i class="arr"></i>') +
-      sec('État') +
-      '<div class="row"><span class="w-lbl">Verrouillé :</span><b class="w3-ok">NON</b><span class="w-lbl">· Timecode reçu :</span><b>00:00:00:00</b>' +
-      '<span class="w-lbl">· Décalage :</span><b data-syoff>0,0 ms</b></div>' +
-      '<div class="w3-note">Quand Nuendo est esclave, la fréquence d’image du projet est réglée automatiquement sur celle du signal entrant.</div>' +
+      sec('Timecode réel du projet') +
+      dlgRow('Position de départ', '<input class="w-input" data-sytcstart value="' + esc(String(s().timecode || '00:00:00:00')) +
+        '" style="width:130px" title="Format HH:MM:SS:FF">') +
+      dlgRow('Cadence (images/s)', '<span data-syfps>' + fpsOf().toString().replace('.', ',') + '</span>') +
+      dlgRow('Timecode à la position du curseur', '<b data-sytc>00:00:00:00</b>') +
+      '<div class="row">' + chk('Le timecode suit la position du curseur', st.follow) +
+        chk('Drop frame (29,97) — non implémenté', false) + '</div>' +
+      sec('Signaux externes — non implémentés') +
+      '<div class="row">' + chk('LTC (longitudinal) — non implémenté', false) + chk('MTC (MIDI Time Code) — non implémenté', false) +
+      chk('VST System Link — non implémenté', false) + chk('MTC plein cadre — non implémenté', false) + '</div>' +
+      dlgRow('Port MIDI (MMC réel)', '<span data-syport>' + esc(String((s().mmc || {}).outputName || 'aucune sortie ouverte')) + '</span>') +
+      dlgRow('Ordres MMC transmis', '<span data-symmc>' + ((s().mmc || {}).messagesSent || 0) + '</span>') +
+      sec('État réel') +
+      '<div class="row"><span class="w-lbl">Mode :</span><b class="w3-ok">MAÎTRE interne</b>' +
+      '<span class="w-lbl">· Signal reçu :</span><b>aucun (entrée non implémentée)</b>' +
+      '<span class="w-lbl">· Utilisé par :</span><b>export XML, fiche projet, MMC locate</b></div>' +
+      '<div class="w3-note">La position de départ et la cadence sont réellement mémorisées dans le projet (.alphaproj) ' +
+      'par la commande setTimecode ; elles ne pilotent aucune horloge externe.</div>' +
       '</div>' +
       '<div class="w3-foot"><span>Synchronisation — Transport ▸ Synchronisation</span><span style="flex:1"></span>' +
-      '<button class="w-btn" data-sya="cancel">Annuler</button><button class="w-btn on" data-sya="ok">OK</button></div></div>';
+      '<button class="w-btn" data-sya="cancel">Annuler</button><button class="w-btn on" data-sya="ok">Enregistrer</button></div></div>';
     return {
-      title: 'Synchronisation <em>· Synchronization Setup</em>', ac: '#4f7188', html: html(),
+      title: 'Synchronisation <em>· timecode réel du projet</em>', ac: '#4f7188', html: html(),
       after(body) {
+        const refresh = () => {
+          const tc = $('[data-sytc]', body); if (tc) tc.textContent = st.follow ? liveTimecode() : String(s().timecode || '00:00:00:00');
+          const f = $('[data-syfps]', body); if (f) f.textContent = fpsOf().toString().replace('.', ',');
+          const p = $('[data-syport]', body); if (p) p.textContent = String((s().mmc || {}).outputName || 'aucune sortie ouverte');
+          const m = $('[data-symmc]', body); if (m) m.textContent = (s().mmc || {}).messagesSent || 0;
+        };
+        refresh();
         $$('[data-sy]', body).forEach((b) => b.addEventListener('click', () => {
-          if (b.dataset.sy === 'src') popMenu(b, 'sySrc', 'Source', ['Internal', 'LTC', 'MTC', 'VST System Link', 'Machine Control (9-pin)'].map((s) => [s, s, s === st.src]), (v) => {
-            st.src = v; b.textContent = v + ' ▾';
-            const st2 = $('.w3-ok', body); if (st2) { st2.textContent = v === 'Internal' ? 'MAÎTRE' : 'NON'; st2.className = v === 'Internal' ? '' : 'w3-ok'; }
-            A.showToast('Source de timecode : ' + v + (v === 'Internal' ? ' — Nuendo est maître de l’horloge.' : ' — Nuendo est esclave, il attend le signal.'), 'Synchronisation');
-          });
-          if (b.dataset.sy === 'fps') popMenu(b, 'syFps', 'Fréquence d’image', ['24 im/s', '25 im/s', '29,97 im/s', '30 im/s', '29,97 dfps', '30 dfps'].map((s) => [s, s, s === st.fps]), (v) => {
-            st.fps = v; b.textContent = v + ' ▾'; A.showToast('Fréquence d’image du projet : ' + v + '.', 'Synchronisation');
-          });
+          if (b.dataset.sy === 'src') {
+            popMenu(b, 'sySrc', 'Source de timecode',
+              [['Interne (projet) — réel', 'Interne (projet)'],
+               ['LTC — non implémenté', 'LTC'],
+               ['MTC — non implémenté', 'MTC'],
+               ['VST System Link — non implémenté', 'VST System Link'],
+               ['Machine Control 9-pin — non implémenté', '9-pin']].map((x) => [x[0], x[1], x[1] === st.src]), (v) => {
+              if (v !== 'Interne (projet)') {
+                A.showToast('Source « ' + v + ' » : aucune entrée de timecode n’est implémentée dans le moteur — ' +
+                  'la source reste « Interne (projet) », rien n’a été verrouillé.', CTX);
+                return;
+              }
+              st.src = v; b.textContent = v + ' ▾';
+            });
+            return;
+          }
+          if (b.dataset.sy === 'fps') {
+            popMenu(b, 'syFps', 'Cadence réelle du timecode', FPS.map((f) => [f[0], f[0], Number(fpsOf().toFixed(3)) === Number(f[1].toFixed(3))]), (v) => {
+              const picked = FPS.filter((f) => f[0] === v)[0];
+              if (!picked) return;
+              nativeCheckedSay('setTimecode', { timecodeFps: picked[1] }, 'Cadence du timecode', CTX).then((r) => {
+                if (r.ok) { b.textContent = v + ' ▾'; refresh(); }
+              });
+            });
+          }
         }));
         $$('.w3-syncbody .dlg-check', body).forEach((c) => c.addEventListener('click', () => {
-          c.classList.toggle('on');
-          const on = c.classList.contains('on');
-          if (/LTC/.test(c.textContent)) st.ltc = on;
-          if (/MTC/.test(c.textContent)) st.mtc = on;
-          if (/VST System/.test(c.textContent)) st.vst = on;
-          if (/Drop frame/.test(c.textContent)) st.drop = on;
+          if (/suit la position/.test(c.textContent)) {
+            st.follow = !st.follow;
+            c.classList.toggle('on', st.follow);
+            refresh();
+            return;
+          }
+          A.showToast('Cette synchronisation externe n’est pas implémentée dans le moteur : rien n’a été activé.', CTX);
         }));
-        $$('[data-sya]', body).forEach((b) => b.addEventListener('click', () => {
-          if (b.dataset.sya === 'ok') A.showToast('Synchronisation enregistrée : source ' + st.src + ', ' + st.fps + '.', 'Synchronisation');
-          W.close('sync');
+        $$('[data-sya]', body).forEach((btn) => btn.addEventListener('click', () => {
+          if (btn.dataset.sya === 'cancel') { W.close('sync'); return; }
+          const inp = $('[data-sytcstart]', body);
+          const tc = inp ? inp.value.trim() : String(s().timecode || '00:00:00:00');
+          /* Enregistrement RÉEL : validé par le moteur (format HH:MM:SS:FF),
+             refusé avec sa raison réelle si le timecode est invalide. */
+          nativeCheckedSay('setTimecode', { startTimecode: tc, timecodeFps: fpsOf() },
+            'Timecode du projet enregistré', CTX).then((r) => { if (r.ok) refresh(); });
         }));
+        let guard = 0;
+        const poll = setInterval(() => {
+          if (!document.body.contains(body) || guard++ > 900) { clearInterval(poll); return; }
+          refresh();
+        }, 250);
+        void poll;
       }
     };
   }
 
-  /* =====================================================================
-     14. MACHINE CONTROL
-     ===================================================================== */
   function buildMachine() {
-    const st = { dev: 'Sony 9-pin (Alpha)', port: 'COM 1', proto: 'Sony 9-pin', serial: '38 400', preroll: '2,0 s', chase: true,
-      rec: true, loc: true, tc: 'LTC', online: false, cur: '00:00:00:00' };
-    const html = () =>
-      '<div class="w3-mc">' +
-      '<div class="w-toolbar"><span class="w-lbl">Appareil</span><button class="w-btn" data-mc="dev">' + st.dev + ' ▾</button>' +
-      '<span class="w-sep"></span><button class="w-btn" data-mca="online" title="Activer la liaison">En ligne</button>' +
-      '<span style="flex:1"></span><span class="w-lbl" data-mcstate>Hors ligne</span></div>' +
+    /* AUDIT v6 — Machine Control RÉEL : le pilotage passe par MIDI Machine
+       Control (MMC). Le moteur ouvre réellement la sortie MIDI choisie et
+       transmet les ordres en octets SysEx ; le compteur de messages et le
+       dernier SysEx affichés sont ceux du moteur. Le protocole 9-pin (RS-422)
+       n'est PAS implémenté et l'interface l'annonce au lieu de le simuler. */
+    const CTX = 'Machine Control';
+    const mmc = () => (deviceState().mmc || {});
+    const outputs = () => {
+      const d = deviceState().midiDevices || {};
+      return Array.isArray(d.outputs) ? d.outputs.slice() : [];
+    };
+    const fpsOf = () => Math.max(1, Number(deviceState().timecodeFps || 25));
+    /* Timecode réellement dérivé de l'état du moteur : position de départ du
+       projet + position courante convertie en images à la cadence du projet. */
+    const projectTimecode = () => {
+      const st = deviceState();
+      const start = String(st.timecode || '00:00:00:00').split(':').map((x) => parseInt(x, 10) || 0);
+      const bpm = Math.max(20, Number(st.bpm || 120));
+      const seconds = ((Number(st.positionBars || 1) - 1) * 4 * 60) / bpm;
+      const fps = fpsOf();
+      const total = Math.round((((start[0] || 0) * 3600 + (start[1] || 0) * 60 + (start[2] || 0)) + seconds) * fps)
+                  + (start[3] || 0);
+      const f = total % Math.round(fps);
+      const secs = Math.floor(total / fps);
+      return [Math.floor(secs / 3600) % 24, Math.floor(secs / 60) % 60, secs % 60, f]
+        .map((x) => String(x).padStart(2, '0')).join(':');
+    };
+    const online = () => !!mmc().outputOpen;
+    const st = { dev: '', chase: false, rec: true, loc: true };
+    const html = () => {
+      st.dev = mmc().outputName || outputs()[0] || '';
+      return '<div class="w3-mc">' +
+      '<div class="w-toolbar"><span class="w-lbl">Sortie MIDI</span><button class="w-btn" data-mc="dev">' +
+        esc(st.dev || 'aucune sortie MIDI') + ' ▾</button>' +
+      '<span class="w-sep"></span><button class="w-btn' + (online() ? ' on' : '') + '" data-mca="online" title="Ouvrir ou fermer réellement la sortie MIDI">' +
+        (online() ? 'En ligne' : 'Hors ligne') + '</button>' +
+      '<span style="flex:1"></span><span class="w-lbl" data-mcstate>' +
+        (online() ? 'Sortie ouverte · MMC actif' : 'Aucune sortie MIDI ouverte') + '</span></div>' +
       '<div class="w3-mcbody">' +
-      '<div class="mc-lcd"><div class="t">TIMECODE APPAREIL</div><div class="v" data-mctc>' + st.cur + '</div></div>' +
-      sec('Connexion') +
-      dlgRow('Port', st.port + ' <i class="arr"></i>') +
-      dlgRow('Protocole', st.proto + ' <i class="arr"></i>') +
-      dlgRow('Débit série', st.serial + ' bauds <i class="arr"></i>') +
-      dlgRow('Pré-roll d’attente', st.preroll + ' <i class="arr"></i>') +
+      '<div class="mc-lcd"><div class="t">TIMECODE PROJET (réel)</div><div class="v" data-mctc>' + projectTimecode() + '</div></div>' +
+      sec('Liaison réelle') +
+      dlgRow('Protocole', 'MIDI Machine Control (SysEx 7F … 06)') +
+      dlgRow('Messages transmis', '<span data-mccount>' + (mmc().messagesSent || 0) + '</span>') +
+      dlgRow('Dernier SysEx', '<span data-mcbytes>' + esc(mmc().lastBytes || '—') + '</span>') +
+      dlgRow('Pilotage 9-pin (RS-422)', 'non implémenté') +
       sec('Transport') +
-      '<div class="row">' + chk('Chase (poursuite du timecode)', st.chase) + chk('Enregistrement à distance', st.rec) + chk('Localisation à distance', st.loc) + '</div>' +
+      '<div class="row">' + chk('Chase (poursuite du timecode) — non implémenté', st.chase) +
+        chk('Enregistrement à distance (MMC record)', st.rec) + chk('Localisation à distance (MMC locate)', st.loc) + '</div>' +
       '<div class="row">' +
-      btn('◀◀', '', ' data-mct="rew"') + btn('◀', '', ' data-mct="back"') + btn('■', '', ' data-mct="stop"') +
-      btn('▶', '', ' data-mct="play"') + btn('▶▶', '', ' data-mct="ff"') + btn('●', '', ' data-mct="rec"') + '</div>' +
-      '<div class="w3-note">Machine Control pilote un magnétoscope, une machine à bande ou un serveur vidéo via 9-pin (RS-422) ou MIDI Machine Control.</div>' +
+      btn('◀◀', '', ' data-mct="rewind" title="MMC rewind"') + btn('◀', '', ' data-mct="rewind" title="MMC rewind (pas d’ordre image par image dans MMC)"') +
+      btn('■', '', ' data-mct="stop" title="MMC stop"') + btn('▶', '', ' data-mct="play" title="MMC play"') +
+      btn('▶▶', '', ' data-mct="fastForward" title="MMC fast forward"') + btn('●', '', ' data-mct="record" title="MMC record"') +
+      btn('⦿', '', ' data-mct="locate" title="MMC locate au timecode projet"') + '</div>' +
+      '<div class="w3-note">Chaque ordre est réellement écrit sur la sortie MIDI ouverte (F0 7F &lt;canal&gt; 06 &lt;ordre&gt; F7). ' +
+      'Sans sortie ouverte, le moteur refuse la commande et rien n’est annoncé comme transmis.</div>' +
       '</div>' +
       '<div class="w3-foot"><span>Machine Control — Transport ▸ Machine Control</span><span style="flex:1"></span>' +
       '<button class="w-btn" data-mca="close">Fermer</button><button class="w-btn on" data-mca="setup">Configurer…</button></div></div>';
+    };
     return {
-      title: 'Machine Control <em>· pilotage d’appareils</em>', ac: '#5a6a78', html: html(),
+      title: 'Machine Control <em>· pilotage MMC réel</em>', ac: '#5a6a78', html: html(),
       after(body) {
-        cycleField(body, body, () => {});
-        const lcd = $('.mc-lcd', body);
+        const label = $('[data-mcstate]', body);
+        const refresh = () => {
+          const m = mmc();
+          if (label) label.textContent = m.outputOpen ? 'Sortie ouverte · MMC actif' : 'Aucune sortie MIDI ouverte';
+          const on = $('[data-mca="online"]', body);
+          if (on) { on.classList.toggle('on', !!m.outputOpen); on.textContent = m.outputOpen ? 'En ligne' : 'Hors ligne'; }
+          const c = $('[data-mccount]', body); if (c) c.textContent = m.messagesSent || 0;
+          const b = $('[data-mcbytes]', body); if (b) b.textContent = m.lastBytes || '—';
+          const dev = $('[data-mc="dev"]', body);
+          if (dev) dev.textContent = (m.outputName || st.dev || 'aucune sortie MIDI') + ' ▾';
+        };
+        /* Timecode réellement recalculé depuis l'état publié par le moteur. */
+        const tc = $('[data-mctc]', body);
         const tick = setInterval(() => {
           if (!document.body.contains(body)) { clearInterval(tick); return; }
-          if (!st.online) return;
-          const p = st.cur.split(':').map((x) => parseInt(x, 10));
-          p[3] = (p[3] + 5) % 25;
-          if (p[3] < 5) { p[2] = (p[2] + 1) % 60; }
-          if (p[2] === 0 && p[3] < 5) { p[1] = (p[1] + 1) % 60; }
-          st.cur = p.map((x) => String(x).padStart(2, '0')).join(':');
-          const el = $('[data-mctc]', body);
-          if (el) el.textContent = st.cur;
+          if (tc) tc.textContent = projectTimecode();
+          refresh();
         }, 220);
+        void tick;
         const d = $('[data-mc]', body);
         if (d) d.addEventListener('click', () => {
-          popMenu(d, 'mcDev', 'Appareil', ['Sony 9-pin (Alpha)', 'MIDI Machine Control', 'Serveur vidéo Alpha'].map((x) => [x, x, x === st.dev]), (v) => {
-            st.dev = v; d.textContent = v + ' ▾'; A.showToast('Appareil : ' + v + '.', 'Machine Control');
+          const list = outputs();
+          if (!list.length) {
+            A.showToast('Aucune sortie MIDI détectée sur ce système : le pilote MIDI doit être installé pour transmettre des ordres MMC.', CTX);
+            return;
+          }
+          popMenu(d, 'mcDev', 'Sortie MIDI réelle', list.map((x) => [x, x, x === (mmc().outputName || st.dev)]), (v) => {
+            st.dev = v;
+            nativeCheckedSay('setMidiOutputDevice', { name: v, enabled: true }, 'Sortie MIDI', CTX).then(refresh);
           });
         });
         $$('[data-mca]', body).forEach((b) => b.addEventListener('click', () => {
           const k = b.dataset.mca;
+          if (k === 'close') { W.close('machine'); return; }
           if (k === 'online') {
-            st.online = !st.online;
-            b.classList.toggle('on', st.online);
-            b.textContent = st.online ? 'En ligne' : 'En ligne';
-            $('[data-mcstate]', body).textContent = st.online ? 'En ligne · verrouillé' : 'Hors ligne';
-            A.showToast(st.online ? 'Liaison établie avec « ' + st.dev + ' » : chase actif.' : 'Liaison coupée.', 'Machine Control');
+            const next = !online();
+            if (next && !st.dev) {
+              const list = outputs();
+              if (!list.length) { A.showToast('Aucune sortie MIDI disponible : liaison impossible, rien n’a été activé.', CTX); return; }
+              st.dev = list[0];
+            }
+            nativeCheckedSay('setMidiOutputDevice', { name: st.dev, enabled: next },
+              next ? 'Sortie MIDI ouverte' : 'Sortie MIDI fermée', CTX).then(refresh);
             return;
           }
-          if (k === 'close') { W.close('machine'); return; }
-          A.showToast('Configuration Machine Control : appareil, port, protocole, débit, pré-roll, chase.', 'Machine Control');
+          A.showToast('Configuration réelle : sortie MIDI (liste du système), canal MMC et ordres disponibles ' +
+            '(play, stop, record, locate, rewind, fast forward). Le 9-pin et le chase ne sont pas implémentés.', CTX);
         }));
         $$('[data-mct]', body).forEach((b) => b.addEventListener('click', () => {
-          const k = b.dataset.mct;
-          if (!st.online && k !== 'stop') { A.showToast('Appareil hors ligne : cliquez sur « En ligne » pour piloter le transport.', 'Machine Control'); return; }
-          const MSG = { rew: 'Rembobinage', back: 'Image précédente', stop: 'Arrêt', play: 'Lecture', ff: 'Avance rapide', rec: 'Enregistrement' };
-          A.showToast(MSG[k] + ' envoyé à « ' + st.dev + ' » (' + st.proto + ').', 'Machine Control');
+          const op = b.dataset.mct;
+          if (!online()) {
+            A.showToast('Aucune sortie MIDI ouverte : l’ordre « ' + op + ' » n’a PAS été transmis. ' +
+              'Sélectionnez d’abord une sortie puis cliquez sur « En ligne ».', CTX);
+            return;
+          }
+          const payload = { op: op, device: 0 };
+          if (op === 'locate') { payload.timecode = projectTimecode(); payload.bars = Number(deviceState().positionBars || 1); }
+          nativeCheckedSay('machineControl', payload, 'MMC', CTX).then(refresh);
         }));
       }
     };
   }
 
   /* =====================================================================
-     15. VST SYSTEM LINK
+     15. VST SYSTEM LINK — NON IMPLÉMENTÉ (annoncé honnêtement)
      ===================================================================== */
   function buildSysLink() {
-    const st = { active: false, master: true, out: 'OUT 25 / OUT 26', in: 'IN 13 / IN 14', rate: '48 000 Hz', offset: 0,
-      nodes: [{ n: 'Alpha Studio B', online: true, cpu: 38 }, { n: 'Alpha Rack C', online: false, cpu: 0 }] };
+    /* AUDIT v6 — VST System Link NON IMPLÉMENTÉ : aucun transport réseau
+       d'horloge n'existe dans le moteur. Cette fenêtre l'annonce au lieu
+       d'afficher des stations « en ligne » et une horloge transmise. Elle
+       rappelle ce qui EST réel pour relier des machines : le timecode du
+       projet (setTimecode) et les ordres MMC sur une sortie MIDI ouverte. */
     const html = () =>
       '<div class="w3-sl">' +
-      '<div class="w-toolbar"><button class="w-btn" data-sla="toggle">Activer le système</button>' +
-      '<span class="w-sep"></span><span class="w-lbl">Rôle</span>' +
-      '<button class="w-btn on" data-sl="role">Maître</button>' +
-      '<span style="flex:1"></span><span class="w-lbl" data-slstate>Inactif</span></div>' +
-      '<div class="w3-slbody">' +
-      sec('Connexion') +
-      dlgRow('Sortie numérique (vers le réseau)', st.out + ' <i class="arr"></i>') +
-      dlgRow('Entrée numérique (du réseau)', st.in + ' <i class="arr"></i>') +
-      dlgRow('Fréquence d’échantillonnage', st.rate + ' <i class="arr"></i>') +
-      dlgRow('Décalage de synchronisation', st.offset + ' éch. <i class="arr"></i>') +
-      sec('Ordinateurs du réseau') +
-      '<table class="w3-table"><thead><tr><th>Ordinateur</th><th style="width:88px">État</th><th style="width:90px">CPU</th></tr></thead><tbody>' +
-      st.nodes.map((n) => '<tr><td>' + n.n + '</td><td>' + (n.online ? 'En ligne' : 'Hors ligne') +
-        '</td><td class="num">' + (n.online ? n.cpu + ' %' : '—') + '</td></tr>').join('') +
-      '</tbody></table>' +
-      '<div class="w3-note">Le réseau VST System Link transporte l’échantillon d’horloge et les données entre les ordinateurs : ' +
-      'un maître, plusieurs esclaves. Chaque machine doit être reliée par une sortie numérique vers l’entrée de la suivante (boucle).</div>' +
+      '<div class="w-toolbar"><span class="w-lbl">État</span>' +
+      '<span class="w-btn" style="cursor:default">Non implémenté</span>' +
+      '<span style="flex:1"></span><span class="w-lbl">Aucune station reliée</span></div>' +
+      '<div class="w3-slbody" style="padding:14px">' +
+      sec('Ce qui n’existe pas dans le moteur') +
+      '<div class="w3-note">Transport d’horloge entre ordinateurs (maître / esclaves), boucle numérique ADAT ou MADI, ' +
+      'échantillon d’horloge, suivi de position entre stations : aucun code correspondant. Aucune station ne peut être ' +
+      'mise en ligne, aucune horloge n’est transmise, rien n’est activé par cette fenêtre.</div>' +
+      sec('Ce qui est réellement disponible pour synchroniser') +
+      dlgRow('Timecode du projet', '<span data-slcode>—</span>') +
+      dlgRow('Cadence réelle', '<span data-slfps>—</span>') +
+      dlgRow('Sortie MIDI (MMC)', '<span data-slout>—</span>') +
+      dlgRow('Ordres MMC transmis', '<span data-slmmc>0</span>') +
+      '<div class="w3-note">Voir « Synchronisation » pour le timecode du projet et « Machine Control » pour les ordres ' +
+      'MMC réellement écrits sur la sortie MIDI.</div>' +
       '</div>' +
       '<div class="w3-foot"><span>VST System Link — Transport ▸ VST System Link</span><span style="flex:1"></span>' +
       '<button class="w-btn" data-sla="close">Fermer</button></div></div>';
     return {
-      title: 'VST System Link <em>· réseau de stations</em>', ac: '#4d7cab', html: html(),
+      title: 'VST System Link <em>· non implémenté</em>', ac: '#4d7cab', html: html(),
       after(body) {
-        cycleField(body, body, () => {});
+        const refresh = () => {
+          const st = deviceState();
+          const m = st.mmc || {};
+          const a = $('[data-slcode]', body); if (a) a.textContent = String(st.timecode || '00:00:00:00');
+          const b = $('[data-slfps]', body); if (b) b.textContent = Number(st.timecodeFps || 25) + ' im/s';
+          const c = $('[data-slout]', body); if (c) c.textContent = m.outputOpen ? String(m.outputName || '') : 'aucune sortie ouverte';
+          const d = $('[data-slmmc]', body); if (d) d.textContent = m.messagesSent || 0;
+        };
+        refresh();
         $$('[data-sla]', body).forEach((b) => b.addEventListener('click', () => {
           if (b.dataset.sla === 'close') { W.close('syslink'); return; }
-          st.active = !st.active;
-          b.classList.toggle('on', st.active);
-          b.textContent = st.active ? 'Désactiver le système' : 'Activer le système';
-          $('[data-slstate]', body).textContent = st.active ? (st.master ? 'Actif · maître' : 'Actif · esclave') : 'Inactif';
-          st.nodes.forEach((n, i) => { if (i === 0) n.online = st.active; });
-          A.showToast(st.active ? 'VST System Link actif : Alpha Studio B en ligne, horloge 48 000 Hz transmise.' : 'VST System Link arrêté.', 'VST System Link');
+          A.showToast('VST System Link n’est pas implémenté : aucune liaison n’a été activée.', 'VST System Link');
         }));
-        const r = $('[data-sl]', body);
-        if (r) r.addEventListener('click', () => {
-          popMenu(r, 'slRole', 'Rôle de cette station', [['Maître', 'Maître'], ['Esclave', 'Esclave']], (v) => {
-            st.master = v === 'Maître';
-            r.textContent = v;
-            $('[data-slstate]', body).textContent = st.active ? 'Actif · ' + v.toLowerCase() : 'Inactif';
-          });
-        });
+        let guard = 0;
+        const poll = setInterval(() => {
+          if (!document.body.contains(body) || guard++ > 600) { clearInterval(poll); return; }
+          refresh();
+        }, 1000);
+        void poll;
       }
     };
   }
 
   /* =====================================================================
-     16. REWIRE
+     16. REWIRE — NON IMPLÉMENTÉ (annoncé honnêtement)
      ===================================================================== */
   function buildRewire() {
-    const st = { open: true, chans: [
-      { n: 'Reason • Mix L/R', on: true, act: 'Mix L / Mix R' },
-      { n: 'Reason • Sortie 3', on: false, act: '—' },
-      { n: 'Reason • Sortie 4', on: false, act: '—' },
-      { n: 'Reason • MIDI 1', on: true, act: 'Reason Synth' }
-    ] };
+    /* AUDIT v6 — ReWire NON IMPLÉMENTÉ : aucun hôte ReWire, aucun canal,
+       aucune application invitée. Les anciens libellés (« application lancée »,
+       « piste ReWire créée ») annonçaient des actions inexistantes ; ils sont
+       remplacés par l'état réel et par les équivalents disponibles. */
     const html = () =>
       '<div class="w3-rw">' +
-      '<div class="w-toolbar"><button class="w-btn on" data-rwa="launch">Lancer l’application ReWire</button>' +
-      '<button class="w-btn" data-rwa="quit">Quitter ReWire</button>' +
-      '<span class="w-sep"></span><button class="w-btn" data-rwa="tempo" title="Laisser l’application ReWire suivre le tempo de Nuendo">Tempo maître : Nuendo</button>' +
-      '<span style="flex:1"></span><span class="w-lbl" data-rwstate>2 canaux actifs</span></div>' +
-      '<div class="w3-rwbody">' +
-      '<table class="w3-table"><thead><tr><th style="width:36px">On</th><th>Canal ReWire</th><th>Piste du projet</th></tr></thead><tbody data-rwbody>' +
-      st.chans.map((c, i) => '<tr><td class="on"><span class="w3-cbx' + (c.on ? ' on' : '') + '" data-rw="' + i + '"></span></td>' +
-        '<td>' + esc(c.n) + '</td><td>' + c.act + '</td></tr>').join('') +
-      '</tbody></table>' +
-      '<div class="w3-note">Ordre de lancement : Nuendo d’abord (maître ReWire), puis l’application ReWire. Les canaux ReWire sont ' +
-      'routés vers des pistes du projet ; le transport et le tempo de Nuendo pilotent l’application.</div>' +
+      '<div class="w-toolbar"><span class="w-lbl">État</span>' +
+      '<span class="w-btn" style="cursor:default">Non implémenté</span>' +
+      '<span style="flex:1"></span><span class="w-lbl" data-rwstate>0 canal ReWire</span></div>' +
+      '<div class="w3-rwbody" style="padding:14px">' +
+      sec('Ce qui n’existe pas dans le moteur') +
+      '<div class="w3-note">Hôte ReWire (maître), canaux audio ReWire, MIDI ReWire, lancement d’une application ' +
+      'invitée et pilotage de son transport : aucun code correspondant. ReWire est de plus un protocole propriétaire ' +
+      'retiré par son éditeur en 2020 : il n’est pas repris ici.</div>' +
+      sec('Équivalents réellement disponibles') +
+      dlgRow('Entrées audio du système', '<span data-rwin>—</span>') +
+      dlgRow('Sortie MIDI (instruments externes)', '<span data-rwout>—</span>') +
+      dlgRow('Greffons VST3 analysés', '<span data-rwplug>—</span>') +
+      dlgRow('Pistes du projet', '<span data-rwtrk>—</span>') +
+      '<div class="w3-note">Un instrument externe se pilote réellement en MIDI (MIDI Device Manager ▸ envoi de ' +
+      'programmes, Machine Control ▸ MMC) et son audio entre par les entrées de la carte son.</div>' +
       '</div>' +
       '<div class="w3-foot"><span>ReWire — Devices ▸ ReWire</span><span style="flex:1"></span>' +
       '<button class="w-btn" data-rwa="close">Fermer</button></div></div>';
     return {
-      title: 'ReWire <em>· application invitée</em>', ac: '#6a5d94', html: html(),
+      title: 'ReWire <em>· non implémenté</em>', ac: '#6a5d94', html: html(),
       after(body) {
-        const redraw = () => {
-          $('[data-rwbody]', body).innerHTML = st.chans.map((c, i) => '<tr><td class="on"><span class="w3-cbx' + (c.on ? ' on' : '') + '" data-rw="' + i + '"></span></td>' +
-            '<td>' + esc(c.n) + '</td><td>' + (c.on ? 'Piste ReWire ' + (i + 1) : '—') + '</td></tr>').join('');
-          $('[data-rwstate]', body).textContent = st.chans.filter((c) => c.on).length + ' canaux actifs';
-          bind();
+        const refresh = () => {
+          const st = deviceState();
+          const cur = (st.audioDevices || {}).current || {};
+          const a = $('[data-rwin]', body);
+          if (a) a.textContent = (cur.activeInputChannels || 0) + ' entrée(s) active(s) · ' +
+            String(cur.name || 'aucune carte son');
+          const b = $('[data-rwout]', body);
+          if (b) b.textContent = (st.mmc || {}).outputOpen ? String((st.mmc || {}).outputName) : 'aucune sortie ouverte';
+          const c = $('[data-rwplug]', body);
+          if (c) c.textContent = ((st.plugins || {}).count || 0) + ' greffon(s)';
+          const d = $('[data-rwtrk]', body);
+          if (d) d.textContent = (st.tracks || []).length + ' piste(s)';
+          const s2 = $('[data-rwstate]', body); if (s2) s2.textContent = '0 canal ReWire';
         };
-        function bind() {
-          $$('[data-rw]', body).forEach((c) => c.addEventListener('click', () => {
-            const ch = st.chans[+c.dataset.rw];
-            if (!ch) return;
-            ch.on = !ch.on;
-            redraw();
-            A.showToast('Canal « ' + ch.n + ' » ' + (ch.on ? 'activé : une piste ReWire est créée dans le projet.' : 'désactivé : la piste est retirée.'), 'ReWire');
-          }));
-        }
-        bind();
+        refresh();
         $$('[data-rwa]', body).forEach((b) => b.addEventListener('click', () => {
-          const k = b.dataset.rwa;
-          if (k === 'close') { W.close('rewire'); return; }
-          const MSG = {
-            launch: 'Application ReWire lancée : Nuendo est maître de ReWire (à lancer en premier).',
-            quit: 'Application ReWire quittée ; les canaux restent configurés pour le prochain lancement.',
-            tempo: 'Le transport et le tempo de Nuendo pilotent l’application ReWire (lecture, arrêt, position, BPM).'
-          };
-          A.showToast(MSG[k] || '', 'ReWire');
+          if (b.dataset.rwa === 'close') { W.close('rewire'); return; }
+          A.showToast('ReWire n’est pas implémenté : aucune application invitée n’a été lancée.', 'ReWire');
         }));
+        let guard = 0;
+        const poll = setInterval(() => {
+          if (!document.body.contains(body) || guard++ > 600) { clearInterval(poll); return; }
+          refresh();
+        }, 1000);
+        void poll;
       }
     };
   }

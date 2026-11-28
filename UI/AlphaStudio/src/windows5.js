@@ -29,6 +29,20 @@
     const n = window.ALPHA_NATIVE;
     return (n && typeof n.getState === 'function' && n.getState()) || {};
   };
+  /* AUDIT v6 : envoi VÉRIFIÉ — réussite annoncée uniquement sur confirmation
+     explicite du moteur (commandResult) ; en cas d'échec, le message réel du
+     moteur est montré et rien n'est présenté comme accompli. */
+  const nativeChecked = (command, data) => {
+    const n = window.ALPHA_NATIVE;
+    if (!n || typeof n.sendChecked !== 'function')
+      return Promise.resolve({ ok: false, command: command, error: 'moteur natif hors ligne : aucune confirmation possible', detail: '' });
+    return n.sendChecked(command, data || {}).then((r) => r || { ok: false, command: command, error: 'réponse moteur absente', detail: '' });
+  };
+  const nativeCheckedSay = (command, data, okMsg, ctx) => nativeChecked(command, data).then((r) => {
+    if (r.ok) toast(okMsg + (r.detail ? ' — ' + r.detail : ''), ctx);
+    else toast('Échec réel : ' + (r.error || 'raison inconnue') + ' — rien n’a été modifié ni annoncé comme accompli.', ctx);
+    return r;
+  });
   const selectedNativeIndex = () => {
     const st = deviceState();
     const idx = Number(st.selectedTrack);
@@ -221,17 +235,28 @@
           // AUDIT v6 — réinitialisation réelle des 8 Quick Controls de la piste
           // sélectionnée dans le noyau (setQuickControl), puis application.
           const ti = selectedNativeIndex();
+          QC.forEach((q) => { q[2] = 50; });
+          /* chaque affectation passe par l'envoi vérifié, l'une après l'autre ;
+             le bilan n'est annoncé que sur confirmations du moteur */
+          let chain = Promise.resolve({ ok: true, n: 0 });
           QC.forEach((q, i) => {
-            q[2] = 50;
-            nativeSend('setQuickControl', {
+            chain = chain.then((acc) => nativeChecked('setQuickControl', {
               index: ti, slot: i, target: 'track',
               param: i === 0 ? 'volumeDb' : i === 1 ? 'pan' : 'volumeDb',
               label: q[0], controllerIndex: 20 + i, assigned: true
-            });
+            }).then((r) => ({ ok: acc.ok && r.ok, n: acc.n + (r.ok ? 1 : 0), err: r.ok ? acc.err : (r.error || 'raison inconnue') })));
           });
-          $$('.qc-knob', body).forEach((k, i) => { k.style.setProperty('--a', (QC[i][2] * 2.7) + 'deg'); });
-          $$('[data-qcv]', body).forEach((el) => { el.textContent = '50 %'; });
-          toast('Les 8 Quick Controls de la piste ' + (ti + 1) + ' sont réaffectés et réinitialisés (moteur réel).', 'Quick Controls');
+          chain.then((acc) => {
+            if (acc.ok) {
+              $$('.qc-knob', body).forEach((k, i) => { k.style.setProperty('--a', (QC[i][2] * 2.7) + 'deg'); });
+              $$('[data-qcv]', body).forEach((el) => { el.textContent = '50 %'; });
+              toast('Les 8 Quick Controls de la piste ' + (ti + 1) + ' sont réaffectés et réinitialisés — ' +
+                acc.n + ' affectation(s) confirmée(s) par le moteur.', 'Quick Controls');
+            } else {
+              toast('Réinitialisation refusée par le moteur : ' + acc.err + ' — ' + acc.n +
+                '/8 affectation(s) confirmée(s), l’affichage n’a pas été touché.', 'Quick Controls');
+            }
+          });
         });
       }
     };
@@ -331,25 +356,35 @@
             const velScale = checked.indexOf(2) >= 0 ? 0.7 : checked.indexOf(3) >= 0 ? 1.3 : 1.0;
             const lenScale = checked.indexOf(6) >= 0 || checked.indexOf(7) >= 0 ? 1.0 : 1.0;
             const index = ((deviceState().midiModifiers) || []).length;
-            nativeSend('storeMidiModifier', {
+            nativeChecked('storeMidiModifier', {
               name: 'Modificateurs MIDI (' + checked.length + ' actif(s))',
               transposeSemitones: transpose, velocityOffset: 0, velocityScale: velScale,
               lengthScale: lenScale, delayBars: 0, invert: checked.indexOf(9) >= 0
+            }).then((r1) => {
+              if (!r1.ok) { toast('Stockage du modificateur refusé : ' + (r1.error || 'raison inconnue') +
+                ' — aucune note n’a été transformée.', 'Modificateurs MIDI'); return null; }
+              return nativeChecked('applyMidiModifier', { modifierIndex: index, trackIndex: ti });
+            }).then((r2) => {
+              if (!r2) return;
+              if (r2.ok) {
+                const touched = Number(deviceState().lastLogicalTouched || 0);
+                toast('Modificateurs appliqués à la piste MIDI ' + (ti + 1) + ' : ' + touched +
+                  ' note(s) réellement transformée(s) — confirmé par le moteur.', 'Modificateurs MIDI');
+              } else {
+                toast('Application refusée par le moteur : ' + (r2.error || 'raison inconnue') +
+                  ' — aucune note n’a été transformée.', 'Modificateurs MIDI');
+              }
             });
-            nativeSend('applyMidiModifier', { modifierIndex: index, trackIndex: ti });
-            const touched = Number(deviceState().lastLogicalTouched || 0);
-            toast('Modificateurs appliqués à la piste MIDI ' + (ti + 1) + ' : ' + touched + ' note(s) réellement transformée(s).', 'Modificateurs MIDI');
           }
           else {
             const ti = selectedNativeIndex();
             const checked = $$('[data-mod].on', body).map((c) => +c.dataset.mod);
-            nativeSend('storeMidiModifier', {
+            nativeCheckedSay('storeMidiModifier', {
               name: 'Preset modificateurs (' + checked.length + ')',
               transposeSemitones: checked.indexOf(0) >= 0 ? 12 : 0,
               velocityOffset: 0, velocityScale: checked.indexOf(2) >= 0 ? 0.7 : 1.0,
               lengthScale: 1.0, delayBars: 0, invert: checked.indexOf(9) >= 0
-            });
-            toast('Preset de modificateurs MIDI enregistré dans le projet (moteur réel).', 'Modificateurs MIDI');
+            }, 'Preset de modificateurs MIDI enregistré dans le projet', 'Modificateurs MIDI');
           }
         });
       }
@@ -567,16 +602,27 @@
             const offset = Number(sl.value) || 0;
             const ti = selectedNativeIndex();
             const index = ((deviceState().midiModifiers) || []).length;
-            nativeSend('storeMidiModifier', {
+            nativeChecked('storeMidiModifier', {
               name: 'Vélocité ' + (offset > 0 ? '+' : '') + offset,
               transposeSemitones: 0, velocityOffset: offset, velocityScale: 1,
               lengthScale: 1, delayBars: 0, invert: false
+            }).then((r1) => {
+              if (!r1.ok) { toast('Stockage refusé : ' + (r1.error || 'raison inconnue') +
+                ' — aucune vélocité n’a été modifiée.', 'Vélocité'); return null; }
+              return nativeChecked('applyMidiModifier', { modifierIndex: index, trackIndex: ti });
+            }).then((r2) => {
+              if (!r2) return;
+              if (r2.ok) {
+                const touched = Number(deviceState().lastLogicalTouched || 0);
+                toast('Vélocités modifiées de ' + (offset > 0 ? '+' : '') + offset + ' : ' + touched +
+                  ' note(s) réellement transformée(s) sur la piste ' + (ti + 1) +
+                  ' — confirmé par le moteur (Ctrl+Z pour annuler).', 'Vélocité');
+                W.close('velocitydlg');
+              } else {
+                toast('Application refusée par le moteur : ' + (r2.error || 'raison inconnue') +
+                  ' — aucune vélocité n’a été modifiée.', 'Vélocité');
+              }
             });
-            nativeSend('applyMidiModifier', { modifierIndex: index, trackIndex: ti });
-            const touched = Number(deviceState().lastLogicalTouched || 0);
-            toast('Vélocités modifiées de ' + (offset > 0 ? '+' : '') + offset + ' : ' + touched +
-              ' note(s) réellement transformée(s) sur la piste ' + (ti + 1) + ' (Ctrl+Z pour annuler).', 'Vélocité');
-            W.close('velocitydlg');
           }
         });
       }

@@ -71,7 +71,7 @@ lieu de simuler un résultat.
 | A38 | Transport et raccourcis | **CORRIGÉ (code)** | play/stop/record/seek/MTC réels ; raccourcis exécutés par le noyau. |
 | A86 | Punch In / Punch Out UI ne règle pas le moteur | **PARTIEL** | États transmis ; boucle punch complète à valider. |
 | A87 | Sync, Jog, Shuttle et pré/post-roll | **PARTIEL** | MTC réel ; jog/shuttle annoncés honnêtement comme non implémentés (plus de promesse « étape 2 »). |
-| A125 | Synchronisation et Machine Control sans protocole matériel | **PARTIEL** | MTC émis/reçu réel ; MMC et verrouillage externe non implémentés, libellés corrigés. |
+| A125 | Synchronisation et Machine Control sans protocole matériel | **PARTIEL** | MMC RÉEL : `machineControlReal` écrit les SysEx (play/stop/ff/rewind/record/pause/locate) sur la sortie MIDI ouverte (`setMidiOutputDevice`), octets et compteur publiés dans `state.mmc` ; `sendMidiMessageReal` écrit tout message canal (program change, CC) ; timecode projet réel (`setTimecode`, fps 24/25/29,97/30, refus vérifié). Reste non implémenté et annoncé comme tel : émission/réception MTC et verrouillage du transport sur horloge externe. |
 | A126 | VST System Link et ReWire | **NON RÉSOLU** | ReWire abandonné par Steinberg ; aucune liaison inter-application implémentée. Fenêtre de compatibilité sans fausse promesse. |
 
 ## 4. MIDI
@@ -211,6 +211,10 @@ lieu de simuler un résultat.
 | A136 | Format projet sans carte de tempo ni signatures | **CORRIGÉ (code)** | `tempoEvents` + `signatures` dans schema 3, round-trip testé. |
 
 ## Synthèse chiffrée (au 19/11/2026 — passage « développer ou remplacer par un équivalent fonctionnel », hors test intégral Windows)
+
+> L'audit de disponibilité complet (ce qui est RÉEL / PARTIEL / interface seule
+> / non implémenté, avec les commandes moteur à l'appui) est tenu dans
+> `docs/AUDIT-DISPONIBILITE-COMPLETE.md`.
 
 | Statut | Nombre |
 |---|---|

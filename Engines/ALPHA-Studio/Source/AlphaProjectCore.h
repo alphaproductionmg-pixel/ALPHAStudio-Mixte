@@ -512,6 +512,8 @@ struct ProjectInfo
 {
     std::string author, copyright, notes, originator, reference;
     std::string sampleRate = "48000", bitDepth = "24", startTimecode = "00:00:00:00";
+    double timecodeFps = 25.0;           // cadence réelle du timecode projet (23,976 → 30)
+    int64_t timecodeFrames = 0;          // images de la position de départ (0 ≤ images < cadence)
 };
 struct RecentProject { std::string name, path, openedUtc; };
 struct KeyCommand { std::string combo, action; };
@@ -623,8 +625,8 @@ struct ControlRoom
     std::string source = "Mix";
     // ---- monitoring réel : talkback, listen, casque et niveaux par sortie
     bool talkback = false, listen = false, dimActive = false;
-    double dimDb = -20.0, phonesDb = -12.0, monADb = -2.0, monBDb = -6.0;
-    std::string activeMonitor = "A";     // A | B | C | PH
+    double dimDb = -20.0, phonesDb = -12.0, monADb = -2.0, monBDb = -6.0, monCDb = -4.0, talkDb = -20.0;
+    std::string activeMonitor = "MAIN";  // MAIN | A | B | C | PH  (chemin d'écoute réellement appliqué)
     bool exclusiveMonitor = true;
 };
 struct ProjectState
@@ -1131,6 +1133,8 @@ inline JsonValue stateToJson (const ProjectState& s)
     cr["phonesDb"] = JsonValue (s.controlRoom.phonesDb);
     cr["monADb"] = JsonValue (s.controlRoom.monADb);
     cr["monBDb"] = JsonValue (s.controlRoom.monBDb);
+    cr["monCDb"] = JsonValue (s.controlRoom.monCDb);
+    cr["talkDb"] = JsonValue (s.controlRoom.talkDb);
     cr["activeMonitor"] = JsonValue (s.controlRoom.activeMonitor);
     cr["exclusiveMonitor"] = JsonValue (s.controlRoom.exclusiveMonitor);
     j["controlRoom"] = cr;
@@ -1291,6 +1295,8 @@ inline JsonValue stateToJson (const ProjectState& s)
     pi["sampleRate"] = JsonValue (s.info.sampleRate);
     pi["bitDepth"] = JsonValue (s.info.bitDepth);
     pi["startTimecode"] = JsonValue (s.info.startTimecode);
+    pi["timecodeFps"] = JsonValue (s.info.timecodeFps);
+    pi["timecodeFrames"] = JsonValue ((double) s.info.timecodeFrames);
     j["info"] = pi;
 
     JsonValue lo (JsonValue::Type::Object);
@@ -1471,7 +1477,9 @@ inline ProjectState stateFromJson (const JsonValue& j)
     s.controlRoom.phonesDb = clampValue (jNumber (cr, "phonesDb", -12.0), -60.0, 12.0);
     s.controlRoom.monADb = clampValue (jNumber (cr, "monADb", -2.0), -60.0, 12.0);
     s.controlRoom.monBDb = clampValue (jNumber (cr, "monBDb", -6.0), -60.0, 12.0);
-    s.controlRoom.activeMonitor = jString (cr, "activeMonitor", "A");
+    s.controlRoom.monCDb = clampValue (jNumber (cr, "monCDb", -4.0), -60.0, 12.0);
+    s.controlRoom.talkDb = clampValue (jNumber (cr, "talkDb", -20.0), -60.0, 0.0);
+    s.controlRoom.activeMonitor = jString (cr, "activeMonitor", "MAIN");
     s.controlRoom.exclusiveMonitor = jBool (cr, "exclusiveMonitor", true);
 
     // ---- modèle étendu réel
@@ -1604,6 +1612,8 @@ inline ProjectState stateFromJson (const JsonValue& j)
     s.info.sampleRate = jString (pi, "sampleRate", "48000");
     s.info.bitDepth = jString (pi, "bitDepth", "24");
     s.info.startTimecode = jString (pi, "startTimecode", "00:00:00:00");
+    s.info.timecodeFps = clampValue (jNumber (pi, "timecodeFps", 25.0), 1.0, 100.0);
+    s.info.timecodeFrames = std::max<int64_t> (0, (int64_t) jNumber (pi, "timecodeFrames", 0.0));
 
     const auto& lo = j.get ("layout");
     s.layout.rulerFormat = jString (lo, "rulerFormat", "bars");
@@ -1909,6 +1919,7 @@ public:
             { "addSignature", "Changement de mesure", addSignature },
             { "removeSignature", "Supprimer une mesure", removeSignature },
             { "setProjectInfo", "Informations du projet", setProjectInfo },
+            { "setTimecode", "Timecode du projet", setTimecode },
             { "storeWorkspace", "Mémoriser un espace de travail", storeWorkspace },
             { "recallWorkspace", "Rappeler un espace de travail", recallWorkspace },
             { "deleteWorkspace", "Supprimer un espace de travail", deleteWorkspace },
@@ -1919,6 +1930,7 @@ public:
             { "addRecent", "Projet récent", addRecent },
             { "clearRecents", "Vider les projets récents", clearRecents },
             { "setKeyCommand", "Raccourci clavier", setKeyCommand },
+            { "removeKeyCommand", "Retirer un raccourci", removeKeyCommand },
             { "resetKeyCommands", "Raccourcis par défaut", resetKeyCommands },
             { "storeLogicalRule", "Règle d'éditeur logique", storeLogicalRule },
             { "deleteLogicalRule", "Supprimer une règle logique", deleteLogicalRule },
@@ -1963,12 +1975,36 @@ private:
         return true;
     }
     static bool setMaster (ProjectState& s, const JsonValue& p, std::string&) { s.masterDb = clampValue (jNumber (p, "volumeDb", s.masterDb), -60.0, 12.0); return true; }
-    static bool setControlRoom (ProjectState& s, const JsonValue& p, std::string&)
+    /* AUDIT v6 — Control Room RÉELLE : chaque réglage de la fenêtre « Mixer
+       Control Room » est accepté, borné et mémorisé dans le projet ; le moteur
+       applique réellement monitorDb, le niveau du monitor actif, le Dim et le
+       ducking Talkback sur le chemin d'écoute (voir Engine::monitorGainDb). */
+    static bool validMonitor (const std::string& m)
     {
-        s.controlRoom.monitorDb = clampValue (jNumber (p, "monitorDb", s.controlRoom.monitorDb), -60.0, 12.0);
-        s.controlRoom.dim = jBool (p, "dim", s.controlRoom.dim);
-        s.controlRoom.mono = jBool (p, "mono", s.controlRoom.mono);
-        s.controlRoom.source = jString (p, "source", s.controlRoom.source);
+        return m == "MAIN" || m == "A" || m == "B" || m == "C" || m == "PH";
+    }
+    static bool setControlRoom (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        auto& cr = s.controlRoom;
+        if (p.has ("monitorDb")) cr.monitorDb = clampValue (jNumber (p, "monitorDb", cr.monitorDb), -60.0, 12.0);
+        if (p.has ("dimDb"))     cr.dimDb     = clampValue (jNumber (p, "dimDb", cr.dimDb), -60.0, 0.0);
+        if (p.has ("phonesDb"))  cr.phonesDb  = clampValue (jNumber (p, "phonesDb", cr.phonesDb), -60.0, 12.0);
+        if (p.has ("monADb"))    cr.monADb    = clampValue (jNumber (p, "monADb", cr.monADb), -60.0, 12.0);
+        if (p.has ("monBDb"))    cr.monBDb    = clampValue (jNumber (p, "monBDb", cr.monBDb), -60.0, 12.0);
+        if (p.has ("monCDb"))    cr.monCDb    = clampValue (jNumber (p, "monCDb", cr.monCDb), -60.0, 12.0);
+        if (p.has ("talkDb"))    cr.talkDb    = clampValue (jNumber (p, "talkDb", cr.talkDb), -60.0, 0.0);
+        if (p.has ("dim")) cr.dim = jBool (p, "dim", cr.dim);
+        if (p.has ("mono")) cr.mono = jBool (p, "mono", cr.mono);
+        if (p.has ("talkback")) { cr.talkback = jBool (p, "talkback", cr.talkback); cr.dimActive = cr.dim; }
+        if (p.has ("listen")) cr.listen = jBool (p, "listen", cr.listen);
+        if (p.has ("exclusiveMonitor")) cr.exclusiveMonitor = jBool (p, "exclusiveMonitor", cr.exclusiveMonitor);
+        if (p.has ("activeMonitor"))
+        {
+            const auto m = jString (p, "activeMonitor", cr.activeMonitor);
+            if (! validMonitor (m)) { err = "Chemin d'écoute inconnu : " + m + " (MAIN, A, B, C ou PH)"; return false; }
+            cr.activeMonitor = m;
+        }
+        if (p.has ("source")) cr.source = jString (p, "source", cr.source);
         return true;
     }
     static bool setPreferences (ProjectState& s, const JsonValue& p, std::string&)
@@ -2729,6 +2765,37 @@ private:
         if (p.has ("sampleRate")) s.info.sampleRate = jString (p, "sampleRate", s.info.sampleRate);
         if (p.has ("bitDepth")) s.info.bitDepth = jString (p, "bitDepth", s.info.bitDepth);
         if (p.has ("startTimecode")) s.info.startTimecode = jString (p, "startTimecode", s.info.startTimecode);
+        if (p.has ("timecodeFps")) s.info.timecodeFps = clampValue (jNumber (p, "timecodeFps", s.info.timecodeFps), 1.0, 100.0);
+        return true;
+    }
+
+    /* AUDIT v6 — timecode projet RÉEL : la position de départ et la cadence sont
+       validées puis mémorisées ; elles sont réellement utilisées par l'export
+       XML Final Cut Pro, la fiche de projet et les messages MMC « locate ». */
+    static bool setTimecode (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        if (p.has ("startTimecode"))
+        {
+            const auto tc = jString (p, "startTimecode", s.info.startTimecode);
+            std::string digits;
+            for (char c : tc) if (c >= '0' && c <= '9') digits.push_back (c);
+            if (digits.size() != 8)
+            {
+                err = "Timecode invalide : « " + tc + " » (format attendu HH:MM:SS:FF)";
+                return false;
+            }
+            const int hh = std::stoi (digits.substr (0, 2)), mm = std::stoi (digits.substr (2, 2));
+            const int ss = std::stoi (digits.substr (4, 2)), ff = std::stoi (digits.substr (6, 2));
+            if (hh > 23 || mm > 59 || ss > 59) { err = "Timecode hors bornes : « " + tc + " »"; return false; }
+            s.info.startTimecode = tc;
+            s.info.timecodeFrames = (int64_t) ff;
+        }
+        if (p.has ("timecodeFps")) s.info.timecodeFps = clampValue (jNumber (p, "timecodeFps", s.info.timecodeFps), 1.0, 100.0);
+        if ((double) s.info.timecodeFrames >= s.info.timecodeFps)
+        {
+            err = "Images par seconde incompatibles avec la cadence " + std::to_string ((int) s.info.timecodeFps);
+            return false;
+        }
         return true;
     }
 
@@ -2868,6 +2935,21 @@ private:
         for (const auto& k : s.keyCommands) if (k.combo == combo && k.action == action) found = true;
         if (! found) s.keyCommands.push_back ({ combo, action });
         return true;
+    }
+    /* AUDIT v6 — retrait RÉEL d'une affectation de raccourci du projet. */
+    static bool removeKeyCommand (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        const auto combo = jString (p, "combo");
+        const auto action = jString (p, "action");
+        if (combo.empty()) { err = "Raccourci à retirer absent"; return false; }
+        for (size_t i = 0; i < s.keyCommands.size(); ++i)
+            if (s.keyCommands[i].combo == combo && (action.empty() || s.keyCommands[i].action == action))
+            {
+                s.keyCommands.erase (s.keyCommands.begin() + static_cast<long> (i));
+                return true;
+            }
+        err = "Aucun raccourci « " + combo + " » dans le projet";
+        return false;
     }
     static bool resetKeyCommands (ProjectState& s, const JsonValue&, std::string&)
     {

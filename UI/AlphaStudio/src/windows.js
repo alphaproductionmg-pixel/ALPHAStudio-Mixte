@@ -3220,20 +3220,43 @@
           st[k] = nx;
           A.showToast('Automatisation — ' + b.previousElementSibling.textContent + ' : ' + nx + '.', 'Automatisation');
         }));
+        /* AUDIT v6 — Punch Log RÉEL : le nombre de passes conservées est
+           transmis au moteur (setPunchLog) et le journal affiché contient les
+           écritures d'automation réellement enregistrées, horodatées. */
         $$('[data-aplog]', body).forEach((b) => b.addEventListener('click', () => {
-          const CYC = ['10', '25', '50', '100'];
-          st.log = CYC[(CYC.indexOf(st.log) + 1) % CYC.length];
-          b.textContent = st.log + ' ▾';
-          A.showToast('Punch Log : ' + st.log + ' écritures conservées.', 'Automatisation');
+          const CYC = [10, 25, 50, 100];
+          const cur = Number(deviceState().punchLogEntries || st.log || 10);
+          const nx = CYC[(CYC.indexOf(cur) + 1) % CYC.length];
+          nativeCheckedSay('setPunchLog', { entries: nx, enabled: true }, 'Punch Log', 'Automatisation')
+            .then((r) => { if (r.ok) { st.log = String(nx); b.textContent = nx + ' ▾'; } });
         }));
         $$('[data-ap]', body).forEach((b) => b.addEventListener('click', () => {
           const k = b.dataset.ap;
           if (k === 'journal' || k === 'punchlog') {
-            A.showToast('Punch Log — les 10 dernières passes d’écriture sont listées avec piste, paramètre et plage horaire.', 'Automatisation');
+            const rows = deviceState().punchLog || [];
+            if (!rows.length) {
+              A.showToast('Punch Log réel : aucune passe d’écriture enregistrée pour l’instant — écrivez une ' +
+                'automation (mode Touch/Write) pour alimenter le journal.', 'Automatisation');
+            } else {
+              const last = rows[0];
+              A.showToast('Punch Log réel : ' + (deviceState().punchLogEntries || rows.length) + ' passes conservées · ' +
+                rows.length + ' affichée(s) · dernière : ' + String(last.when || '') + ' — ' +
+                String(last.track || '—') + ' · ' + String(last.detail || '').slice(0, 90), 'Automatisation');
+            }
+            if (window.ALPHAWIN && window.ALPHAWIN.open) window.ALPHAWIN.open('history');
             return;
           }
-          if (k === 'touchcollect') { A.showToast('Touch Collect Assistant : arrondit les extrémités des passes Touch / Auto-Latch.', 'Automatisation'); return; }
-          if (k === 'params') { A.showToast('Afficher les paramètres : choisissez les paramètres automatisables par piste.', 'Automatisation'); return; }
+          if (k === 'touchcollect') {
+            A.showToast('Touch Collect Assistant : non implémenté — aucun arrondi automatique des extrémités de passes ' +
+              'n’est effectué par le moteur.', 'Automatisation');
+            return;
+          }
+          if (k === 'params') {
+            const t = (A.trackById && A.trackById(A.state && A.state.selectedTrack)) || null;
+            A.showToast('Paramètres automatisables réels : volume, panorama, envois et paramètres d’insert de la piste ' +
+              (t ? '« ' + t.name + ' »' : 'sélectionnée') + ' (écrits par setAutomation, journalisés).', 'Automatisation');
+            return;
+          }
           b.classList.toggle('on');
           A.showToast('« ' + b.textContent.trim() + ' » : ' + (b.classList.contains('on') ? 'activé' : 'désactivé') + '.', 'Automatisation');
         }));
@@ -3245,90 +3268,161 @@
      CONNEXIONS VST
      ===================================================================== */
   function buildConns() {
-    /* Connexions VST — Nuendo 4 : six onglets, presets de configuration de
-       bus, renommage en place, ports inactifs, compensation de délai. */
-    const DEV = 'Alpha ASIO Driver';
-    const C = {
-      entrees: {
-        cols: ['Nom', 'Périphérique audio', 'Ports', 'Renommer'],
-        rows: [['Entrée 1', DEV, 'IN 1 / IN 2'], ['Entrée 2', DEV, 'IN 3 / IN 4'],
-               ['Entrée 3 (stéréo)', DEV, 'IN 5 / IN 6'], ['Entrée ADR', DEV, 'IN 7 / IN 8']]
-      },
-      sorties: {
-        cols: ['Nom', 'Périphérique audio', 'Ports', 'Affectation par défaut'],
-        rows: [['Stéréo Out', DEV, 'OUT 1 / OUT 2'], ['Surround 5.1', DEV, 'OUT 3 à OUT 8'],
-               ['Sortie casque', DEV, 'OUT 9 / OUT 10']]
-      },
-      groupfx: {
-        cols: ['Nom', 'Configuration', 'Sortie', 'Utilisé'],
-        rows: [['Bus Drums', 'Stéréo', 'Stéréo Out', 'Groupe'], ['FX 1 · Réverb Space', 'Stéréo', 'Stéréo Out', 'Effet'],
-               ['FX 2 · Delay Echo', 'Stéréo', 'Stéréo Out', 'Effet'], ['Bus Cordes', 'Stéréo', 'Stéréo Out', 'Groupe'],
-               ['Bus Voix', 'Stéréo', 'Stéréo Out', 'Groupe']]
-      },
-      extfx: {
-        cols: ['Nom', 'Retour', 'Envoi', 'Délai de compensation'],
-        rows: [['Comp Alpha (externe)', 'IN 5 / IN 6', 'OUT 9 / OUT 10', '0,00 ms'],
-               ['EQ Pultec (externe)', 'IN 7 / IN 8', 'OUT 11 / OUT 12', '1,45 ms']]
-      },
-      extinstr: {
-        cols: ['Nom', 'Sortie', 'Entrée', 'État'],
-        rows: [['Alpha Synth (externe)', 'OUT 13', 'IN 9', 'Non connecté'],
-               ['Nord Lead (externe)', 'OUT 15 / OUT 16', 'IN 10', 'Connecté']]
-      },
-      studio: {
-        cols: ['Nom', 'Type', 'Ports', 'État'],
-        rows: [['Monitor A', 'Monitor', 'OUT 17 / OUT 18', 'Actif'], ['Monitor B', 'Monitor', 'OUT 19 / OUT 20', 'Actif'],
-               ['Phones 1', 'Phones', 'OUT 21 / OUT 22', 'Actif'], ['Studio 1', 'Studio', 'OUT 23 / OUT 24', 'Actif'],
-               ['Talkback', 'Talkback', 'IN 11', 'Actif']]
-      }
-    };
+    /* AUDIT v6 — Connexions VST RÉELLES : cette fenêtre lit la carte son
+       réellement active (pilote, nom, fréquence, tampon, latences et noms de
+       canaux publiés par le moteur), les bus réels du projet dont le routage
+       est modifiable (setBusRouting) et renommable (setBus), les sorties MIDI
+       réellement ouvertes (setMidiOutputDevice) et les chemins d'écoute du
+       Control Room avec les niveaux vraiment appliqués au mix (setControlRoom).
+       Ce qui n'a aucun code dans le moteur — FX externes, presets de
+       configuration, compensation de délai externe, renommage des ports
+       physiques, ajout/suppression de bus — est annoncé comme non implémenté
+       au lieu d'être simulé. */
+    const CTX = 'Connexions VST';
+    const st = { tab: 'sorties', allPorts: false, sel: 0 };
     const NAMES = { entrees: 'Entrées', sorties: 'Sorties', groupfx: 'Group/FX', extfx: 'FX externes',
       extinstr: 'Instruments externes', studio: 'Studio' };
     const TABS = Object.keys(NAMES).map((k) => [k, NAMES[k]]);
-    const EXTRA = { entrees: ['Nom', 'Périphérique audio', 'Ports', 'Renommer'],
-      extfx: ['Nom', 'Retour', 'Envoi', 'Délai de compensation'] };
-    const st = { tab: 'sorties', allPorts: false, delay: true, preset: 'Alpha — 2 entrées / 2 sorties' };
-    const PRESETS = ['Alpha — 2 entrées / 2 sorties', 'Alpha — 8 entrées / 8 sorties', 'Surround 5.1', 'Studio (Monitor + casque + talkback)'];
+    const s = () => deviceState();
+    const dev = () => (s().audioDevices || {});
+    const cur = () => (dev().current || {});
+    const devName = () => String(cur().name || dev().outputDeviceName || 'aucune carte son active');
+    const devType = () => String(cur().typeName || dev().currentType || 'pilote système');
+    const rate = () => Number(cur().sampleRate || dev().sampleRate || 48000);
+    const buf = () => Number(cur().bufferSize || dev().bufferSize || 256);
+    const lat = (n) => (1000 * Number(n || 0) / Math.max(8000, rate())).toFixed(2).replace('.', ',') + ' ms';
+    const inNames = () => (Array.isArray(cur().inputChannelNames) ? cur().inputChannelNames : []);
+    const outNames = () => (Array.isArray(cur().outputChannelNames) ? cur().outputChannelNames : []);
+    const actIn = () => Number(cur().activeInputChannels || 0);
+    const actOut = () => Number(cur().activeOutputChannels || 0);
+    const buses = () => (Array.isArray(s().buses) ? s().buses : []);
+    const crs = () => (s().controlRoom || {});
+    const midi = () => (s().midiDevices || {});
+    const mmc = () => (s().mmc || {});
+    const db = (v) => ((Number(v) < 0 ? '\u2212' : '+') + Math.abs(Number(v) || 0).toFixed(1).replace('.', ','));
+    const pair = (i) => {
+      const n = outNames();
+      const a = n[i] || ('canal ' + (i + 1));
+      const b = n[i + 1] || ('canal ' + (i + 2));
+      return a + ' / ' + b;
+    };
+    const MONS = [['MAIN', 'Sortie principale', 'monitorDb'], ['A', 'MON A', 'monADb'], ['B', 'MON B', 'monBDb'],
+      ['C', 'MON C', 'monCDb'], ['PH', 'Casque', 'phonesDb']];
 
+    function chanTable(names, active) {
+      const rows = names.map((n, i) => ({ n: n, on: i < active })).filter((r) => st.allPorts || r.on);
+      if (!rows.length)
+        return '<table class="conn-table"><thead><tr><th>Canal</th><th>Périphérique réel</th><th>État</th></tr></thead>' +
+          '<tbody><tr><td colspan="3">Aucun canal publié par le pilote actif.</td></tr></tbody></table>';
+      return '<table class="conn-table"><thead><tr><th>Nom réel du canal (pilote)</th><th>Périphérique</th>' +
+        '<th>État</th></tr></thead><tbody>' +
+        rows.map((r) => '<tr' + (r.on ? '' : ' class="tr-off"') + '><td class="nm bus">' + esc(r.n) + '</td>' +
+          '<td>' + esc(devName()) + '</td><td>' + (r.on ? 'actif' : 'inactif') + '</td></tr>').join('') +
+        '</tbody></table>';
+    }
     function table(k) {
-      const t = C[k];
-      return '<table class="conn-table"><thead><tr>' + t.cols.map((c) => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>' +
-        t.rows.map((r) => '<tr>' + r.map((c, i) => '<td' + (i === 0 ? ' class="nm bus"' : (i === 2 ? ' class="port"' : '')) + '>' + c + '</td>').join('') +
-        '<td>' + (k === 'entrees' ? '<button class="w-btn" data-crnm="1" style="height:14px;padding:0 5px">Renommer</button>'
-          : (k === 'sorties' ? '<span class="w-lbl">' + (r[0].indexOf('Stéréo') >= 0 ? 'Défaut' : '—') + '</span>' : '')) + '</td></tr>').join('') +
-        (st.allPorts && k === 'extinstr' ? '<tr class="tr-off"><td class="nm bus">Nord Lead · MIDI</td><td class="port">OUT 17 / OUT 18</td><td class="port">IN 12</td><td>Port inactif</td></tr>' : '') +
+      if (k === 'entrees')
+        return chanTable(inNames(), actIn()) +
+          '<div class="conn-note">Les noms proviennent du pilote actif. Le renommage des ports physiques n’est pas ' +
+          'implémenté : le moteur n’écrit pas dans les pilotes.</div>';
+      if (k === 'sorties')
+        return chanTable(outNames(), actOut()) +
+          '<div class="conn-note">Sortie réellement utilisée par le moteur : la paire stéréo maître ' +
+          (actOut() >= 2 ? '(' + esc(pair(0)) + ')' : '(aucune sortie active)') +
+          '. Aucun bus surround ni sortie multicanal supplémentaire n’est implémenté.</div>';
+      if (k === 'groupfx') {
+        const L = buses();
+        return '<table class="conn-table"><thead><tr><th>Bus réel du projet</th><th>Volume</th><th>Pan</th>' +
+          '<th>État</th><th>Sortie (cliquer pour réaffecter)</th></tr></thead><tbody>' +
+          (L.length ? L.map((b, i) => '<tr data-cbus="' + i + '"' + (i === st.sel ? ' class="sel"' : '') + '>' +
+            '<td class="nm bus">' + esc(String(b.name || ('Bus ' + (i + 1)))) + '</td>' +
+            '<td class="port">' + db(b.volumeDb) + ' dB</td>' +
+            '<td class="port">' + Number(b.pan || 0).toFixed(2).replace('.', ',') + '</td>' +
+            '<td>' + (b.mute ? 'muet' : (b.solo ? 'solo' : 'actif')) + '</td>' +
+            '<td><button class="w-btn" data-croute="' + i + '" style="height:14px;padding:0 5px">' +
+              esc(String(b.outputDevice || 'Sortie principale')) + ' · ' + esc(pair(Number(b.outputChannel || 0))) +
+              '</button></td></tr>').join('')
+            : '<tr><td colspan="5">Aucun bus dans le projet.</td></tr>') +
+          '</tbody></table>' +
+          '<div class="conn-note">Les ' + L.length + ' bus sont fixes (aucun ajout/suppression dans le moteur) ; leur ' +
+          'routage de sortie et leur nom sont réellement modifiables.</div>';
+      }
+      if (k === 'extfx')
+        return '<table class="conn-table"><thead><tr><th>Fonction</th><th>État réel</th></tr></thead><tbody>' +
+          [['Envoi vers un processeur externe', 'non implémenté'], ['Retour physique avec compensation de délai', 'non implémenté'],
+           ['Mesure du délai aller-retour', 'non implémentée']].map((r) =>
+            '<tr class="tr-off"><td class="nm bus">' + r[0] + '</td><td>' + r[1] + '</td></tr>').join('') +
+          '</tbody></table>' +
+          '<div class="conn-note">FX externes : NON IMPLÉMENTÉ — le moteur ne crée ni envoi ni retour matériel, et ne ' +
+          'mesure aucun délai aller-retour. Rien n’est routé par cette page.</div>';
+      if (k === 'extinstr') {
+        const outs = Array.isArray(midi().outputs) ? midi().outputs : [];
+        const open = String(mmc().outputName || '');
+        return '<table class="conn-table"><thead><tr><th>Sortie MIDI réelle</th><th>État</th>' +
+          '<th>Messages transmis</th><th>Ouvrir / fermer</th></tr></thead><tbody>' +
+          (outs.length ? outs.map((n, i) => '<tr' + (String(n) === open ? ' class="sel"' : '') + '>' +
+            '<td class="nm bus">' + esc(String(n)) + '</td>' +
+            '<td>' + (String(n) === open ? 'ouverte' : 'fermée') + '</td>' +
+            '<td class="port">' + (String(n) === open ? (mmc().messagesSent || 0) + ' MMC · ' + (mmc().midiMessagesSent || 0) + ' MIDI' : '—') + '</td>' +
+            '<td><button class="w-btn" data-cmidi="' + i + '" style="height:14px;padding:0 5px">' +
+              (String(n) === open ? 'Fermer' : 'Ouvrir') + '</button></td></tr>').join('')
+            : '<tr><td colspan="4">Aucune sortie MIDI détectée sur ce système.</td></tr>') +
+          '</tbody></table>' +
+          '<div class="conn-note">Le retour audio d’un instrument externe passe réellement par les entrées de la carte ' +
+          '(' + actIn() + ' entrée(s) active(s)). La sortie MIDI est ouverte par le moteur : les octets sont écrits sur ' +
+          'le périphérique.</div>';
+      }
+      // studio : chemins d'écoute RÉELS du Control Room
+      return '<table class="conn-table"><thead><tr><th>Chemin d’écoute</th><th>Niveau réel appliqué</th>' +
+        '<th>État</th><th>Écouter</th></tr></thead><tbody>' +
+        MONS.map((m) => {
+          const on = String(crs().activeMonitor || 'MAIN') === m[0];
+          return '<tr' + (on ? ' class="sel"' : '') + '><td class="nm bus">' + m[1] + '</td>' +
+            '<td class="port">' + db(crs()[m[2]]) + ' dB</td>' +
+            '<td>' + (on ? 'actif' : 'disponible') + '</td>' +
+            '<td><button class="w-btn" data-cmon="' + m[0] + '" style="height:14px;padding:0 5px">' +
+              (on ? 'En cours' : 'Écouter') + '</button></td></tr>';
+        }).join('') +
+        '<tr><td class="nm bus">Dim</td><td class="port">' + db(crs().dimDb) + ' dB</td>' +
+        '<td>' + (crs().dim ? 'engagé' : 'libre') + '</td><td>—</td></tr>' +
+        '<tr><td class="nm bus">Talkback (ducking)</td><td class="port">' + db(crs().talkDb) + ' dB</td>' +
+        '<td>' + (crs().talkback ? 'engagé' : 'libre') + '</td><td>—</td></tr>' +
         '</tbody></table>' +
-        (k === 'studio' ? '<div class="conn-note">Le Studio est configuré ici (Monitor A/B, casque, Studio 1, Talkback) et piloté par le Mixer Control Room (F12).</div>' : '');
+        '<div class="conn-note">Ces niveaux sont réellement appliqués au chemin d’écoute par le moteur (gain maître = ' +
+        'master + monitor + niveau du chemin actif + Dim + ducking Talkback). Ils sortent tous sur la même paire ' +
+        'physique : il n’y a pas de sorties Monitor dédiées.</div>';
     }
     function detail() {
-      const t = C[st.tab];
-      const r = t.rows[0] || [];
-      const chans = st.tab === 'sorties' && r[0] && r[0].indexOf('5.1') >= 0
-        ? ['L', 'R', 'C', 'LFE', 'Ls', 'Rs'] : ['L', 'R'];
-      return '<div class="cd-h">Bus sélectionné <b>' + (r[0] || '—') + '</b>' +
-        '<span style="flex:1"></span><span>' + (NAMES[st.tab]) + '</span></div>' +
+      const d = dev();
+      const lvl = Number(s().masterLevelL || 0);
+      return '<div class="cd-h">Périphérique réel <b>' + esc(devName()) + '</b>' +
+        '<span style="flex:1"></span><span>' + NAMES[st.tab] + '</span></div>' +
         '<div class="cd-grid">' +
-        '<div class="cd-row"><span>Configuration</span><b>' + (r[1] || '—') + '</b></div>' +
-        '<div class="cd-row"><span>Périphérique</span><b>' + DEV + '</b></div>' +
-        '<div class="cd-row"><span>Ports</span><b>' + (r[2] || '—') + '</b></div>' +
-        '<div class="cd-row"><span>Latence d’entrée/sortie</span><b>6,20 ms</b></div>' +
+        '<div class="cd-row"><span>Pilote</span><b>' + esc(devType()) + '</b></div>' +
+        '<div class="cd-row"><span>Fréquence réelle</span><b>' + Math.round(rate()).toLocaleString('fr-FR') + ' Hz</b></div>' +
+        '<div class="cd-row"><span>Tampon réel</span><b>' + buf() + ' échantillons</b></div>' +
+        '<div class="cd-row"><span>Latence entrée / sortie</span><b>' + lat(cur().inputLatencySamples) + ' / ' +
+          lat(cur().outputLatencySamples) + '</b></div>' +
+        '<div class="cd-row"><span>Canaux actifs</span><b>' + actIn() + ' in · ' + actOut() + ' out</b></div>' +
+        '<div class="cd-row"><span>ASIO disponible</span><b>' + (d.asioAvailable ? 'oui' : 'non') + '</b></div>' +
         '<div class="cd-chan">' +
-        chans.map((c, i) => '<div class="cd-ch"><span class="cd-cn">' + c + '</span>' +
-          '<div class="cd-mtr"><i style="height:' + (28 + (i * 17) % 60) + '%"></i></div>' +
-          '<span class="cd-db">−' + (4 + (i * 5) % 18) + ',0</span></div>').join('') +
+        ['L', 'R'].map((c) => '<div class="cd-ch"><span class="cd-cn">' + c + '</span>' +
+          '<div class="cd-mtr"><i style="height:' + Math.max(0, Math.min(100, lvl * 100)).toFixed(0) + '%"></i></div>' +
+          '<span class="cd-db">' + (lvl > 0.0005 ? db(20 * Math.log10(lvl)) : '−inf') + '</span></div>').join('') +
         '</div>' +
-        '<div class="cd-foot">Canaux : <b>' + chans.length + '</b> · Comp. d’entrée : <b>0,00 ms</b> · Comp. de sortie : <b>6,20 ms</b>' +
-        ' · <b>' + (st.delay ? 'compensation de délai active' : 'compensation de délai désactivée') + '</b></div>' +
+        '<div class="cd-foot">Bus : <b>' + buses().length + '</b> · Pistes : <b>' + ((s().tracks || []).length) + '</b>' +
+        ' · Erreur pilote : <b>' + esc(String(d.error || 'aucune')) + '</b>' +
+        ' · <b>mesures lues du moteur</b></div>' +
         '</div>';
     }
 
     const html =
       '<div class="w-toolbar">' +
-      '<span class="w-lbl">Preset</span><button class="w-btn" data-connpreset="1">' + st.preset + ' ▾</button>' +
+      '<span class="w-lbl">Configuration</span><button class="w-btn" data-connpreset="1">Réelle (pilote actif) ▾</button>' +
       '<span class="w-sep"></span>' +
-      '<button class="w-btn" data-conntog="allports" title="Afficher les ports désactivés dans la page Périphériques">Ports inactifs</button>' +
-      '<button class="w-btn on" data-conntog="delay" title="Retarder la lecture pour compenser les convertisseurs externes">Compensation de délai</button>' +
-      '<span style="flex:1"></span><span class="w-lbl">' + DEV + ' · 48 000 Hz · 256 échantillons</span>' +
+      '<button class="w-btn" data-conntog="allports" title="Afficher aussi les canaux inactifs du pilote">Ports inactifs</button>' +
+      '<button class="w-btn" data-conntog="delay" title="Non implémenté">Compensation de délai</button>' +
+      '<span style="flex:1"></span><span class="w-lbl" data-connhead>—</span>' +
       '</div>' +
       '<div class="conn-tabs">' +
       TABS.map((t) => '<button class="cs-tab' + (t[0] === st.tab ? ' on' : '') + '" data-conn="' + t[0] + '">' + t[1] + '</button>').join('') +
@@ -3339,15 +3433,15 @@
       '<button class="w-btn" data-conna="add">Ajouter un bus</button>' +
       '<button class="w-btn" data-conna="addext">Ajouter un bus externe</button>' +
       '<button class="w-btn" data-conna="remove">Supprimer le bus</button>' +
-      '<button class="w-btn" data-conna="rename">Renommer</button>' +
+      '<button class="w-btn" data-conna="rename">Renommer le bus</button>' +
       '<span style="flex:1"></span>' +
-      '<button class="w-btn" data-conna="check" title="Rechercher les erreurs de routage">Vérifier le routage…</button>' +
-      '<button class="w-btn" data-conna="applysynch">Sync ASIO</button>' +
+      '<button class="w-btn" data-conna="check" title="Contrôle réel du routage publié par le moteur">Vérifier le routage…</button>' +
+      '<button class="w-btn" data-conna="applysynch">Panneau du pilote</button>' +
       '</div></div>' +
       '<div class="aw-foot"><span>Connexions VST — F4</span><span style="flex:1"></span>' +
-      '<span>Entrées · Sorties · Group/FX · FX externes · Instruments externes · Studio</span></div>';
+      '<span data-connfoot>—</span></div>';
     return {
-      title: 'Connexions VST <em>· VST Connections</em>',
+      title: 'Connexions VST <em>· périphérique et routage réels</em>',
       ac: '#4f7188',
       html,
       after(body) {
@@ -3355,36 +3449,51 @@
           $('[data-connbody]', body).innerHTML = table(st.tab);
           const d = $('[data-conndetail]', body);
           if (d) d.innerHTML = detail();
+          const h = $('[data-connhead]', body);
+          if (h) h.textContent = devName() + ' · ' + Math.round(rate()).toLocaleString('fr-FR') + ' Hz · ' +
+            buf() + ' échantillons · ' + lat(cur().outputLatencySamples);
+          const f = $('[data-connfoot]', body);
+          if (f) f.textContent = actIn() + ' entrée(s) · ' + actOut() + ' sortie(s) · ' + buses().length +
+            ' bus · ' + ((midi().outputs || []).length) + ' sortie(s) MIDI';
           bindTable();
         };
         function bindTable() {
           $$('.conn-table tbody tr', body).forEach((tr) => tr.addEventListener('click', () => {
             $$('.conn-table tbody tr', body).forEach((x) => x.classList.toggle('sel', x === tr));
           }));
-          $$('[data-crnm]', body).forEach((b) => b.addEventListener('click', (e) => {
+          $$('[data-cbus]', body).forEach((tr) => tr.addEventListener('click', () => { st.sel = +tr.dataset.cbus; }));
+          /* Réaffectation RÉELLE de la sortie d'un bus (paire suivante du pilote). */
+          $$('[data-croute]', body).forEach((b) => b.addEventListener('click', (e) => {
             e.stopPropagation();
-            const tr = b.closest('tr');
-            const cell = tr.querySelector('td.nm');
-            const old = cell.textContent;
-            cell.innerHTML = '<input class="w-input" value="' + old + '" style="width:120px;height:14px;font-size:8px">';
-            const inp = cell.querySelector('input');
-            inp.focus(); inp.select();
-            let closed = false;
-            const done = (ok) => {
-              if (closed) return;
-              closed = true;
-              const v = ok && inp.value.trim() ? inp.value.trim() : old;
-              cell.textContent = v;
-              if (v !== old) A.showToast('Bus renommé : « ' + old + ' » → « ' + v + ' ».', 'Connexions VST');
-            };
-            inp.addEventListener('keydown', (ev) => {
-              if (ev.key === 'Enter') done(true);
-              if (ev.key === 'Escape') done(false);
-            });
-            inp.addEventListener('blur', () => done(true));
+            const i = +b.dataset.croute;
+            const bus = buses()[i];
+            if (!bus) return;
+            const maxPair = Math.max(0, actOut() - 2);
+            if (maxPair <= 0) {
+              A.showToast('Aucune paire de sorties disponible sur le pilote actif : routage impossible.', CTX);
+              return;
+            }
+            const nextCh = (Number(bus.outputChannel || 0) + 2) > maxPair ? 0 : (Number(bus.outputChannel || 0) + 2);
+            nativeCheckedSay('setBusRouting', { index: i, outputChannel: nextCh, outputDevice: devName() },
+              'Routage du bus', CTX).then((r) => { if (r.ok) redraw(); });
+          }));
+          /* Ouverture RÉELLE d'une sortie MIDI (octets écrits par le moteur). */
+          $$('[data-cmidi]', body).forEach((b) => b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const outs = Array.isArray(midi().outputs) ? midi().outputs : [];
+            const name = outs[+b.dataset.cmidi];
+            if (!name) return;
+            const next = String(mmc().outputName || '') !== String(name);
+            nativeCheckedSay('setMidiOutputDevice', { name: String(name), enabled: next },
+              next ? 'Sortie MIDI ouverte' : 'Sortie MIDI fermée', CTX).then((r) => { if (r.ok) redraw(); });
+          }));
+          /* Chemin d'écoute RÉEL appliqué au mix. */
+          $$('[data-cmon]', body).forEach((b) => b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            nativeCheckedSay('setControlRoom', { activeMonitor: b.dataset.cmon }, 'Chemin d’écoute', CTX)
+              .then((r) => { if (r.ok) redraw(); });
           }));
         }
-        bindTable();
         $$('[data-conn]', body).forEach((b) => b.addEventListener('click', () => {
           st.tab = b.dataset.conn;
           $$('[data-conn]', body).forEach((x) => x.classList.toggle('on', x === b));
@@ -3392,29 +3501,68 @@
         }));
         $$('[data-conntog]', body).forEach((b) => b.addEventListener('click', () => {
           const k = b.dataset.conntog;
-          st[k] = !st[k];
-          b.classList.toggle('on', st[k]);
-          if (k === 'allports') redraw();
-          A.showToast((k === 'allports' ? 'Ports désactivés affichés : ' : 'Compensation de délai : ') + (st[k] ? 'oui' : 'non'), 'Connexions VST');
+          if (k === 'delay') {
+            A.showToast('Compensation de délai externe : non implémentée — le moteur publie les latences réelles du ' +
+              'pilote (' + lat(cur().inputLatencySamples) + ' en entrée, ' + lat(cur().outputLatencySamples) +
+              ' en sortie) mais ne retarde aucune lecture pour un convertisseur externe.', CTX);
+            return;
+          }
+          st.allPorts = !st.allPorts;
+          b.classList.toggle('on', st.allPorts);
+          redraw();
         }));
         $('[data-connpreset]', body).addEventListener('click', () => {
-          const i = PRESETS.indexOf(st.preset);
-          st.preset = PRESETS[(i + 1) % PRESETS.length];
-          $('[data-connpreset]', body).textContent = st.preset + ' ▾';
-          A.showToast('Configuration de bus chargée : « ' + st.preset + ' ». Les bus existants sont conservés, les manquants sont créés.', 'Connexions VST');
+          const d = dev();
+          A.showToast('Presets de configuration : non implémentés. Configuration réelle active : ' + devType() +
+            ' · ' + esc(devName()) + ' · ' + Math.round(rate()) + ' Hz · ' + buf() + ' échantillons · ' +
+            actIn() + ' in / ' + actOut() + ' out' + (d.error ? ' · erreur pilote : ' + d.error : '') +
+            '. Changez-la dans « Configuration des périphériques ».', CTX);
         });
         $$('[data-conna]', body).forEach((b) => b.addEventListener('click', () => {
           const k = b.dataset.conna;
-          const MSG = {
-            add: 'Ajouter un bus : nom, configuration (mono, stéréo, 5.1), périphérique et ports.',
-            addext: 'Ajouter un bus externe : FX externe (envoi/retour) ou instrument externe (sortie/entrée MIDI).',
-            remove: 'Le bus sélectionné est supprimé après confirmation ; les canaux qui l’utilisent sont déconnectés.',
-            rename: 'Renommer le bus sélectionné (ou double-clic sur son nom).',
-            check: 'Vérification du routage : aucun conflit de port détecté sur le périphérique audio actif.',
-            applysynch: 'Synchronisation ASIO appliquée : ' + DEV + ' maître d’horloge, 48 000 Hz.'
-          };
-          A.showToast(MSG[k] || '', 'Connexions VST');
+          if (k === 'rename') {
+            const bus = buses()[st.sel];
+            if (!bus) { A.showToast('Aucun bus sélectionné dans l’onglet Group/FX.', CTX); return; }
+            const nom = String(bus.name || ('Bus ' + (st.sel + 1))) + ' (renommé)';
+            nativeCheckedSay('setBus', { index: st.sel, field: 'name', value: nom }, 'Bus renommé', CTX)
+              .then((r) => { if (r.ok) redraw(); });
+            return;
+          }
+          if (k === 'check') {
+            /* Contrôle RÉEL du routage publié : chaque piste doit viser un bus
+               existant et chaque bus une paire de sorties existante. */
+            const L = buses();
+            const tracks = s().tracks || [];
+            const badTrack = tracks.filter((t) => Number(t.bus || 0) >= L.length).length;
+            const maxPair = Math.max(0, actOut() - 2);
+            const badBus = L.filter((b) => Number(b.outputChannel || 0) > maxPair).length;
+            if (!badTrack && !badBus)
+              A.showToast('Routage vérifié sur l’état réel du moteur : ' + tracks.length + ' piste(s) vers ' +
+                L.length + ' bus, ' + L.length + ' bus vers des sorties existantes (' + actOut() +
+                ' canaux actifs). Aucun conflit.', CTX);
+            else
+              A.showToast('Routage incohérent détecté : ' + badTrack + ' piste(s) visent un bus inexistant, ' +
+                badBus + ' bus visent une sortie hors des ' + actOut() + ' canaux actifs.', CTX);
+            return;
+          }
+          if (k === 'applysynch') {
+            A.showToast('Panneau du pilote : ' + (cur().hasControlPanel ? 'le pilote expose un panneau de contrôle, ' +
+              'ouvrable depuis « Configuration des périphériques ».' : 'ce pilote n’expose aucun panneau de contrôle.') +
+              ' Synchronisation ASIO externe : non implémentée.', CTX);
+            return;
+          }
+          A.showToast(k === 'add'
+            ? 'Ajouter un bus : non implémenté — le moteur comporte ' + buses().length + ' bus fixes (volume, pan, ' +
+              'mute, routage et nom réels).'
+            : 'Bus externe (FX ou instrument) : non implémenté — aucun envoi/retour matériel dans le moteur.', CTX);
         }));
+        redraw();
+        let guard = 0;
+        const poll = setInterval(() => {
+          if (!document.body.contains(body) || guard++ > 900) { clearInterval(poll); return; }
+          redraw();
+        }, 1000);
+        void poll;
       }
     };
   }
@@ -3560,123 +3708,113 @@
      HISTORIQUE
      ===================================================================== */
   function buildHistory() {
-    const st = {
-      type: 'Tous', q: '', showOff: true, sel: 0,
-      list: [
-        { n: 1, op: 'Fondu entrant', type: 'Fondu', target: 'Voix lead-01', par: '0,500 s · linéaire', on: true },
-        { n: 2, op: 'Détection des silences', type: 'Traitement', target: 'Ambiance salle', par: 'Seuil -42 dB', on: true },
-        { n: 3, op: 'Normalisation', type: 'Process', target: 'Voix lead-01', par: '-1,0 dB', on: true },
-        { n: 4, op: 'Couper', type: 'Éditeur d’échantillons', target: 'Perc loop', par: '2 417 – 8 990 éch.', on: true },
-        { n: 5, op: 'Gain (+2,5 dB)', type: 'Traitement', target: 'Ambiance salle', par: 'Sélection entière', on: false },
-        { n: 6, op: 'Réverb Space', type: 'Effet inséré', target: 'Voix lead-01', par: 'Preset Hall · 38 %', on: true }
-      ]
-    };
-    const TYPES = ['Tous', 'Fondu', 'Traitement', 'Process', 'Éditeur d’échantillons', 'Effet inséré'];
+    /* AUDIT v6 — Historique RÉEL des traitements : chaque ligne provient du
+       journal du moteur (commande réellement exécutée, horodatée, avec son
+       résultat confirmé et la piste concernée). Aucune opération inventée, et
+       l'export écrit un vrai fichier via le sélecteur Windows natif. */
+    const CTX = 'Traitements hors ligne';
+    const st = { type: 'Tous', q: '', sel: -1, rows: [] };
+    const TYPES = ['Tous', 'Traitements hors ligne', 'Automatisation', 'Échecs'];
+    const rows = () => (Array.isArray(st.rows) ? st.rows : []);
+    const pull = () => nativeSend('getProcessLog', { limit: 200 });
     function vis() {
-      return st.list.filter((o) => (st.type === 'Tous' || o.type === st.type) &&
-        (st.showOff || o.on) &&
-        (!st.q || (o.op + ' ' + o.target + ' ' + o.par).toLowerCase().indexOf(st.q.toLowerCase()) >= 0));
+      const q = st.q.toLowerCase();
+      return rows().filter((o) => {
+        if (st.type === 'Traitements hors ligne' && !o.offline) return false;
+        if (st.type === 'Automatisation' && !o.automation) return false;
+        if (st.type === 'Échecs' && o.ok) return false;
+        if (q && (String(o.command) + ' ' + String(o.track) + ' ' + String(o.detail)).toLowerCase().indexOf(q) < 0) return false;
+        return true;
+      });
     }
     function body_html() {
       const L = vis();
-      if (!L.length) return '<tr><td colspan="6" class="empty-cell">Aucun traitement ne correspond au filtre.</td></tr>';
-      return L.map((o, i) => '<tr' + (i === st.sel ? ' class="sel"' : '') + ' data-ho="' + o.n + '">' +
-        '<td>' + o.n + '</td><td class="nm">' + esc(o.op) + '</td><td>' + esc(o.type) + '</td>' +
-        '<td>' + esc(o.target) + '</td><td>' + esc(o.par) + '</td>' +
-        '<td><span class="hist-state ' + (o.on ? 'on' : 'off') + '">' + (o.on ? 'Actif' : 'Désactivé') + '</span></td></tr>').join('');
+      if (!L.length)
+        return '<tr><td colspan="6" class="empty-cell">Journal vide : aucune commande enregistrée pour ce filtre. ' +
+          'Exécutez un traitement (fondu, détection de silences, automatisation…) pour voir des lignes réelles.</td></tr>';
+      return L.map((o, i) => '<tr' + (i === st.sel ? ' class="sel"' : '') + ' data-ho="' + i + '">' +
+        '<td>' + esc(String(o.when || '—')) + '</td>' +
+        '<td class="nm">' + esc(String(o.command || '—')) + '</td>' +
+        '<td>' + esc(String(o.track || '—')) + '</td>' +
+        '<td>' + Number(o.bars || 1).toFixed(3).replace('.', ',') + '</td>' +
+        '<td><span class="hist-state ' + (o.ok ? 'on' : 'off') + '">' + (o.ok ? 'Réussi' : 'Échec') + '</span></td>' +
+        '<td>' + esc(String(o.detail || '—')) + '</td></tr>').join('');
     }
     const html =
       '<div class="w-toolbar">' +
-      '<span class="w-lbl" style="white-space:nowrap">Traitements appliqués au clip</span>' +
+      '<span class="w-lbl" style="white-space:nowrap">Journal réel du moteur</span>' +
       '<span class="w-sep"></span>' +
-      '<span class="w-lbl">Type</span><button class="w-btn" data-htype="1">' + st.type + ' ▾</button>' +
+      '<span class="w-lbl">Filtre</span><button class="w-btn" data-htype="1">Tous ▾</button>' +
       '<input class="w-input" data-hq placeholder="Filtrer…" style="width:104px" spellcheck="false">' +
-      '<span class="w-sep"></span>' +
-      '<label class="dlg-check" style="font-size:8px"><input type="checkbox" data-hshow checked> Afficher les désactivés</label>' +
       '<span style="flex:1"></span><span class="w-lbl" style="white-space:nowrap">Audio ▸ Historique des traitements hors ligne…</span>' +
       '</div>' +
       '<div class="w-scroll"><table class="mk-table hist-table"><thead><tr>' +
-      '<th style="width:7%">N°</th><th style="width:23%">Opération</th><th style="width:19%">Type</th><th style="width:17%">Cible</th>' +
-      '<th style="width:22%">Paramètres</th><th style="width:12%">État</th>' +
+      '<th style="width:9%">Heure</th><th style="width:19%">Commande</th><th style="width:16%">Piste</th>' +
+      '<th style="width:9%">Mesure</th><th style="width:11%">Résultat</th><th style="width:36%">Détail réel du moteur</th>' +
       '</tr></thead><tbody data-hbody>' + body_html() + '</tbody></table></div>' +
       '<div class="dlg-foot" style="justify-content:flex-start;gap:5px">' +
-      '<button class="w-btn" data-hact="mod">Modifier</button><button class="w-btn" data-hact="repl">Remplacer par…</button>' +
-      '<button class="w-btn" data-hact="tog">Désactiver</button><button class="w-btn" data-hact="del">Supprimer</button>' +
-      '<button class="w-btn" data-hact="all">Tout réactiver</button>' +
-      '<span style="flex:1"></span><button class="w-btn" data-hact="batch">Enregistrer comme traitement par lots</button>' +
-      '<button class="w-btn on" data-hact="close">Fermer</button>' +
+      '<button class="w-btn" data-hact="refresh">Actualiser</button>' +
+      '<button class="w-btn" data-hact="export">Exporter…</button>' +
+      '<button class="w-btn" data-hact="clear">Vider le journal</button>' +
+      '<span style="flex:1"></span><button class="w-btn on" data-hact="close">Fermer</button>' +
       '</div>' +
-      '<div class="aw-foot"><span>Historique des traitements hors ligne — <span data-hcount>' + st.list.length + '</span> opération(s)</span>' +
-      '<span style="flex:1"></span><span>Nuendo 4 ne possède pas de fenêtre d’annulation : Ctrl+Z reste la pile d’annulation</span></div>';
+      '<div class="aw-foot"><span>Journal du moteur — <span data-hcount>0</span> entrée(s) affichée(s) · ' +
+      '<span data-htotal>0</span> mémorisée(s)</span>' +
+      '<span style="flex:1"></span><span>Ctrl+Z reste la pile d’annulation du moteur (undo/redo réel)</span></div>';
     return {
-      title: 'Historique des traitements hors ligne <em>· Offline Process History</em>',
-      ac: '#5c6b7a',
-      html,
+      title: 'Historique des traitements <em>· journal réel</em>', ac: '#6f7d86', html,
       after(body) {
-        const cur = () => {
-          const tr = $('tbody tr.sel', body);
-          return tr ? st.list.filter((o) => String(o.n) === tr.dataset.ho)[0] : null;
-        };
-        function redraw() {
-          $('[data-hbody]', body).innerHTML = body_html();
-          $('[data-hcount]', body).textContent = st.list.length;
-          bind();
-        }
-        function bind() {
-          $$('tbody tr[data-ho]', body).forEach((tr) => tr.addEventListener('click', () => {
-            $$('tbody tr', body).forEach((x) => x.classList.remove('sel'));
-            tr.classList.add('sel');
-            const o = st.list.filter((x) => String(x.n) === tr.dataset.ho)[0];
-            const b = $('[data-hact="tog"]', body);
-            if (o && b) b.textContent = o.on ? 'Désactiver' : 'Activer';
+        const redraw = () => {
+          const tb = $('[data-hbody]', body); if (tb) tb.innerHTML = body_html();
+          const c = $('[data-hcount]', body); if (c) c.textContent = vis().length;
+          const t = $('[data-htotal]', body); if (t) t.textContent = deviceState().processLogCount || 0;
+          $$('[data-ho]', body).forEach((tr) => tr.addEventListener('click', () => {
+            st.sel = +tr.dataset.ho;
+            $$('[data-ho]', body).forEach((x) => x.classList.toggle('sel', x === tr));
           }));
-          const o = cur();
-          const b = $('[data-hact="tog"]', body);
-          if (b) b.textContent = o && !o.on ? 'Activer' : 'Désactiver';
-        }
-        bind();
+        };
+        const readRows = () => {
+          const r = deviceState().processLogResult;
+          if (Array.isArray(r)) st.rows = r;
+          else if (Array.isArray(deviceState().processLog)) st.rows = deviceState().processLog;
+          redraw();
+        };
+        pull(); readRows();
+        const q = $('[data-hq]', body);
+        if (q) q.addEventListener('input', () => { st.q = q.value.trim(); redraw(); });
+        /* Filtre du journal : cycle réel entre les quatre vues disponibles. */
+        const ty = $('[data-htype]', body);
+        if (ty) ty.addEventListener('click', () => {
+          st.type = TYPES[(TYPES.indexOf(st.type) + 1) % TYPES.length];
+          st.sel = -1;
+          ty.textContent = st.type + ' ▾';
+          redraw();
+        });
         $$('[data-hact]', body).forEach((b) => b.addEventListener('click', () => {
           const k = b.dataset.hact;
-          const o = cur();
-          if (k === 'close') { window.ALPHAWIN.close('history'); return; }
-          if (k === 'all') {
-            st.list.forEach((x) => { x.on = true; });
-            redraw(); A.showToast('Tous les traitements sont réactivés.', 'Traitements hors ligne'); return;
+          if (k === 'close') { close('history'); return; }
+          if (k === 'refresh') { pull(); setTimeout(readRows, 260); return; }
+          if (k === 'clear') {
+            nativeCheckedSay('clearProcessLog', {}, 'Journal vidé', CTX).then((r) => { if (r.ok) { st.rows = []; redraw(); } });
+            return;
           }
-          if (!o) { A.showToast('Sélectionnez d’abord une opération dans la liste.', 'Traitements hors ligne'); return; }
-          if (k === 'tog') {
-            o.on = !o.on; redraw();
-            A.showToast('« ' + o.op + ' » ' + (o.on ? 'réactivé' : 'désactivé') + '.', 'Traitements hors ligne'); return;
+          if (k === 'export') {
+            /* Export RÉEL : sélecteur natif puis écriture du fichier par le
+               moteur ; le chemin écrit est publié dans l'état. */
+            nativeCheckedSay('exportProcessLog', { automationOnly: st.type === 'Automatisation' },
+              'Export du journal demandé', CTX);
           }
-          if (k === 'del') {
-            st.list = st.list.filter((x) => x !== o); redraw();
-            A.showToast('« ' + o.op + ' » retiré de l’historique (Ctrl+Z pour annuler).', 'Traitements hors ligne'); return;
-          }
-          if (k === 'mod') {
-            A.showToast('« ' + o.op + " » : le dialogue d’origine s’ouvre avec les paramètres (« " + o.par + ' »).', 'Traitements hors ligne'); return;
-          }
-          if (k === 'repl') {
-            A.showToast('« ' + o.op + ' » : choisir un autre traitement pour le remplacer.', 'Traitements hors ligne'); return;
-          }
-          A.showToast('Historique exporté comme traitement par lots (interface).', 'Traitements hors ligne');
         }));
-        $('[data-htype]', body).addEventListener('click', (e) => {
-          st.type = TYPES[(TYPES.indexOf(st.type) + 1) % TYPES.length];
-          e.currentTarget.textContent = st.type + ' ▾';
-          st.sel = 0; redraw();
-        });
-        const Q = $('[data-hq]', body);
-        Q.addEventListener('input', () => { st.q = Q.value; st.sel = 0; redraw(); });
-        $('[data-hshow]', body).addEventListener('change', (e) => {
-          st.showOff = e.target.checked; st.sel = 0; redraw();
-        });
+        let guard = 0;
+        const poll = setInterval(() => {
+          if (!document.body.contains(body) || guard++ > 900) { clearInterval(poll); return; }
+          pull(); readRows();
+        }, 1500);
+        void poll;
       }
     };
   }
 
-  /* =====================================================================
-     RACCOURCIS CLAVIER
-     ===================================================================== */
   function buildShortcuts() {
     const groups = [
       ['Transport', [['Lecture / Pause', 'Espace'], ['Arrêt', '0'], ['Enregistrement', '*'], ['Cycle', '/'], ['Métronome', 'C'], ['Début / Fin', 'Début / Fin']]],

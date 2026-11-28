@@ -928,6 +928,7 @@ public:
         audioCallback.attachAnalytics (&masterRing, &performance, &diskBytesCounter);
         if (recorder != nullptr) recorder->attachDiskCounter (&diskBytesCounter);
         refreshMidiInputs();
+        loadMidiOutputPref();       // réouvre réellement la sortie MIDI mémorisée (MMC)
         loadKnownPlugins();
         core.resetTo (alpha::ProjectState(), "État initial");
     }
@@ -1023,23 +1024,46 @@ public:
         markDirty();
         lastStatus = TR ("Nouveau projet créé.");
     }
+    /* AUDIT v6 — niveau RÉEL du chemin d'écoute (Control Room) :
+       master + monitor + niveau du monitor actif (MAIN/A/B/C/PH) + Dim
+       (atténuation configurable) + ducking Talkback de 20 dB. */
+    double monitorGainDb() const
+    {
+        const auto& cr = core.state.controlRoom;
+        double db = core.state.masterDb + cr.monitorDb;
+        if (cr.activeMonitor == "A") db += cr.monADb;
+        else if (cr.activeMonitor == "B") db += cr.monBDb;
+        else if (cr.activeMonitor == "C") db += cr.monCDb;
+        else if (cr.activeMonitor == "PH") db += cr.phonesDb;
+        if (cr.dim) db += cr.dimDb;
+        if (cr.talkback) db += jlimit (-60.0, 0.0, cr.talkDb);   // ducking réel du mix pendant le talkback
+        return jlimit (-120.0, 24.0, db);
+    }
+
     void refreshMix()
     {
         const double rate = sr();
         bool anySolo = false;
         for (auto& t : tracks) anySolo = anySolo || t->solo;
+        /* AUDIT v6 — « Listen » réel : l'écoute isole la piste sélectionnée dans le
+           chemin d'écoute sans modifier l'état solo/mute des pistes. */
+        const bool listen = core.state.controlRoom.listen;
+        const int listenIndex = core.state.selectedTrack;
+        int trackIndex = 0;
         for (auto& t : tracks)
         {
             if (t->fader != nullptr)
             {
                 t->fader->gain.store ((float) Decibels::decibelsToGain (t->volDb + t->sendDb, -60.0f));
                 t->fader->pan.store (t->pan);
-                t->fader->audible.store (! t->mute && (! anySolo || t->solo));
+                const bool listenOk = (! listen) || trackIndex == listenIndex;
+                t->fader->audible.store (listenOk && ! t->mute && (! anySolo || t->solo));
                 t->fader->setMono (false);
                 t->fader->setFx (t->fx, rate);
                 t->fader->setAutomation (t->automation);
             }
             if (t->source != nullptr) t->source->setMidiNotes (t->midiNotes);
+            ++trackIndex;
         }
         for (auto& b : buses)
         {
@@ -1050,8 +1074,7 @@ public:
         }
         if (master != nullptr)
         {
-            const double dim = core.state.controlRoom.dim ? -20.0 : 0.0;
-            master->gain.store ((float) std::pow (10.0, (core.state.masterDb + core.state.controlRoom.monitorDb + dim) / 20.0));
+            master->gain.store ((float) std::pow (10.0, monitorGainDb() / 20.0));
             master->setMono (core.state.controlRoom.mono);
         }
     }
@@ -2086,6 +2109,23 @@ public:
         out["plugins"] = list;
         out["count"] = alpha::JsonValue (static_cast<int> (types.size()));
         out["formats"] = alpha::JsonValue (pluginFormats.getNumFormats());
+        /* Codecs audio RÉELLEMENT enregistrés dans le moteur (lecture/écriture
+           des fichiers) — la fenêtre « Informations sur les greffons » les
+           affiche au lieu d'une liste figée. */
+        alpha::JsonValue codecs (alpha::JsonValue::Type::Array);
+        for (int i = 0; i < basicFormats.getNumKnownFormats(); ++i)
+            if (auto* c = basicFormats.getKnownFormat (i))
+            {
+                alpha::JsonValue e (alpha::JsonValue::Type::Object);
+                e["name"] = alpha::JsonValue (c->getFormatName().toStdString());
+                e["extensions"] = alpha::JsonValue (c->getFileExtensions().joinIntoString (" ").toStdString());
+                String depths;
+                for (int d : c->getPossibleBitDepths()) depths << String (d) << " ";
+                e["bitDepths"] = alpha::JsonValue (depths.trim().toStdString());
+                codecs.array.push_back (e);
+            }
+        out["codecs"] = codecs;
+        out["codecCount"] = alpha::JsonValue ((double) basicFormats.getNumKnownFormats());
         alpha::JsonValue folders (alpha::JsonValue::Type::Array);
         for (int i = 0; i < pluginSearchPaths().getNumPaths(); ++i)
             folders.array.push_back (alpha::JsonValue (pluginSearchPaths()[i].getFullPathName().toStdString()));
@@ -2480,6 +2520,8 @@ public:
         for (const auto& d : MidiOutput::getAvailableDevices())
             outputs.array.push_back (alpha::JsonValue (d.name.toStdString()));
         out["outputs"] = outputs;
+        out["outputOpen"] = alpha::JsonValue (midiOut != nullptr);       // sortie réellement ouverte
+        out["outputName"] = alpha::JsonValue (midiOutName.toStdString());
         out["eventsReceived"] = alpha::JsonValue (midiMonitor.count());
         return out;
     }
@@ -2506,6 +2548,186 @@ public:
         lastStatus = TR ("Entrée MIDI « ") + identifier + TR (" » ") + (enabled ? TR ("ouverte.") : TR ("fermée."));
         if (onChanged) onChanged();
         return {};
+    }
+
+    //==========================================================================
+    // AUDIT v6 — SORTIE MIDI RÉELLE et MIDI MACHINE CONTROL (MMC)
+    // La sortie est réellement ouverte (juce::MidiOutput) ; chaque ordre de
+    // télécommande est transmis en octets SysEx MMC au périphérique choisi.
+    // Sans sortie ouverte, la commande ÉCHOUE et rien n'est annoncé comme fait.
+    //==========================================================================
+    void saveMidiOutputPref() const
+    {
+        XmlElement xml ("alphamidi");
+        xml.setAttribute ("output", midiOutName);
+        xml.writeTo (appDataDir().getChildFile ("midi.xml"));
+    }
+    void loadMidiOutputPref()
+    {
+        if (auto xml = parseXML (appDataDir().getChildFile ("midi.xml")))
+        {
+            const String wanted = xml->getStringAttribute ("output");
+            if (wanted.isNotEmpty())
+            {
+                String identifier;
+                for (const auto& d : MidiOutput::getAvailableDevices())
+                    if (d.identifier == wanted || d.name == wanted) { identifier = d.identifier; break; }
+                if (identifier.isNotEmpty())
+                    if (auto out = MidiOutput::openDevice (identifier))
+                    {
+                        midiOut = std::move (out);
+                        midiOutName = wanted;
+                    }
+            }
+        }
+    }
+    String setMidiOutputReal (const String& wanted, bool enabled)
+    {
+        if (! enabled || wanted.isEmpty())
+        {
+            midiOut.reset();
+            midiOutName.clear();
+            saveMidiOutputPref();
+            lastStatus = TR ("Sortie MIDI fermée : plus aucun message MMC n'est transmis.");
+            setCommandDetail (lastStatus);
+            if (onChanged) onChanged();
+            return {};
+        }
+        String identifier;
+        for (const auto& d : MidiOutput::getAvailableDevices())
+            if (d.identifier == wanted || d.name == wanted) { identifier = d.identifier; break; }
+        if (identifier.isEmpty())
+        {
+            lastStatus = TR ("Sortie MIDI introuvable sur ce système : ") + wanted;
+            return lastStatus;
+        }
+        auto out = MidiOutput::openDevice (identifier);
+        if (out == nullptr) { lastStatus = TR ("Ouverture refusée de la sortie MIDI : ") + wanted; return lastStatus; }
+        midiOut = std::move (out);
+        midiOutName = wanted;
+        saveMidiOutputPref();
+        lastStatus = TR ("Sortie MIDI ouverte : ") + midiOutName + TR (" — les messages MMC seront réellement transmis.");
+        setCommandDetail (lastStatus);
+        if (onChanged) onChanged();
+        return {};
+    }
+
+    // Convertit « HH:MM:SS:FF » (ou ';' comme séparateur) en composantes réelles.
+    static bool parseTimecodeString (const String& tc, int& hh, int& mm, int& ss, int& ff)
+    {
+        String s = tc.trim();
+        if (s.isEmpty()) return false;
+        s = s.replaceCharacter (';', ':');
+        StringArray parts;
+        parts.addTokens (s, ":", "\"");
+        if (parts.size() < 3) return false;
+        const int a = parts[0].getIntValue(), b = parts[1].getIntValue(), c = parts[2].getIntValue();
+        const int d = parts.size() > 3 ? parts[3].getIntValue() : 0;
+        if (a < 0 || a > 23 || b < 0 || b > 59 || c < 0 || c > 59 || d < 0 || d > 99) return false;
+        hh = a; mm = b; ss = c; ff = d;
+        return true;
+    }
+
+    String machineControlReal (const alpha::JsonValue& p)
+    {
+        const String op = alphaString (alpha::jString (p, "op", "play"));
+        int opcode = -1;
+        if      (op == "play")         opcode = 0x01;
+        else if (op == "stop")         opcode = 0x02;
+        else if (op == "fastForward")  opcode = 0x03;
+        else if (op == "rewind")       opcode = 0x04;
+        else if (op == "recordReady")  opcode = 0x05;
+        else if (op == "record")       opcode = 0x06;
+        else if (op == "recordExit")   opcode = 0x07;
+        else if (op == "pause")        opcode = 0x09;
+        else if (op == "locate")       opcode = 0x44;
+        else { lastStatus = TR ("Ordre MMC inconnu : ") + op; return lastStatus; }
+
+        if (midiOut == nullptr)
+        {
+            lastStatus = TR ("Aucune sortie MIDI ouverte : l'ordre « ") + op
+                       + TR (" » n'a PAS été transmis (Configuration des périphériques ▸ Sortie MIDI).");
+            return lastStatus;
+        }
+        const int device = jlimit (0, 127, alpha::jInt (p, "device", 0));
+        uint8 payload[16];
+        int n = 0;
+        String where;
+        if (opcode == 0x44)
+        {
+            int hh = 0, mm = 0, ss = 0, ff = 0;
+            if (! parseTimecodeString (alphaString (alpha::jString (p, "timecode", "")), hh, mm, ss, ff))
+            {
+                const double fps = jlimit (1.0, 100.0, core.state.info.timecodeFps);
+                const double bars = alpha::jNumber (p, "bars", core.state.positionBars);
+                const double seconds = (double) alphaBarsToSamples (bars, core.state.bpm, sr()) / jmax (8000.0, sr());
+                const int64 frames = (int64) std::llround (seconds * fps);
+                hh = (int) (frames / (int64) (fps * 3600.0));
+                mm = (int) ((frames / (int64) (fps * 60.0)) % 60);
+                ss = (int) ((frames / (int64) fps) % 60);
+                ff = (int) (frames % (int64) std::llround (fps));
+            }
+            payload[0] = 0x7F; payload[1] = (uint8) device; payload[2] = 0x06; payload[3] = 0x44;
+            payload[4] = 0x06; payload[5] = 0x01;
+            payload[6] = (uint8) hh; payload[7] = (uint8) mm; payload[8] = (uint8) ss; payload[9] = (uint8) ff;
+            n = 10;
+            where = String::formatted ("%02d:%02d:%02d:%02d", hh, mm, ss, ff);
+        }
+        else
+        {
+            payload[0] = 0x7F; payload[1] = (uint8) device; payload[2] = 0x06; payload[3] = (uint8) opcode;
+            n = 4;
+        }
+        midiOut->sendMessageNow (MidiMessage::createSysExMessage (payload, n));
+        const int sent = ++mmcSentCount;
+        String hex;
+        for (int i = 0; i < n; ++i) hex += String::formatted ("%02X ", (int) payload[i]);
+        lastMmcBytes = hex.trimEnd();
+        lastStatus = TR ("MMC réel transmis à « ") + midiOutName + TR (" » : ") + op
+                   + (where.isNotEmpty() ? TR (" → ") + where : String())
+                   + TR (" — ") + String (n) + TR (" octets SysEx (") + lastMmcBytes + TR ("), message n°") + String (sent) + ".";
+        setCommandDetail (lastStatus);
+        if (onChanged) onChanged();
+        return {};
+    }
+
+    /* Message MIDI canal réellement écrit sur la sortie ouverte (changement de
+       programme, contrôleur continu…). Sans sortie ouverte : échec réel. */
+    String sendMidiMessageReal (const alpha::JsonValue& p)
+    {
+        if (midiOut == nullptr)
+        {
+            lastStatus = TR ("Aucune sortie MIDI ouverte : le message n'a PAS été transmis.");
+            return lastStatus;
+        }
+        const int channel = jlimit (1, 16, alpha::jInt (p, "channel", 1));
+        const int status = jlimit (0x80, 0xE0, alpha::jInt (p, "status", 0xC0)) & 0xF0;
+        const int data1 = jlimit (0, 127, alpha::jInt (p, "data1", 0));
+        const int data2 = jlimit (0, 127, alpha::jInt (p, "data2", 0));
+        const bool twoBytes = (status == 0xC0 || status == 0xD0);
+        uint8 bytes[3] = { (uint8) (status | (channel - 1)), (uint8) data1, (uint8) data2 };
+        midiOut->sendMessageNow (MidiMessage (bytes, twoBytes ? 2 : 3));
+        const int sent = ++midiMessagesSent;
+        String hex;
+        for (int i = 0; i < (twoBytes ? 2 : 3); ++i) hex += String::formatted ("%02X ", (int) bytes[i]);
+        lastMidiBytes = hex.trimEnd();
+        lastStatus = TR ("Message MIDI réel transmis à « ") + midiOutName + TR (" » : canal ") + String (channel)
+                   + TR (", octets ") + lastMidiBytes + TR (" (message n°") + String (sent) + TR (").");
+        setCommandDetail (lastStatus);
+        if (onChanged) onChanged();
+        return {};
+    }
+
+    alpha::JsonValue mmcJson() const
+    {
+        alpha::JsonValue out (alpha::JsonValue::Type::Object);
+        out["outputOpen"] = alpha::JsonValue (midiOut != nullptr);
+        out["outputName"] = alpha::JsonValue (midiOutName.toStdString());
+        out["messagesSent"] = alpha::JsonValue ((double) mmcSentCount.load());
+        out["lastBytes"] = alpha::JsonValue (lastMmcBytes.toStdString());
+        out["midiMessagesSent"] = alpha::JsonValue ((double) midiMessagesSent.load());
+        out["lastMidiBytes"] = alpha::JsonValue (lastMidiBytes.toStdString());
+        return out;
     }
 
     alpha::JsonValue midiMonitorJson (int maxEvents) const
@@ -3251,6 +3473,163 @@ public:
     }
 
     //==========================================================================
+    // AUDIT v6 — JOURNAL RÉEL DES OPÉRATIONS
+    // « Traitements hors ligne » et « Punch Log » lisent ce journal : chaque
+    // ligne correspond à une commande réellement exécutée, horodatée, avec son
+    // résultat confirmé par le moteur. Aucune ligne n'est inventée.
+    //==========================================================================
+    static bool isLoggedCommand (const String& c)
+    {
+        static const char* const skip[] = { "getState", "getHistory", "getPlugins", "getLibrary",
+                                            "getProjectLibrary", "getPerformance", "getSpectrum",
+                                            "getStatistics", "detectTempo", "getAudioDevices",
+                                            "getMidiDevices", "getMidiMonitor", "getPeaks",
+                                            "getProcessLog", "uiControl", "setStatus" };
+        for (const char* s : skip) if (c == s) return false;
+        return true;
+    }
+    static bool isOfflineProcess (const String& c)
+    {
+        static const char* const ops[] = { "processClip", "splitAtSilences", "detectSilence",
+                                           "detectTransients", "markersFromSilences", "stretchClip",
+                                           "exportCdImage", "exportOmfPackage", "exportXml",
+                                           "exportScore", "exportPerf", "exportPluginList",
+                                           "exportProcessLog", "printSheet" };
+        for (const char* s : ops) if (c == s) return true;
+        return false;
+    }
+    String trackNameAt (int index) const
+    {
+        if (index < 0 || index >= (int) core.state.tracks.size()) return TR ("—");
+        return alphaString (core.state.tracks[static_cast<size_t> (index)].name);
+    }
+    void logCommand (const String& name, const String& payloadText, bool ok, const String& detail)
+    {
+        if (! isLoggedCommand (name)) return;
+        std::string jerr;
+        const alpha::JsonValue p = alpha::JsonValue::parse (payloadText.toStdString(), jerr);
+        const int ti = alpha::jInt (p, "trackIndex", -1);
+        alpha::JsonValue e (alpha::JsonValue::Type::Object);
+        e["command"] = alpha::JsonValue (name.toStdString());
+        e["ok"] = alpha::JsonValue (ok);
+        const String info = detail.isNotEmpty() ? detail : lastStatus;
+        e["detail"] = alpha::JsonValue (info.toStdString());
+        e["trackIndex"] = alpha::JsonValue ((double) ti);
+        e["track"] = alpha::JsonValue (trackNameAt (ti).toStdString());
+        e["bars"] = alpha::JsonValue (core.state.positionBars);
+        e["when"] = alpha::JsonValue (Time::getCurrentTime().formatted ("%H:%M:%S").toStdString());
+        e["utc"] = alpha::JsonValue (Time::getCurrentTime().toISO8601 (true).toStdString());
+        e["automation"] = alpha::JsonValue (name == "setAutomation");
+        e["offline"] = alpha::JsonValue (isOfflineProcess (name));
+        const ScopedLock sl (processLogLock);
+        processLog.push_back (e);
+        while ((int) processLog.size() > processLogCap) processLog.erase (processLog.begin());
+    }
+    int processLogCount() const { const ScopedLock sl (processLogLock); return (int) processLog.size(); }
+    alpha::JsonValue processLogJson (int limit, bool automationOnly) const
+    {
+        alpha::JsonValue out (alpha::JsonValue::Type::Array);
+        const int want = jlimit (0, 400, limit);
+        if (want == 0) return out;
+        const ScopedLock sl (processLogLock);
+        const int total = (int) processLog.size();
+        int added = 0;
+        for (int i = total - 1; i >= 0 && added < want; --i)
+        {
+            const auto& e = processLog[static_cast<size_t> (i)];
+            if (automationOnly && ! alpha::jBool (e, "automation", false)) continue;
+            out.array.push_back (e);
+            ++added;
+        }
+        return out;
+    }
+    void setPunchLogReal (const alpha::JsonValue& p)
+    {
+        if (p.has ("entries")) punchLogEntries = jlimit (1, 100, alpha::jInt (p, "entries", punchLogEntries));
+        if (p.has ("enabled")) punchLogEnabled = alpha::jBool (p, "enabled", punchLogEnabled);
+        lastStatus = TR ("Punch Log : ") + String (punchLogEntries)
+                   + TR (" passes d'écriture conservées — journal ")
+                   + (punchLogEnabled ? TR ("actif") : TR ("arrêté")) + TR (".");
+        setCommandDetail (lastStatus);
+        if (onChanged) onChanged();
+    }
+    bool exportProcessLog (const File& f, bool automationOnly)
+    {
+        StringArray lines;
+        lines.add ("heure;commande;piste;mesure;résultat;détail réel");
+        const auto list = processLogJson (processLogCap, automationOnly);
+        for (auto it = list.array.rbegin(); it != list.array.rend(); ++it)
+        {
+            const auto& e = *it;
+            lines.add (alphaString (alpha::jString (e, "when", "")) + ";" +
+                       alphaString (alpha::jString (e, "command", "")) + ";" +
+                       alphaString (alpha::jString (e, "track", "")) + ";" +
+                       String (alpha::jNumber (e, "bars", 1.0), 3) + ";" +
+                       (alpha::jBool (e, "ok", false) ? "OK" : "ÉCHEC") + ";" +
+                       alphaString (alpha::jString (e, "detail", "")));
+        }
+        lines.add ("");
+        lines.add ("# Journal réel des commandes — ALPHA Studio " + String (alphaStudioVersion));
+        lines.add ("# " + String (list.array.size()) + " entrée(s) exportée(s) ; aucune ligne inventée.");
+        f.getParentDirectory().createDirectory();
+        if (! f.replaceWithText (lines.joinIntoString ("\n"))) return false;
+        core.state.lastExportPath = f.getFullPathName().toStdString();
+        lastStatus = TR ("Journal des traitements exporté : ") + f.getFullPathName();
+        return true;
+    }
+
+    /* AUDIT v6 — inventaire RÉEL des greffons analysés et des codecs
+       enregistrés, écrit dans le fichier XML choisi par l'utilisateur.
+       La fenêtre « Informations sur les greffons » n'affiche plus de liste
+       figée : elle lit knownPlugins et ce fichier est réellement produit. */
+    bool exportPluginList (const File& f)
+    {
+        XmlElement root ("alphaplugins");
+        root.setAttribute ("version", String (alphaStudioVersion));
+        root.setAttribute ("generatedUtc", Time::getCurrentTime().toISO8601 (true));
+        root.setAttribute ("pluginFormats", pluginFormats.getNumFormats());
+        const auto types = knownPlugins.getTypes();
+        root.setAttribute ("count", (int) types.size());
+        auto* formats = root.createNewChildElement ("formats");
+        for (int i = 0; i < pluginFormats.getNumFormats(); ++i)
+            if (auto* fmt = pluginFormats.getFormat (i))
+                formats->createNewChildElement ("format")->addTextElement (fmt->getName());
+        auto* folders = root.createNewChildElement ("folders");
+        for (int i = 0; i < pluginSearchPaths().getNumPaths(); ++i)
+            folders->createNewChildElement ("folder")->addTextElement (pluginSearchPaths()[i].getFullPathName());
+        auto* codecs = root.createNewChildElement ("codecs");
+        for (int i = 0; i < basicFormats.getNumKnownFormats(); ++i)
+            if (auto* c = basicFormats.getKnownFormat (i))
+            {
+                auto* e = codecs->createNewChildElement ("codec");
+                e->setAttribute ("name", c->getFormatName());
+                e->setAttribute ("extensions", c->getFileExtensions().joinIntoString (" "));
+            }
+        auto* list = root.createNewChildElement ("plugins");
+        for (const auto& d : types)
+        {
+            auto* e = list->createNewChildElement ("plugin");
+            e->setAttribute ("name", d.name);
+            e->setAttribute ("uid", d.uniqueId);
+            e->setAttribute ("format", d.pluginFormatName);
+            e->setAttribute ("manufacturer", d.manufacturerName);
+            e->setAttribute ("category", d.category);
+            e->setAttribute ("file", d.fileOrIdentifier);
+            e->setAttribute ("version", d.version);
+            e->setAttribute ("instrument", d.isInstrument);
+            e->setAttribute ("inputs", d.numInputChannels);
+            e->setAttribute ("outputs", d.numOutputChannels);
+        }
+        f.getParentDirectory().createDirectory();
+        if (! root.writeTo (f)) return false;
+        core.state.lastExportPath = f.getFullPathName().toStdString();
+        lastStatus = TR ("Inventaire réel des greffons exporté : ") + f.getFullPathName()
+                   + TR (" (") + String ((int) types.size()) + TR (" greffon(s) analysé(s)).");
+        setCommandDetail (lastStatus);
+        return true;
+    }
+
+    //==========================================================================
     // AUDIT v6 — ÉCHANGES RÉELS : FCP XML, MusicXML, image CD, OMF/AAF
     //==========================================================================
     // Final Cut Pro XML v4 : export réel des pistes, événements et tempo.
@@ -3262,7 +3641,7 @@ public:
         auto* media = sequence->createNewChildElement ("media");
         auto* video = media->createNewChildElement ("video");
         const double rate = jmax (8000.0, sr());
-        const double fps = 25.0;
+        const double fps = jlimit (1.0, 100.0, core.state.info.timecodeFps);   // cadence réelle du projet
         sequence->createNewChildElement ("name")->addTextElement (core.state.name);
         sequence->createNewChildElement ("duration")->addTextElement (String ((int64) std::llround (core.state.projectLengthBars() * alphaSamplesPerBar (core.state.bpm, rate) / fps)));
         auto* timecode = sequence->createNewChildElement ("timecode");
@@ -4070,6 +4449,7 @@ public:
         r["detail"] = alpha::JsonValue (commandDetail.toStdString());
         r["status"] = alpha::JsonValue (lastStatus.toStdString());
         commandResult = r;
+        logCommand (name, payloadText, error.isEmpty(), commandDetail);   // journal réel des opérations
         return error;
     }
     // Détail vérifiable renvoyé avec la confirmation (chemin écrit, contrôles…).
@@ -4741,6 +5121,63 @@ public:
             return {};
         }
 
+        //------------------------------------------------------------------
+        // AUDIT v6 — Control Room RÉELLE appliquée au chemin d'écoute :
+        // niveau du monitor actif, Dim, ducking Talkback, isolation Listen.
+        //------------------------------------------------------------------
+        if (cmd == "setControlRoom")
+        {
+            const auto e = dispatchCore ("setControlRoom", p, false);
+            if (e.isNotEmpty()) return e;
+            const auto& cr = core.state.controlRoom;
+            const String mon = cr.activeMonitor == "A" ? TR ("MON A")
+                             : cr.activeMonitor == "B" ? TR ("MON B")
+                             : cr.activeMonitor == "C" ? TR ("MON C")
+                             : cr.activeMonitor == "PH" ? TR ("casque")
+                                                        : TR ("sortie principale");
+            lastStatus = TR ("Control Room appliquée — écoute : ") + mon
+                       + TR (", niveau réel ") + String (monitorGainDb(), 1) + TR (" dB")
+                       + (cr.dim ? TR (", Dim ") + String (cr.dimDb, 1) + TR (" dB") : String())
+                       + (cr.mono ? TR (", mono") : String())
+                       + (cr.talkback ? TR (", talkback ") + String (cr.talkDb, 1) + TR (" dB") : String())
+                       + (cr.listen ? TR (", listen : piste sélectionnée isolée") : String()) + ".";
+            setCommandDetail (lastStatus);
+            return {};
+        }
+        if (cmd == "setMidiOutputDevice")
+        {
+            return setMidiOutputReal (alphaString (alpha::jString (p, "name", "")),
+                                      alpha::jBool (p, "enabled", true));
+        }
+        if (cmd == "machineControl") return machineControlReal (p);
+        if (cmd == "sendMidiMessage") return sendMidiMessageReal (p);
+        if (cmd == "getProcessLog")
+        {
+            processLogResult = processLogJson (alpha::jInt (p, "limit", 40),
+                                               alpha::jBool (p, "automationOnly", false));
+            return {};
+        }
+        if (cmd == "setPunchLog") { setPunchLogReal (p); return {}; }
+        if (cmd == "clearProcessLog")
+        {
+            { const ScopedLock sl (processLogLock); processLog.clear(); }
+            processLogResult = alpha::JsonValue();
+            lastStatus = TR ("Journal des traitements vidé : 0 entrée.");
+            setCommandDetail (lastStatus);
+            if (onChanged) onChanged();
+            return {};
+        }
+        if (cmd == "setTimecode")
+        {
+            const auto e = dispatchCore ("setTimecode", p, false);
+            if (e.isNotEmpty()) return e;
+            lastStatus = TR ("Timecode du projet enregistré : ") + alphaString (core.state.info.startTimecode)
+                       + TR (" à ") + String (core.state.info.timecodeFps, 3).trimCharactersAtEnd ("0")
+                       + TR (" images/s (utilisé par l'export XML, la fiche et le MMC locate).");
+            setCommandDetail (lastStatus);
+            return {};
+        }
+
         if (cmd == "setStatus") { lastStatus = alphaString (alpha::jString (p, "status", "Commande exécutée.")); return {}; }
         if (cmd == "setVideoEnabled") { lastStatus = TR ("Vidéo verrouillée : ajout prévu après le test final confirmé."); return lastStatus; }
         if (cmd == "quit") return {};
@@ -4831,6 +5268,17 @@ public:
         j["audioDevices"] = audioDevicesJson();
         j["midiDevices"] = midiDevicesJson();
         j["midiEventsReceived"] = alpha::JsonValue (midiMonitor.count());
+        /* AUDIT v6 — MMC et journal réels exposés à l'interface : la fenêtre
+           « Machine Control » et l'historique des traitements lisent des faits
+           mesurés (sortie ouverte, messages transmis, commandes horodatées). */
+        j["mmc"] = mmcJson();
+        j["processLogCount"] = alpha::JsonValue ((double) processLogCount());
+        j["processLog"] = processLogJson (12, false);
+        j["punchLog"] = processLogJson (punchLogEnabled ? punchLogEntries : 0, true);
+        j["punchLogEntries"] = alpha::JsonValue ((double) punchLogEntries);
+        j["punchLogEnabled"] = alpha::JsonValue (punchLogEnabled);
+        j["timecode"] = alpha::JsonValue (core.state.info.startTimecode);
+        j["timecodeFps"] = alpha::JsonValue (core.state.info.timecodeFps);
         j["performance"] = performanceJson (0);
         j["latencyMs"] = alpha::JsonValue (1000.0 * (double) bs() / jmax (8000.0, sr())
                                            + (deviceManager.getCurrentAudioDevice() != nullptr
@@ -4849,6 +5297,7 @@ public:
         if (! statisticsResult.isNull()) j["statistics"] = statisticsResult;
         if (! libraryResult.isNull()) j["library"] = libraryResult;
         if (! exchangeResult.isNull()) j["exchange"] = exchangeResult;
+        if (! processLogResult.isNull()) j["processLogResult"] = processLogResult;
         if (! silenceResult.isNull()) j["silence"] = silenceResult;
         if (! mediaIndexResult.isNull()) j["mediaIndex"] = mediaIndexResult;
         if (! peaksResult.isNull()) j["peaks"] = peaksResult;
@@ -4887,7 +5336,7 @@ private:
         if (control == "controlRoom" || control == "preferences" || control == "automation" || control == "markers")
         {
             for (const auto& kv : p.object) q[kv.first] = kv.second;
-            if (control == "controlRoom") return dispatchCore ("setControlRoom", q, false);
+            if (control == "controlRoom") return dispatchCommand ("setControlRoom", alphaString (q.dump()));
             if (control == "preferences") return dispatchCore ("setPreferences", q, false);
             if (control == "automation") return dispatchCore ("setAutomation", q, false);
             return dispatchCore ("setMarkers", q, false);
@@ -4909,7 +5358,8 @@ private:
             cmd == "removeTempoEvent" || cmd == "addSignature" || cmd == "removeSignature" ||
             cmd == "setProjectInfo" || cmd == "storeSnapshot" || cmd == "recallSnapshot" ||
             cmd == "deleteSnapshot" || cmd == "addRecent" || cmd == "setKeyCommand" ||
-            cmd == "resetKeyCommands" || cmd == "storeLogicalRule" || cmd == "deleteLogicalRule" ||
+            cmd == "removeKeyCommand" || cmd == "resetKeyCommands" ||
+            cmd == "storeLogicalRule" || cmd == "deleteLogicalRule" ||
             cmd == "storeMidiModifier" || cmd == "deleteMidiModifier" || cmd == "deleteWorkspace" ||
             cmd == "setWorkspaceLock" || cmd == "setUiLayout" || cmd == "setTransportState" ||
             cmd == "setTrackColour" || cmd == "setInsertState" || cmd == "addPluginFolder" ||
@@ -4962,6 +5412,23 @@ private:
     std::vector<std::pair<double, double>> perfLog;      // (seconde, cpu %, disque %) réellement mesurés
     CriticalSection perfLogLock;
     bool perfLogEnabled = false;
+
+    // AUDIT v6 — sortie MIDI réellement ouverte + compteurs MMC vérifiables.
+    std::unique_ptr<MidiOutput> midiOut;
+    String midiOutName, lastMmcBytes, lastMidiBytes;
+    std::atomic<int> mmcSentCount { 0 };
+    std::atomic<int> midiMessagesSent { 0 };
+
+    /* AUDIT v6 — journal RÉEL des commandes : chaque ordre non-lecture est
+       horodaté avec son résultat confirmé (ok/échec), la piste concernée et la
+       position du projet. L'interface n'affiche plus de listes inventées :
+       « Traitements hors ligne » et « Punch Log » lisent ce journal. */
+    std::vector<alpha::JsonValue> processLog;
+    CriticalSection processLogLock;
+    int processLogCap = 400;
+    int punchLogEntries = 10;
+    bool punchLogEnabled = true;
+    alpha::JsonValue processLogResult;
 
     // Résultats réels des dernières requêtes d'analyse, lus par l'hôte WebView2.
     alpha::JsonValue pluginsJson, insertJsonResult, audioDevicesResult, midiDevicesResult;

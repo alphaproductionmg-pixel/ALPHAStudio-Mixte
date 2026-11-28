@@ -711,6 +711,133 @@ static void testAuditV6ExtendedModel()
                  "  modificateurs, pistes vides, greffons, interface, migration, fermeture, historique) : PASS\n";
 }
 
+
+// =====================================================================
+// AUDIT DE DISPONIBILITÉ (19/11) — capacités RÉELLES ajoutées au moteur :
+// Control Room complète appliquée au chemin d'écoute, timecode projet validé,
+// raccourcis mémorisés/retirés, événements de tempo et signatures. Chaque
+// échec doit être refusé avec sa raison réelle et ne rien modifier.
+// =====================================================================
+static void testAuditDisponibilite()
+{
+    ProjectCore core;
+    core.resetTo (ProjectState(), "Disponibilité");
+
+    // --- Control Room : tous les réglages réels sont acceptés et mémorisés
+    JsonValue crp (JsonValue::Type::Object);
+    crp["monitorDb"] = JsonValue (-6.0);
+    crp["dimDb"] = JsonValue (-30.0);
+    crp["talkDb"] = JsonValue (-9.0);
+    crp["monADb"] = JsonValue (-3.0);
+    crp["monBDb"] = JsonValue (-8.0);
+    crp["monCDb"] = JsonValue (-5.0);
+    crp["phonesDb"] = JsonValue (-14.0);
+    crp["activeMonitor"] = JsonValue ("B");
+    crp["talkback"] = JsonValue (true);
+    crp["listen"] = JsonValue (true);
+    crp["mono"] = JsonValue (true);
+    crp["dim"] = JsonValue (true);
+    crp["exclusiveMonitor"] = JsonValue (false);
+    assert (core.command ("setControlRoom", crp));
+    assert (core.state.controlRoom.activeMonitor == "B");
+    assert (std::abs (core.state.controlRoom.dimDb + 30.0) < 1e-9);
+    assert (std::abs (core.state.controlRoom.talkDb + 9.0) < 1e-9);
+    assert (std::abs (core.state.controlRoom.monCDb + 5.0) < 1e-9);
+    assert (std::abs (core.state.controlRoom.phonesDb + 14.0) < 1e-9);
+    assert (core.state.controlRoom.talkback && core.state.controlRoom.listen);
+    assert (core.state.controlRoom.mono && core.state.controlRoom.dim);
+    assert (! core.state.controlRoom.exclusiveMonitor);
+
+    // --- bornes réelles : aucune valeur hors limites ne passe
+    JsonValue dimHigh (JsonValue::Type::Object); dimHigh["dimDb"] = JsonValue (12.0);
+    assert (core.command ("setControlRoom", dimHigh));
+    assert (std::abs (core.state.controlRoom.dimDb) < 1e-9);              // plafonné à 0 dB
+    JsonValue monLow (JsonValue::Type::Object); monLow["monitorDb"] = JsonValue (-999.0);
+    assert (core.command ("setControlRoom", monLow));
+    assert (std::abs (core.state.controlRoom.monitorDb + 60.0) < 1e-9);    // borné à −60 dB
+
+    // --- chemin d'écoute inconnu : refus réel, état inchangé
+    JsonValue badMon (JsonValue::Type::Object); badMon["activeMonitor"] = JsonValue ("Z");
+    assert (! core.command ("setControlRoom", badMon));
+    assert (core.state.controlRoom.activeMonitor == "B");
+    assert (core.lastError.find ("inconnu") != std::string::npos);
+
+    // --- persistance réelle aller-retour (projet .alphaproj)
+    const auto round = stateFromJson (stateToJson (core.state));
+    assert (round.controlRoom.activeMonitor == "B");
+    assert (std::abs (round.controlRoom.talkDb + 9.0) < 1e-9);
+    assert (std::abs (round.controlRoom.monCDb + 5.0) < 1e-9);
+    assert (round.controlRoom.listen && round.controlRoom.talkback);
+
+    // --- timecode projet réel : format validé, images bornées par la cadence
+    JsonValue tc (JsonValue::Type::Object);
+    tc["startTimecode"] = JsonValue ("01:02:03:12");
+    tc["timecodeFps"] = JsonValue (24.0);
+    assert (core.command ("setTimecode", tc));
+    assert (core.state.info.startTimecode == "01:02:03:12");
+    assert (core.state.info.timecodeFrames == 12);
+    assert (std::abs (core.state.info.timecodeFps - 24.0) < 1e-9);
+    JsonValue tcCourt (JsonValue::Type::Object); tcCourt["startTimecode"] = JsonValue ("12:34");
+    assert (! core.command ("setTimecode", tcCourt));
+    assert (core.state.info.startTimecode == "01:02:03:12");               // inchangé après échec
+    JsonValue tcHeure (JsonValue::Type::Object); tcHeure["startTimecode"] = JsonValue ("25:00:00:00");
+    assert (! core.command ("setTimecode", tcHeure));
+    JsonValue tcImages (JsonValue::Type::Object);
+    tcImages["startTimecode"] = JsonValue ("00:00:00:40");
+    tcImages["timecodeFps"] = JsonValue (25.0);
+    assert (! core.command ("setTimecode", tcImages));
+    assert (core.state.info.startTimecode == "01:02:03:12");
+    assert (core.lastError.find ("incompatibles") != std::string::npos);
+
+    // --- raccourcis réels : affectation mémorisée, retrait réel, refus honnête
+    JsonValue kc (JsonValue::Type::Object);
+    kc["combo"] = JsonValue ("Ctrl+Maj+T");
+    kc["action"] = JsonValue ("tempo");
+    assert (core.command ("setKeyCommand", kc));
+    bool found = false;
+    for (const auto& k : core.state.keyCommands) if (k.combo == "Ctrl+Maj+T" && k.action == "tempo") found = true;
+    assert (found);
+    JsonValue kcDel (JsonValue::Type::Object); kcDel["combo"] = JsonValue ("Ctrl+Maj+T");
+    assert (core.command ("removeKeyCommand", kcDel));
+    found = false;
+    for (const auto& k : core.state.keyCommands) if (k.combo == "Ctrl+Maj+T") found = true;
+    assert (! found);
+    assert (! core.command ("removeKeyCommand", kcDel));                   // déjà retiré
+    assert (core.lastError.find ("Aucun raccourci") != std::string::npos);
+    JsonValue kcVide (JsonValue::Type::Object);
+    kcVide["combo"] = JsonValue ("");
+    kcVide["action"] = JsonValue ("tempo");
+    assert (! core.command ("setKeyCommand", kcVide));
+    assert (core.command ("resetKeyCommands", JsonValue (JsonValue::Type::Object)));
+    assert (! core.state.keyCommands.empty());                             // jeu par défaut réel
+
+    // --- tempo : événements réels, carte de tempo réellement lue par le noyau
+    JsonValue t9 (JsonValue::Type::Object); t9["bars"] = JsonValue (9.0); t9["bpm"] = JsonValue (140.0);
+    assert (core.command ("addTempoEvent", t9));
+    assert (std::abs (core.state.bpmAt (10.0) - 140.0) < 1e-9);
+    JsonValue t1 (JsonValue::Type::Object); t1["bars"] = JsonValue (1.0); t1["bpm"] = JsonValue (100.0);
+    assert (core.command ("addTempoEvent", t1));
+    assert (std::abs (core.state.bpm - 100.0) < 1e-9);                     // tempo du projet mis à jour
+    JsonValue d9 (JsonValue::Type::Object); d9["bars"] = JsonValue (9.0);
+    assert (core.command ("removeTempoEvent", d9));
+    assert (std::abs (core.state.bpmAt (10.0) - 100.0) < 1e-9);
+    JsonValue d1 (JsonValue::Type::Object); d1["bars"] = JsonValue (1.0);
+    assert (! core.command ("removeTempoEvent", d1));                      // le projet garde un tempo
+    assert (core.lastError.find ("conserver un tempo") != std::string::npos);
+
+    // --- signature réelle (utilisée par le Beat Calculator)
+    JsonValue sig (JsonValue::Type::Object);
+    sig["bars"] = JsonValue (5.0); sig["numerator"] = JsonValue (7); sig["denominator"] = JsonValue (8);
+    assert (core.command ("addSignature", sig));
+    JsonValue sigBad (JsonValue::Type::Object);
+    sigBad["bars"] = JsonValue (6.0); sigBad["numerator"] = JsonValue (4); sigBad["denominator"] = JsonValue (3);
+    assert (! core.command ("addSignature", sigBad));
+    assert (core.lastError.find ("puissance de 2") != std::string::npos);
+
+    std::cout << "audit de disponibilité (Control Room réelle, timecode validé, raccourcis mémorisés,\n"
+                 "  tempo et signatures réels, échecs refusés sans effet) : PASS\n";
+}
+
 int main()
 {
     testJ2JsonAndProject();
@@ -720,6 +847,7 @@ int main()
     testJ5J6MidiPrefsVideo();
     testAuditHardening();
     testAuditV6ExtendedModel();
-    std::cout << "OK — noyau C++ J2→J6 + audit v6 : 7 groupes de tests PASS.\n";
+    testAuditDisponibilite();
+    std::cout << "OK — noyau C++ J2→J6 + audit v6 + disponibilité : 8 groupes de tests PASS.\n";
     return 0;
 }
