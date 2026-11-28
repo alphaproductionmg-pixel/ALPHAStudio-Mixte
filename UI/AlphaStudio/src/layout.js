@@ -1,4 +1,4 @@
-/* ALPHA Studio 0.5.1 — commandes d'affichage et de fenêtre natives.
+/* ALPHA Studio 0.5.2 — commandes d'affichage et de fenêtre natives.
    Chargé après le pont natif. En repli Web Audio/J1, ce module reste inerte. */
 (function () {
   'use strict';
