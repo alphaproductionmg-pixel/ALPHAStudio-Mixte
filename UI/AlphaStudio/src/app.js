@@ -2772,7 +2772,6 @@
       /* AUDIT v6 : le timecode de départ est réellement écrit dans les
          informations du projet (setProjectInfo) à la position du curseur. */
       const bars = Number(state.pos) || 1;
-      const bpm = Number(state.tempo) || 120;
       const seconds = secondsAtBar (bars);
       const hh = Math.floor(seconds / 3600), mm = Math.floor((seconds % 3600) / 60);
       const ss = Math.floor(seconds % 60), ff = Math.round((seconds - Math.floor(seconds)) * 25);
