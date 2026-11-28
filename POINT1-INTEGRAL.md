@@ -337,5 +337,20 @@ Fichiers : `Engines/ALPHA-Studio/Source/AlphaProjectCore.h`,
 `POINT1-INTEGRAL.md`, `FEATURE_STATUS.md`, `ISSUE_TRACKER.md`,
 `TEST_REPORT.md`, `CHANGELOG.md`.
 
-Commits : `dfda979` (modèle + moteur + tests C++) puis le commit
-UI/pont/docs de la présente étape. Runs CI : voir `TEST_REPORT.md` §3.6.
+Commits (branche `arena/42ddc677-alphastudio-mixte`, tous poussés) :
+
+| Commit | Contenu |
+|---|---|
+| `dfda979` | modèle + moteur + tests C++ (volets 1→4 : hiérarchie de dossiers, intégrité des références, bus stables, 12 types) |
+| `1d4a68f` | pont + UI + tests JS + docs (volet 5 : hiérarchie appliquée à l'affichage, bus par identité stable, commandes vérifiées) |
+| `54fe310` | représentation fidèle des 12 types (volet 4) + test p1cx9 + docs |
+| `8fa6dc3` | création des canaux fidèle au type choisi (volets 4 et 5) + test p1cx10 + docs |
+
+Runs CI (tous **success**, détails en `TEST_REPORT.md` §3.6 et §3.7) :
+**46179360294** / **46179360295** (`1d4a68f`), **46179901343** /
+**46179901350** (`54fe310`), **46180355060** / **46180355098** (`8fa6dc3`,
+headSha `8fa6dc35a287295de9861240fe111feaef71925c`) — le job Windows compile
+le moteur et l'hôte en **MSVC Release** (ASIO SDK 2.3.4, WebView2) et produit
+l'installateur Inno Setup avec installation/désinstallation silencieuses ; le
+job « Tests internes » rejoue `tests/run.sh` avec JUCE 8.0.4 réel (12 groupes
+C++, 81 tests JS, syntaxe `-Werror`).

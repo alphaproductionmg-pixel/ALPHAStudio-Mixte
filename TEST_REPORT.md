@@ -328,6 +328,23 @@ Release `-Werror`** sur `windows-2022` et l'installateur est produit. Ce
 qu'elle ne prouve pas : aucun son sur carte audio matérielle, aucun plugin
 VST3 réel, aucune installation sur une machine utilisateur (W-1/W-2/W-3, C3).
 
+### 3.7 CI des commits de finalisation (`54fe310`, `8fa6dc3`)
+
+| Commit | Contenu | Workflow | Run | Résultat |
+|---|---|---|---|---|
+| `54fe310` | représentation fidèle des 12 types (pont) + test p1cx9 + docs | Windows JUCE/WebView2 build | **46179901343** | **success** (4 min 45 s) |
+| `54fe310` | idem | J1 Web Audio regression | **46179901350** | **success** (26 s) |
+| `8fa6dc3` | création des canaux fidèle au type choisi (12 types) + test p1cx10 + docs | Windows JUCE/WebView2 build (headSha `8fa6dc35a287295de9861240fe111feaef71925c`) | **46180355060** | **success** — jobs « Tests internes C++17, J1 et pont J2-J6 » **success** et « Compilation Windows / WebView2 » **success** |
+| `8fa6dc3` | idem | J1 Web Audio regression | **46180355098** | **success** (33 s) |
+
+Le job « Tests internes » de la CI rejoue `tests/run.sh` avec JUCE 8.0.4
+réellement cloné (`JUCE_MODULES_DIR`) : 12 groupes C++, **81 tests JS** et la
+syntaxe JUCE `-Werror` sont donc verts **sur le runner**, pas seulement en
+sandbox. Le job « Compilation Windows / WebView2 » compile le moteur et l'hôte
+en **MSVC Release** (ASIO SDK 2.3.4, WebView2 1.0.1901.177), construit
+l'installateur Inno Setup et exécute une installation/désinstallation
+silencieuse.
+
 ## 4. Ce qui N'A PAS été testé (limites honnêtes)
 
 - **Chargement XML `.alpha` avec médias et plugins VST3 réels** : non testé —
