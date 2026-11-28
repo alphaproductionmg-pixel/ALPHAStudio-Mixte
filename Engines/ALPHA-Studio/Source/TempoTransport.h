@@ -150,7 +150,7 @@ struct Transport
         const int bar = (int) std::floor (bars + 1.0e-10);
         const int i = segmentHint != nullptr ? *segmentHint : tempoSegmentAtSample (sample);
         const int numerator = std::max (1, audioTempoMap.segments[(size_t) i].numerator);
-        const int beat = std::clamp ((int) std::floor ((bars - bar) * numerator + 1.0e-8));
+        const int beat = std::clamp ((int) std::floor ((bars - bar) * numerator + 1.0e-8), 0, numerator - 1);
         return (std::int64_t) bar * 64 + beat;
     }
 
