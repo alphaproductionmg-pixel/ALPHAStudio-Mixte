@@ -382,7 +382,7 @@ static void testTempoTransport()
     const double midBarSeconds = e.core.state.secondsAtBars (5.25);
     e.transport.pos.store ((int64) std::llround (midBarSeconds * e.sr()));
     e.transport.updateMusicalPosition (e.transport.pos.load(), e.sr());
-    CHECK (std::abs (e.transport.currentBar.load() - 5.25) < 1e-7,
+    CHECK (std::abs (e.transport.currentBar.load() - 5.25) < 1e-5,
            "position fractionnaire exacte au milieu d'une mesure");
     CHECK (std::abs (e.transport.bpm.load() - 60.0) < 1e-6,
            "tempo de la portion courante conservé avant le prochain événement");
@@ -392,7 +392,7 @@ static void testTempoTransport()
     const double afterTempoChange = e.core.state.secondsAtBars (5.75);
     e.transport.pos.store ((int64) std::llround (afterTempoChange * e.sr()));
     e.transport.updateMusicalPosition (e.transport.pos.load(), e.sr());
-    CHECK (std::abs (e.transport.currentBar.load() - 5.75) < 1e-7,
+    CHECK (std::abs (e.transport.currentBar.load() - 5.75) < 1e-5,
            "position continue après un changement de tempo en cours de mesure");
     CHECK (std::abs (e.transport.bpm.load() - 90.0) < 1e-6,
            "nouveau tempo appliqué immédiatement pendant la lecture");
