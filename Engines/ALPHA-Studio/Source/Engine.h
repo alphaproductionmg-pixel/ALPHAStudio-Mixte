@@ -181,8 +181,8 @@ struct Transport
         const auto& seg = audioTempoMap.segments[(size_t) tempoSegmentAtBars (bars)];
         const double quarterNotes = (double) jmax (1, seg.numerator) * 4.0 / (double) jmax (1, seg.denominator);
         const double secondsPerBar = quarterNotes * 60.0 / jlimit (20.0, 300.0, seg.bpm);
-        return seg.startSamples + (int64) std::llround ((bars - seg.startBars) * secondsPerBar
-                                                        * jmax (8000.0, sampleRate.load()));
+        return seg.startSamples + (int64) std::ceil ((bars - seg.startBars) * secondsPerBar
+                                                        * jmax (8000.0, sampleRate.load()) - 1.0e-9);
     }
 
     int64 beatKeyAtSample (int64 sample, double rate, int* segmentHint = nullptr) const noexcept
@@ -2280,7 +2280,7 @@ public:
         const double bar = std::floor (bars + 1.0e-10);
         const double barStartSeconds = tempoTrack ? core.state.secondsAtBars (bar)
                                                   : core.state.secondsAtBarsFixedTempo (bar, safeBpm);
-        transport.barStartSamples.store ((int64) std::llround (barStartSeconds * rate));
+        transport.barStartSamples.store ((int64) std::ceil (barStartSeconds * rate - 1.0e-9));
         transport.beatSamples.store (jmax (1.0, beatSeconds * rate));
         transport.beatsPerBar.store (numerator);
         transport.currentBar.store (bars);
@@ -2306,7 +2306,7 @@ public:
             const double segmentBpm = tempoTrack ? core.state.bpmAt (startBar) : fixedBpm;
             const double startSeconds = tempoTrack ? core.state.secondsAtBars (startBar)
                                                    : core.state.secondsAtBarsFixedTempo (startBar, fixedBpm);
-            segments.push_back ({ (int64) std::llround (startSeconds * rate), startBar,
+            segments.push_back ({ (int64) std::ceil (startSeconds * rate - 1.0e-9), startBar,
                                   jlimit (20.0, 300.0, segmentBpm),
                                   jlimit (1, 64, sig.numerator),
                                   jmax (1, sig.denominator) });
@@ -2317,13 +2317,13 @@ public:
 
         if (core.state.tempoMode == "track")
         {
-            transport.loopStart.store ((int64) std::llround (core.state.secondsAtBars (core.state.loopStartBars) * rate));
-            transport.loopEnd.store ((int64) std::llround (core.state.secondsAtBars (core.state.loopEndBars) * rate));
+            transport.loopStart.store ((int64) std::ceil (core.state.secondsAtBars (core.state.loopStartBars) * rate - 1.0e-9));
+            transport.loopEnd.store ((int64) std::ceil (core.state.secondsAtBars (core.state.loopEndBars) * rate - 1.0e-9));
         }
         else
         {
-            transport.loopStart.store ((int64) std::llround (core.state.secondsAtBarsFixedTempo (core.state.loopStartBars, safeBpm) * rate));
-            transport.loopEnd.store ((int64) std::llround (core.state.secondsAtBarsFixedTempo (core.state.loopEndBars, safeBpm) * rate));
+            transport.loopStart.store ((int64) std::ceil (core.state.secondsAtBarsFixedTempo (core.state.loopStartBars, safeBpm) * rate - 1.0e-9));
+            transport.loopEnd.store ((int64) std::ceil (core.state.secondsAtBarsFixedTempo (core.state.loopEndBars, safeBpm) * rate - 1.0e-9));
         }
     }
     void handleMidiNote (int trackIndex, int pitch, int velocity, bool on)
@@ -2405,6 +2405,7 @@ public:
             const int64 nextTempo = transport.nextTempoBoundaryAfter (renderPos);
             if (nextTempo > renderPos && nextTempo - renderPos < thisOut)
                 thisOut = (int) (nextTempo - renderPos);
+            buffer.setSize (2, thisOut, false, false, true);
             buffer.clear();
             transport.updateMusicalPosition (renderPos, transport.sampleRate.load());
             graph.processBlock (buffer, midi);
