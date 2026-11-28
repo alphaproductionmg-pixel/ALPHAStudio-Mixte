@@ -419,11 +419,38 @@ static void testAuditV6ExtendedModel()
     assert (tempo.state.tempoEvents.size() == 1);
     assert (! tempo.command ("removeTempoEvent", commandPayload ({ { "bars", JsonValue (1.0) } })));  // le projet garde un tempo
 
+    // Round-trip fractionnaire sur une carte combinant plusieurs changements.
+    ProjectCore mapRoundTrip;
+    assert (mapRoundTrip.command ("addTempoEvent", commandPayload ({ { "bars", JsonValue (3.5) }, { "bpm", JsonValue (90.0) } })));
+    assert (mapRoundTrip.command ("addTempoEvent", commandPayload ({ { "bars", JsonValue (6.25) }, { "bpm", JsonValue (60.0) } })));
+    assert (mapRoundTrip.command ("addSignature", commandPayload ({ { "bars", JsonValue (5.0) }, { "numerator", JsonValue (7) }, { "denominator", JsonValue (8) } })));
+    for (const double bar : { 1.125, 2.75, 3.499, 3.5, 4.25, 5.0, 5.25, 6.25, 8.75, 100.125 })
+    {
+        const double seconds = mapRoundTrip.state.secondsAtBars (bar);
+        assert (std::abs (mapRoundTrip.state.barsAtSeconds (seconds) - bar) < 1e-8);
+    }
+
+    // Le mode fixe ignore les événements de piste sans les détruire.
+    ProjectCore tempoModes;
+    assert (tempoModes.command ("addTempoEvent", commandPayload ({ { "bars", JsonValue (3.0) }, { "bpm", JsonValue (72.0) } })));
+    assert (tempoModes.command ("setFixedTempo", commandPayload ({ { "tempo", JsonValue (100.0) } })));
+    assert (tempoModes.state.tempoEvents.size() == 2);
+    assert (std::abs (tempoModes.state.secondsAtBarsFixedTempo (5.0, 100.0) - 4.8) < 1e-9);
+    assert (tempoModes.command ("setTempo", commandPayload ({ { "bpm", JsonValue (110.0) } })));
+    assert (tempoModes.state.tempoEvents.size() == 2);
+    assert (tempoModes.command ("setTempoMode", commandPayload ({ { "mode", JsonValue ("track") } })));
+    assert (tempoModes.state.tempoEvents.size() == 2);
+    assert (std::abs (tempoModes.state.bpmAt (4.0) - 72.0) < 1e-9);
+    assert (! tempoModes.command ("setTempo", commandPayload ({ { "bpm", JsonValue (301.0) } })));
+
     // --- changements de mesure réels
     assert (core.command ("addSignature", commandPayload ({ { "bars", JsonValue (9.0) }, { "numerator", JsonValue (3) }, { "denominator", JsonValue (4) } })));
     assert (core.state.signatureAt (10.0).numerator == 3);
     assert (! core.command ("addSignature", commandPayload ({ { "bars", JsonValue (17.0) }, { "numerator", JsonValue (5) }, { "denominator", JsonValue (3) } })));
-    assert (core.lastError.find ("puissance de 2") != std::string::npos);
+    assert (core.lastError.find ("Dénominateur invalide") != std::string::npos);
+    assert (! core.command ("addSignature", commandPayload ({ { "bars", JsonValue (17.5) }, { "numerator", JsonValue (5) }, { "denominator", JsonValue (8) } })));
+    assert (core.lastError.find ("mesure entière") != std::string::npos);
+    assert (! core.command ("addSignature", commandPayload ({ { "bars", JsonValue (17.0) }, { "numerator", JsonValue (5) }, { "denominator", JsonValue (32) } })));
     assert (core.command ("removeSignature", commandPayload ({ { "bars", JsonValue (9.0) } })));
 
     // --- informations projet réelles
