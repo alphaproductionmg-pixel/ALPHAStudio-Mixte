@@ -35,6 +35,15 @@ test('le métronome suit les frontières musicales exactes', () => {
   assert.match(engine, /sampleAtBars\s*\(beatStartBar\)/);
 });
 
+test('le détecteur de métronome compare le temps avant de mémoriser sa nouvelle valeur', () => {
+  const start = engine.indexOf('const int64 beatKey =');
+  const end = engine.indexOf('const int64 offSamples', start);
+  assert.ok(start >= 0 && end > start);
+  const block = engine.slice(start, end);
+  assert.ok(block.indexOf('if (beatKey != previousBeat || i == 0)') <
+            block.indexOf('previousBeat = beatKey'));
+});
+
 test('le mode fixe conserve la carte Track pour un retour ultérieur', () => {
   const setTempo = core.match(/static bool setTempo\s*\([\s\S]*?static bool setLoop/);
   const setFixed = core.match(/static bool setFixedTempo\s*\([\s\S]*?static bool setTrackTempo/);
