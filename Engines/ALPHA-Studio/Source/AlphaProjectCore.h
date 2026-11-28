@@ -2948,8 +2948,20 @@ private:
         else if (field == "arm") t.arm = v.type == JsonValue::Type::Bool ? v.boolean : static_cast<bool> (v.number);
         else if (field == "volumeDb") t.volumeDb = clampValue (jNumber (p, "value", t.volumeDb), -60.0, 12.0);
         else if (field == "pan") t.pan = clampValue (jNumber (p, "value", t.pan), -1.0, 1.0);
-        else if (field == "bus") s.assignTrackBus (t, static_cast<int> (clampValue (jNumber (p, "value", t.bus), 0.0,
-                                                                                     std::max (0.0, static_cast<double> (s.buses.size()) - 1.0))));
+        else if (field == "bus")
+        {
+            s.assignTrackBus (t, static_cast<int> (clampValue (jNumber (p, "value", t.bus), 0.0,
+                                                               std::max (0.0, static_cast<double> (s.buses.size()) - 1.0))));
+            /* CORRECTIONS POINT 1 (insertion) — le LIBELLÉ de sortie suit le
+               bus réellement affecté (indice + identité stable posés ensemble
+               par assignTrackBus). Sans cela, « setTrack field=bus » laissait
+               un libellé périmé (« Bus A ») sur une piste sommée dans un autre
+               bus : affichage faux et, côté moteur, repli par nom sur le
+               mauvais bus. Un canal sommé dans un Groupe/FX conserve le nom du
+               Groupe comme libellé (c'est sa destination réelle). */
+            if (t.outputTrackId.empty() && t.bus >= 0 && t.bus < static_cast<int> (s.buses.size()))
+                t.outputDevice = s.buses[static_cast<size_t> (t.bus)].name;
+        }
         else if (field == "sendDb") t.sendDb = clampValue (jNumber (p, "value", t.sendDb), -60.0, 12.0);
         else if (field == "instrument") t.instrument = v.type == JsonValue::Type::Bool ? v.boolean : static_cast<bool> (v.number);
         /* POINT 1 — mono et phase : propriétés de canal réelles, appliquées
@@ -3954,13 +3966,32 @@ private:
         for (const auto& v : p.get ("paramNames").array) i.paramNames.push_back (v.string);
         return i;
     }
+    /* CORRECTIONS POINT 1 (insertion) — le bus visé par une commande d'insert
+       peut être désigné par IDENTITÉ STABLE (« busId »/« id ») comme toutes les
+       autres commandes de bus ; « busIndex » reste accepté en compatibilité. Un
+       busId inconnu est refusé explicitement, jamais replié sur un autre bus :
+       un bus réordonné, renommé ou supprimé ne peut plus recevoir les greffons
+       destinés à un autre. */
+    static int insertBusIndex (const ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        const auto bid = jString (p, "busId", jString (p, "id"));
+        if (! bid.empty())
+        {
+            const int b = s.busIndexById (bid);
+            if (b < 0) { err = "Insert refusé : bus introuvable (id " + bid + ")"; return -1; }
+            return b;
+        }
+        const int b = jInt (p, "busIndex", -1);
+        if (b < 0 || b >= static_cast<int> (s.buses.size())) { err = "Indice de bus invalide"; return -1; }
+        return b;
+    }
     static bool insertTarget (ProjectState& s, const JsonValue& p, std::vector<InsertState>& out, std::string& err)
     {
         const auto kind = jString (p, "kind", "track");
         if (kind == "bus")
         {
-            const int b = jInt (p, "busIndex", -1);
-            if (b < 0 || b >= static_cast<int> (s.buses.size())) { err = "Indice de bus invalide"; return false; }
+            const int b = insertBusIndex (s, p, err);
+            if (b < 0) return false;
             out = s.buses[static_cast<size_t> (b)].inserts;
             return true;
         }
@@ -3972,7 +4003,12 @@ private:
     static void commitInserts (ProjectState& s, const JsonValue& p, const std::vector<InsertState>& inserts)
     {
         if (jString (p, "kind", "track") == "bus")
-            s.buses[static_cast<size_t> (std::max (0, jInt (p, "busIndex", 0)))].inserts = inserts;
+        {
+            std::string ignored;
+            const int b = insertBusIndex (s, p, ignored);   // déjà validé par insertTarget
+            if (b < 0) return;
+            s.buses[static_cast<size_t> (b)].inserts = inserts;
+        }
         else
             s.tracks[static_cast<size_t> (std::max (0, jInt (p, "index", 0)))].inserts = inserts;
     }

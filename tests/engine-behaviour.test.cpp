@@ -55,6 +55,15 @@ static int idxById (AlphaEngine& e, const String& id)
     for (size_t i = 0; i < e.tracks.size(); ++i) if (e.tracks[i]->id == id) return (int) i;
     return -1;
 }
+/* POINT 1 (corrections finales) — libellé de fin de test HONNÊTE : un test
+   n'affiche PASS que si aucune de SES vérifications n'a échoué. Le compteur
+   global reste l'autorité (BEHAVIOUR_OK / BEHAVIOUR_ECHECS et code retour). */
+static void rapport (const char* label, int echecsAvant)
+{
+    const int n = failures - echecsAvant;
+    if (n == 0) std::printf ("%s : PASS\n", label);
+    else        std::printf ("%s : FAIL (%d vérification(s) en échec)\n", label, n);
+}
 static String cmd (AlphaEngine& e, const String& name, const String& json)
 {
     const String err = e.command (name, json);
@@ -1087,6 +1096,616 @@ static void testAlphaPersistence (AlphaEngine& e)
 }
 
 
+// ---------------------------------------------------------------------------
+// T17 → T21 — CORRECTIONS POINT 1 : insertion et réconciliation PAR IDENTITÉ.
+// Un canal ajouté en première position ou au milieu d'une liste réordonnée ne
+// doit jamais provoquer le transfert des objets moteur (nœuds srcId/tapId/
+// faderId, nœuds de départ, inserts), des routages ou des voies de prise d'un
+// AUTRE canal. Tout est mesuré sur les identifiants de nœuds RÉELS du graphe
+// et sur les fichiers de prise réellement écrits.
+static String trackSignature (AlphaEngine& e, const String& id)
+{
+    const int i = idxById (e, id);
+    if (i < 0) return "absent";
+    const auto* t = e.tracks[(size_t) i].get();
+    String s = String ((int64) t->srcId.uid) + "/" + String ((int64) t->tapId.uid) + "/" + String ((int64) t->faderId.uid);
+    for (const auto& snd : t->sendGains) s += "/s" + String ((int64) snd.first.uid);
+    for (const auto& ins : t->inserts) if (ins.node != nullptr) s += "/i" + String ((int64) ins.node->nodeID.uid);
+    return s;
+}
+static String busSignature (AlphaEngine& e, const String& id)
+{
+    for (size_t i = 0; i < e.buses.size(); ++i)
+        if (e.buses[i]->busId == id)
+        {
+            const auto* b = e.buses[i].get();
+            String s = String ((int64) b->id.uid) + "/" + String ((int64) b->tapId.uid);
+            for (const auto& snd : b->sendGains) s += "/s" + String ((int64) snd.first.uid);
+            for (const auto& ins : b->inserts) if (ins.node != nullptr) s += "/i" + String ((int64) ins.node->nodeID.uid);
+            return s;
+        }
+    return "absent";
+}
+static String jsonArray (const std::vector<String>& objets)
+{
+    String s = "[";
+    for (size_t i = 0; i < objets.size(); ++i) { if (i) s += ","; s += "{" + objets[i] + "}"; }
+    return s + "]";
+}
+static String docState (const std::vector<String>& pistes, const std::vector<String>& bus)
+{
+    String d = "{\"state\":{\"format\":\"ALPHAPROJ\"";
+    if (! pistes.empty()) d += ",\"tracks\":" + jsonArray (pistes);
+    if (! bus.empty())    d += ",\"buses\":" + jsonArray (bus);
+    return d + "}}";
+}
+/* liste de TOUS les identifiants de nœuds du graphe portés par les canaux
+   (pistes et bus) : permet de vérifier qu'aucun nœud préexistant n'est
+   réaffecté à un canal neuf. */
+static String uidNodesCanaux (AlphaEngine& e)
+{
+    String s = "|";
+    for (size_t i = 0; i < e.tracks.size(); ++i)
+    {
+        const auto* t = e.tracks[i].get();
+        s += String ((int64) t->srcId.uid) + "|" + String ((int64) t->tapId.uid) + "|" + String ((int64) t->faderId.uid) + "|";
+        for (const auto& snd : t->sendGains) s += String ((int64) snd.first.uid) + "|";
+        for (const auto& ins : t->inserts) if (ins.node != nullptr) s += String ((int64) ins.node->nodeID.uid) + "|";
+    }
+    for (size_t i = 0; i < e.buses.size(); ++i)
+    {
+        const auto* b = e.buses[i].get();
+        s += String ((int64) b->id.uid) + "|" + String ((int64) b->tapId.uid) + "|";
+        for (const auto& snd : b->sendGains) s += String ((int64) snd.first.uid) + "|";
+        for (const auto& ins : b->inserts) if (ins.node != nullptr) s += String ((int64) ins.node->nodeID.uid) + "|";
+    }
+    return s;
+}
+static std::vector<int64> uidsPiste (AlphaEngine& e, const String& id)
+{
+    std::vector<int64> v;
+    const int i = idxById (e, id);
+    if (i < 0) return v;
+    const auto* t = e.tracks[(size_t) i].get();
+    v.push_back ((int64) t->srcId.uid); v.push_back ((int64) t->tapId.uid); v.push_back ((int64) t->faderId.uid);
+    for (const auto& snd : t->sendGains) v.push_back ((int64) snd.first.uid);
+    for (const auto& ins : t->inserts) if (ins.node != nullptr) v.push_back ((int64) ins.node->nodeID.uid);
+    return v;
+}
+static String entreeId (const String& id)     { return "\"id\":\"" + id + "\""; }
+static String entreeNeuve (const String& nom) { return "\"name\":\"" + nom + "\""; }
+
+// T17 — insertion d'une piste EN PREMIÈRE position
+static void testInsertTrackFirst (AlphaEngine& e)
+{
+    const int echecsAvant = failures;
+    e.graph.prepareToPlay (e.sr(), 512);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"G\",\"channelType\":\"group\"}").isEmpty(), "T17 groupe créé");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"A\"}").isEmpty(), "T17 piste A créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"B\"}").isEmpty(), "T17 piste B créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"C\"}").isEmpty(), "T17 piste C créée");
+    const String idG = e.tracks[0]->id, idA = e.tracks[1]->id, idB = e.tracks[2]->id, idC = e.tracks[3]->id;
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":3,\"outputTrackId\":\"" + idG + "\"}").isEmpty(), "T17 C routée vers le groupe");
+    CHECK (cmd (e, "addSend", "{\"index\":1,\"targetId\":\"" + idG + "\",\"db\":-5.0}").isEmpty(), "T17 départ de A vers le groupe");
+    CHECK (cmd (e, "addSend", "{\"index\":2,\"targetId\":\"" + idG + "\",\"db\":-8.0,\"preFader\":true}").isEmpty(), "T17 départ pré-fader de B");
+    CHECK (cmd (e, "setTrack", "{\"index\":1,\"field\":\"volumeDb\",\"value\":-3.0}").isEmpty(), "T17 niveau de A");
+    CHECK (cmd (e, "setTrack", "{\"index\":2,\"field\":\"volumeDb\",\"value\":-6.0}").isEmpty(), "T17 niveau de B");
+    CHECK (cmd (e, "setTrack", "{\"index\":3,\"field\":\"volumeDb\",\"value\":-9.0}").isEmpty(), "T17 niveau de C");
+    CHECK ((int) e.tracks.size() == 4, "T17 quatre objets piste");
+
+    const String sigG = trackSignature (e, idG), sigA = trackSignature (e, idA),
+                 sigB = trackSignature (e, idB), sigC = trackSignature (e, idC);
+    CHECK (sigA != "absent" && sigA != sigB && sigB != sigC, "T17 chaque canal a ses propres nœuds");
+    const int iA = idxById (e, idA);
+    CHECK (iA >= 0 && e.tracks[(size_t) iA]->sendGains.size() == 1, "T17 nœud de départ de A créé");
+    const String uidAvant = uidNodesCanaux (e);
+
+    // ---- insertion d'une piste NEUVE en première position, ordre du reste conservé
+    const String doc = docState ({ entreeNeuve ("Nouvelle"), entreeId (idA), entreeId (idB), entreeId (idC), entreeId (idG) }, {});
+    CHECK (cmd (e, "replaceState", doc).isEmpty(), "T17 insertion en première position acceptée");
+    CHECK ((int) e.core.state.tracks.size() == 5, "T17 cinq pistes au modèle");
+    const String idN = alphaString (e.core.state.tracks[0].id);
+    CHECK (idN.isNotEmpty() && idN != idA && idN != idB && idN != idC && idN != idG, "T17 identité unique fabriquée pour la nouvelle piste");
+    CHECK (alphaString (e.core.state.tracks[1].id) == idA && alphaString (e.core.state.tracks[2].id) == idB
+           && alphaString (e.core.state.tracks[3].id) == idC && alphaString (e.core.state.tracks[4].id) == idG,
+           "T17 ordre du modèle : nouvelle piste en tête, les autres dans leur ordre");
+
+    // ---- le moteur suit : ordre ET identité, sans transférer les objets
+    CHECK ((int) e.tracks.size() == 5, "T17 cinq objets piste côté moteur");
+    CHECK (e.tracks[0]->id == idN, "T17 l'objet de tête est bien la nouvelle piste");
+    CHECK (! e.tracks[0]->id.startsWith ("pending_"), "T17 aucune identité provisoire ne subsiste");
+    CHECK (idxById (e, idA) == 1 && idxById (e, idB) == 2 && idxById (e, idC) == 3 && idxById (e, idG) == 4,
+           "T17 ordre du moteur aligné sur le modèle");
+    CHECK (trackSignature (e, idA) == sigA, "T17 A a conservé SES nœuds (src/tap/fader/départ)");
+    CHECK (trackSignature (e, idB) == sigB, "T17 B a conservé SES nœuds");
+    CHECK (trackSignature (e, idC) == sigC, "T17 C a conservé SES nœuds");
+    CHECK (trackSignature (e, idG) == sigG, "T17 le groupe a conservé SES nœuds");
+    const String sigN = trackSignature (e, idN);
+    CHECK (sigN != "absent" && sigN != sigA && sigN != sigB && sigN != sigC && sigN != sigG, "T17 la nouvelle piste a SES propres nœuds");
+    {   // aucun nœud de la nouvelle piste n'est un nœud préexistant
+        bool chevauchement = false;
+        for (const auto uid : uidsPiste (e, idN))
+            if (uidAvant.contains ("|" + String (uid) + "|")) chevauchement = true;
+        CHECK (! chevauchement, "T17 aucun nœud existant n'a été réaffecté à la nouvelle piste");
+        CHECK (uidsPiste (e, idN).size() == 3, "T17 la nouvelle piste a bien ses trois nœuds (src, tap pré-fader, fader)");
+    }
+    // ---- propriétés et routages sur le BON objet
+    CHECK (e.tracks[1]->name == "A" && std::abs (e.tracks[1]->volDb - (-3.0f)) < 1.0e-4f, "T17 nom et niveau de A sur l'objet de A");
+    CHECK (e.tracks[2]->name == "B" && std::abs (e.tracks[2]->volDb - (-6.0f)) < 1.0e-4f, "T17 nom et niveau de B sur l'objet de B");
+    CHECK (e.tracks[3]->name == "C" && std::abs (e.tracks[3]->volDb - (-9.0f)) < 1.0e-4f, "T17 nom et niveau de C sur l'objet de C");
+    CHECK (e.tracks[4]->channelType == "group", "T17 le groupe a conservé son type");
+    CHECK (e.tracks[3]->outputTrackId == idG, "T17 destination de C conservée");
+    CHECK ((int) e.tracks[1]->sends.size() == 1 && (int) e.tracks[2]->sends.size() == 1 && e.tracks[2]->sends[0].preFader,
+           "T17 départs restés sur leurs propriétaires");
+    {   // câblage réel : chaque départ aboutit toujours sur la chaîne du groupe
+        const int kG = idxById (e, idG);
+        CHECK (kG >= 0, "T17 groupe présent");
+        if (kG >= 0)
+        {
+            CHECK (countFrom (e.graph, e.tracks[1]->sendGains[0].first) == 2, "T17 départ de A toujours câblé sur 2 canaux");
+            CHECK (countFrom (e.graph, e.tracks[2]->sendGains[0].first) == 2, "T17 départ de B toujours câblé sur 2 canaux");
+            CHECK (countConn (e.graph, e.tracks[3]->faderId, e.tracks[(size_t) kG]->tapId) == 2, "T17 C toujours sommée dans le groupe (2 canaux)");
+        }
+    }
+    pump (e, 4);
+    CHECK (countFrom (e.graph, e.tracks[1]->faderId) > 0, "T17 graphe vivant après pompage");
+    {   // état publié à l'interface : ordre et identités
+        const String js = e.stateJson();
+        CHECK (js.contains (idN) && js.indexOf (idN) < js.indexOf (idA), "T17 état publié : nouvelle piste en tête");
+        CHECK (! js.contains ("pending_"), "T17 aucune identité provisoire publiée");
+    }
+    rapport ("  T17 insertion d'une piste en première position (identité et nœuds conservés)", echecsAvant);
+}
+
+// T18 — insertion AU MILIEU avec réorganisation simultanée
+static void testInsertTrackMiddleReordered (AlphaEngine& e)
+{
+    const int echecsAvant = failures;
+    e.graph.prepareToPlay (e.sr(), 512);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"Dossier F\",\"channelType\":\"folder\"}").isEmpty(), "T18 dossier créé");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"G\",\"channelType\":\"group\"}").isEmpty(), "T18 groupe créé");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"A\"}").isEmpty(), "T18 A créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"B\"}").isEmpty(), "T18 B créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"C\"}").isEmpty(), "T18 C créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"D\"}").isEmpty(), "T18 D créée");
+    const String idF = e.tracks[0]->id, idG = e.tracks[1]->id, idA = e.tracks[2]->id,
+                 idB = e.tracks[3]->id, idC = e.tracks[4]->id, idD = e.tracks[5]->id;
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":2,\"parent\":\"" + idF + "\",\"outputTrackId\":\"" + idG + "\"}").isEmpty(), "T18 A dans le dossier, vers le groupe");
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":3,\"parent\":\"" + idF + "\"}").isEmpty(), "T18 B dans le dossier");
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":5,\"outputTrackId\":\"" + idG + "\"}").isEmpty(), "T18 D vers le groupe");
+    CHECK (cmd (e, "addSend", "{\"index\":4,\"targetId\":\"" + idG + "\",\"db\":-4.0}").isEmpty(), "T18 départ de C vers le groupe");
+    CHECK (cmd (e, "setTrack", "{\"index\":2,\"field\":\"volumeDb\",\"value\":-2.0}").isEmpty(), "T18 niveau A");
+    CHECK (cmd (e, "setTrack", "{\"index\":3,\"field\":\"volumeDb\",\"value\":-5.0}").isEmpty(), "T18 niveau B");
+    CHECK (cmd (e, "setTrack", "{\"index\":4,\"field\":\"volumeDb\",\"value\":-7.0}").isEmpty(), "T18 niveau C");
+    CHECK (cmd (e, "setTrack", "{\"index\":5,\"field\":\"volumeDb\",\"value\":-10.0}").isEmpty(), "T18 niveau D");
+
+    const String sigF = trackSignature (e, idF), sigG = trackSignature (e, idG), sigA = trackSignature (e, idA),
+                 sigB = trackSignature (e, idB), sigC = trackSignature (e, idC), sigD = trackSignature (e, idD);
+
+    // ---- réorganisation + insertion au milieu, en UN SEUL commit
+    const String doc = docState ({ entreeId (idC), entreeId (idA), entreeNeuve ("Milieu"), entreeId (idD),
+                                   entreeId (idB), entreeId (idG), entreeId (idF) }, {});
+    CHECK (cmd (e, "replaceState", doc).isEmpty(), "T18 commit réordonné avec insertion au milieu");
+    CHECK ((int) e.core.state.tracks.size() == 7, "T18 sept pistes au modèle");
+    const String idM = alphaString (e.core.state.tracks[2].id);
+    CHECK (idM.isNotEmpty() && idM != idA && idM != idB && idM != idC && idM != idD && idM != idF && idM != idG,
+           "T18 identité unique pour la piste insérée au milieu");
+    CHECK (alphaString (e.core.state.tracks[0].id) == idC && alphaString (e.core.state.tracks[1].id) == idA
+           && alphaString (e.core.state.tracks[3].id) == idD && alphaString (e.core.state.tracks[4].id) == idB
+           && alphaString (e.core.state.tracks[5].id) == idG && alphaString (e.core.state.tracks[6].id) == idF,
+           "T18 ordre du modèle appliqué");
+
+    CHECK ((int) e.tracks.size() == 7, "T18 sept objets côté moteur");
+    CHECK (e.tracks[0]->id == idC && e.tracks[1]->id == idA && e.tracks[2]->id == idM && e.tracks[3]->id == idD
+           && e.tracks[4]->id == idB && e.tracks[5]->id == idG && e.tracks[6]->id == idF,
+           "T18 ordre du moteur = ordre du modèle, identité par identité");
+    CHECK (trackSignature (e, idA) == sigA, "T18 A a conservé SES nœuds");
+    CHECK (trackSignature (e, idB) == sigB, "T18 B a conservé SES nœuds");
+    CHECK (trackSignature (e, idC) == sigC, "T18 C a conservé SES nœuds (dont son nœud de départ)");
+    CHECK (trackSignature (e, idD) == sigD, "T18 D a conservé SES nœuds");
+    CHECK (trackSignature (e, idF) == sigF && trackSignature (e, idG) == sigG, "T18 dossier et groupe ont conservé leurs nœuds");
+    CHECK (trackSignature (e, idM) != "absent" && trackSignature (e, idM) != sigA && trackSignature (e, idM) != sigC,
+           "T18 la piste insérée a ses propres nœuds");
+
+    // ---- propriétés structurelles restées sur leur propriétaire
+    CHECK (e.tracks[1]->parent == idF && e.tracks[1]->outputTrackId == idG, "T18 appartenance et destination de A intactes");
+    CHECK (e.tracks[4]->parent == idF && e.tracks[4]->outputTrackId.isEmpty(), "T18 appartenance de B intacte, sans destination inventée");
+    CHECK (e.tracks[3]->outputTrackId == idG && e.tracks[3]->parent.isEmpty(), "T18 destination de D intacte");
+    CHECK ((int) e.tracks[0]->sends.size() == 1 && alphaString (e.tracks[0]->sends[0].targetId) == idG, "T18 départ de C resté sur C");
+    CHECK ((int) e.tracks[1]->sends.size() == 0 && (int) e.tracks[3]->sends.size() == 0, "T18 aucun départ transféré à A ou D");
+    CHECK (std::abs (e.tracks[1]->volDb - (-2.0f)) < 1.0e-4f && std::abs (e.tracks[4]->volDb - (-5.0f)) < 1.0e-4f
+           && std::abs (e.tracks[0]->volDb - (-7.0f)) < 1.0e-4f && std::abs (e.tracks[3]->volDb - (-10.0f)) < 1.0e-4f,
+           "T18 niveaux restés sur leur canal après réorganisation");
+    CHECK (e.tracks[5]->channelType == "group" && e.tracks[6]->channelType == "folder", "T18 types restés sur leur canal");
+    CHECK (countConn (e.graph, e.tracks[0]->sendGains[0].first, e.tracks[5]->tapId) == 2, "T18 départ de C toujours câblé sur le groupe (2 canaux)");
+    CHECK (countConn (e.graph, e.tracks[1]->faderId, e.tracks[5]->tapId) == 2, "T18 A toujours sommée dans le groupe");
+    CHECK (countConn (e.graph, e.tracks[3]->faderId, e.tracks[5]->tapId) == 2, "T18 D toujours sommée dans le groupe");
+    pump (e, 4);
+    CHECK (countFrom (e.graph, e.tracks[0]->faderId) > 0, "T18 graphe vivant après pompage");
+    rapport ("  T18 insertion au milieu + réorganisation simultanée (identités et nœuds)", echecsAvant);
+}
+
+// T19 — insertion et réorganisation des BUS
+static void testBusInsertionAndReorder (AlphaEngine& e)
+{
+    const int echecsAvant = failures;
+    e.graph.prepareToPlay (e.sr(), 512);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"A\"}").isEmpty(), "T19 piste A créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"B\"}").isEmpty(), "T19 piste B créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"C\"}").isEmpty(), "T19 piste C créée");
+    CHECK ((int) e.buses.size() >= 4, "T19 au moins quatre bus");
+    const String idA = e.tracks[0]->id, idB = e.tracks[1]->id, idC = e.tracks[2]->id;
+    const String b0 = e.buses[0]->busId, b1 = e.buses[1]->busId, b2 = e.buses[2]->busId, b3 = e.buses[3]->busId;
+    CHECK (cmd (e, "setBus", "{\"id\":\"" + b1 + "\",\"field\":\"name\",\"value\":\"Retours\"}").isEmpty(), "T19 bus 2 renommé");
+    CHECK (cmd (e, "setBus", "{\"id\":\"" + b2 + "\",\"field\":\"name\",\"value\":\"Effets\"}").isEmpty(), "T19 bus 3 renommé");
+    CHECK (cmd (e, "setBus", "{\"id\":\"" + b3 + "\",\"field\":\"name\",\"value\":\"Sous mix\"}").isEmpty(), "T19 bus 4 renommé");
+    CHECK (cmd (e, "setBusRouting", "{\"busId\":\"" + b2 + "\",\"outputDevice\":\"Sorties 3-4\",\"outputChannel\":2}").isEmpty(), "T19 sortie du bus 3");
+    // chaque piste sur un bus différent
+    CHECK (cmd (e, "setTrack", "{\"index\":0,\"field\":\"bus\",\"value\":1}").isEmpty(), "T19 A sur le bus 2");
+    CHECK (cmd (e, "setTrack", "{\"index\":1,\"field\":\"bus\",\"value\":2}").isEmpty(), "T19 B sur le bus 3");
+    CHECK (cmd (e, "setTrack", "{\"index\":2,\"field\":\"bus\",\"value\":3}").isEmpty(), "T19 C sur le bus 4");
+    const String sigA = trackSignature (e, idA), sigB = trackSignature (e, idB), sigC = trackSignature (e, idC);
+    const String sb0 = busSignature (e, b0), sb1 = busSignature (e, b1), sb2 = busSignature (e, b2), sb3 = busSignature (e, b3);
+    CHECK (sb0 != sb1 && sb1 != sb2 && sb2 != sb3 && sb0 != "absent", "T19 chaque bus a ses propres nœuds");
+
+    // ---- 1. bus AJOUTÉ EN PREMIÈRE position + réorganisation
+    {
+        const String doc = docState ({}, { entreeNeuve ("Bus Nouveau"), entreeId (b2), entreeId (b0), entreeId (b3), entreeId (b1) });
+        CHECK (cmd (e, "replaceState", doc).isEmpty(), "T19 insertion d'un bus en tête acceptée");
+        CHECK ((int) e.core.state.buses.size() == 5, "T19 cinq bus au modèle");
+        const String bn = alphaString (e.core.state.buses[0].id);
+        CHECK (bn.isNotEmpty() && bn != b0 && bn != b1 && bn != b2 && bn != b3, "T19 identité unique pour le nouveau bus");
+        CHECK (alphaString (e.core.state.buses[1].id) == b2 && alphaString (e.core.state.buses[2].id) == b0
+               && alphaString (e.core.state.buses[3].id) == b3 && alphaString (e.core.state.buses[4].id) == b1,
+               "T19 ordre des bus du modèle appliqué");
+        CHECK ((int) e.buses.size() == 5, "T19 cinq objets bus côté moteur");
+        CHECK (e.buses[0]->busId == bn && e.buses[1]->busId == b2 && e.buses[2]->busId == b0
+               && e.buses[3]->busId == b3 && e.buses[4]->busId == b1, "T19 ordre du moteur = ordre du modèle");
+        CHECK (busSignature (e, b0) == sb0, "T19 le bus 1 a conservé SES nœuds");
+        CHECK (busSignature (e, b1) == sb1, "T19 le bus 2 a conservé SES nœuds");
+        CHECK (busSignature (e, b2) == sb2, "T19 le bus 3 a conservé SES nœuds");
+        CHECK (busSignature (e, b3) == sb3, "T19 le bus 4 a conservé SES nœuds");
+        CHECK (busSignature (e, bn) != "absent" && busSignature (e, bn) != sb0 && busSignature (e, bn) != sb2,
+               "T19 le nouveau bus a ses propres nœuds");
+        CHECK (e.buses[1]->name == "Effets" && e.buses[4]->name == "Retours" && e.buses[3]->name == "Sous mix",
+               "T19 noms restés sur leur bus après réorganisation");
+        CHECK (e.buses[1]->outputDevice == "Sorties 3-4" && e.buses[1]->outputChannel == 2, "T19 sortie physique restée sur son bus");
+        // les pistes suivent leur bus par identité, avec recâblage réel
+        CHECK (e.tracks[0]->busId == b1 && e.tracks[1]->busId == b2 && e.tracks[2]->busId == b3, "T19 affectations de bus conservées par identité");
+        CHECK (countConn (e.graph, e.tracks[0]->faderId, e.busHeadOf (e.buses[4].get())) == 2, "T19 A toujours câblée sur SON bus (2 canaux)");
+        CHECK (countConn (e.graph, e.tracks[1]->faderId, e.busHeadOf (e.buses[1].get())) == 2, "T19 B toujours câblée sur SON bus");
+        CHECK (countConn (e.graph, e.tracks[2]->faderId, e.busHeadOf (e.buses[3].get())) == 2, "T19 C toujours câblée sur SON bus");
+        CHECK (trackSignature (e, idA) == sigA && trackSignature (e, idB) == sigB && trackSignature (e, idC) == sigC,
+               "T19 les pistes n'ont pas été touchées par la réorganisation des bus");
+        pump (e, 4);
+        CHECK (countFrom (e.graph, e.buses[1]->id) > 0, "T19 graphe de bus vivant après pompage");
+
+        // ---- 2. bus AJOUTÉ AU MILIEU
+        const String doc2 = docState ({}, { entreeId (bn), entreeId (b2), entreeNeuve ("Bus Milieu"), entreeId (b0), entreeId (b3), entreeId (b1) });
+        CHECK (cmd (e, "replaceState", doc2).isEmpty(), "T19 insertion d'un bus au milieu acceptée");
+        const String bm = alphaString (e.core.state.buses[2].id);
+        CHECK (bm.isNotEmpty() && bm != bn && bm != b0 && bm != b1 && bm != b2 && bm != b3, "T19 identité unique pour le bus du milieu");
+        CHECK ((int) e.buses.size() == 6 && e.buses[0]->busId == bn && e.buses[1]->busId == b2 && e.buses[2]->busId == bm
+               && e.buses[3]->busId == b0 && e.buses[4]->busId == b3 && e.buses[5]->busId == b1,
+               "T19 ordre du moteur après insertion au milieu");
+        CHECK (busSignature (e, b0) == sb0 && busSignature (e, b1) == sb1 && busSignature (e, b2) == sb2 && busSignature (e, b3) == sb3,
+               "T19 les quatre bus d'origine ont conservé leurs nœuds");
+        CHECK (e.buses[2]->name == "Bus Milieu" && e.buses[1]->name == "Effets", "T19 noms sur les bons objets");
+        CHECK (e.tracks[0]->busId == b1 && e.tracks[1]->busId == b2 && e.tracks[2]->busId == b3, "T19 affectations des pistes inchangées");
+        CHECK (countConn (e.graph, e.tracks[1]->faderId, e.busHeadOf (e.buses[1].get())) == 2, "T19 B toujours câblée sur le bus Effets");
+        CHECK (countConn (e.graph, e.tracks[0]->faderId, e.busHeadOf (e.buses[5].get())) == 2, "T19 A toujours câblée sur le bus Retours");
+        const String jsBus = e.stateJson();
+        CHECK (! jsBus.contains ("pending_"), "T19 aucune identité provisoire publiée");
+    }
+    rapport ("  T19 insertion et réorganisation des bus (identité, nœuds, routages)", echecsAvant);
+}
+
+// T20 — suppressions et insertions combinées avec réorganisation
+static void testCombinedRemoveInsertReorder (AlphaEngine& e)
+{
+    const int echecsAvant = failures;
+    e.graph.prepareToPlay (e.sr(), 512);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"F\",\"channelType\":\"folder\"}").isEmpty(), "T20 dossier créé");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"G\",\"channelType\":\"group\"}").isEmpty(), "T20 groupe créé");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"A\"}").isEmpty(), "T20 A créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"B\"}").isEmpty(), "T20 B créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"C\"}").isEmpty(), "T20 C créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"D\"}").isEmpty(), "T20 D créée");
+    const String idF = e.tracks[0]->id, idG = e.tracks[1]->id, idA = e.tracks[2]->id,
+                 idB = e.tracks[3]->id, idC = e.tracks[4]->id, idD = e.tracks[5]->id;
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":2,\"parent\":\"" + idF + "\",\"outputTrackId\":\"" + idG + "\"}").isEmpty(), "T20 A dans le dossier, vers le groupe");
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":4,\"outputTrackId\":\"" + idG + "\"}").isEmpty(), "T20 C vers le groupe");
+    CHECK (cmd (e, "addSend", "{\"index\":3,\"targetId\":\"" + idG + "\",\"db\":-6.0}").isEmpty(), "T20 départ de B");
+    CHECK (cmd (e, "addSend", "{\"index\":5,\"targetId\":\"" + idG + "\",\"db\":-3.0}").isEmpty(), "T20 départ de D");
+
+    // ---- suppression réelle d'une piste AU MILIEU (B), puis réorganisation + insertion
+    CHECK (cmd (e, "removeTrack", "{\"index\":3}").isEmpty(), "T20 piste B supprimée");
+    CHECK (idxById (e, idB) < 0, "T20 objet de B retiré du moteur");
+    const String sigF = trackSignature (e, idF), sigG = trackSignature (e, idG),
+                 sigA = trackSignature (e, idA), sigC = trackSignature (e, idC), sigD = trackSignature (e, idD);
+    CHECK (sigA != "absent" && sigC != "absent" && sigD != "absent", "T20 les survivants existent");
+
+    const String doc = docState ({ entreeId (idD), entreeNeuve ("Ajoutee"), entreeId (idA), entreeId (idC),
+                                   entreeId (idG), entreeId (idF) }, {});
+    CHECK (cmd (e, "replaceState", doc).isEmpty(), "T20 commit combiné accepté");
+    CHECK ((int) e.core.state.tracks.size() == 6, "T20 six pistes au modèle (5 survivantes + 1 ajoutée)");
+    const String idX = alphaString (e.core.state.tracks[1].id);
+    CHECK (idX.isNotEmpty() && idX != idB, "T20 l'ajoutée a une identité propre (pas celle de la supprimée)");
+    CHECK ((int) e.tracks.size() == 6, "T20 six objets côté moteur");
+    CHECK (e.tracks[0]->id == idD && e.tracks[1]->id == idX && e.tracks[2]->id == idA && e.tracks[3]->id == idC
+           && e.tracks[4]->id == idG && e.tracks[5]->id == idF, "T20 ordre et identité du moteur");
+    CHECK (trackSignature (e, idA) == sigA && trackSignature (e, idC) == sigC && trackSignature (e, idD) == sigD
+           && trackSignature (e, idF) == sigF && trackSignature (e, idG) == sigG,
+           "T20 tous les survivants ont conservé leurs nœuds");
+    CHECK (trackSignature (e, idB) == "absent" && idxById (e, idB) < 0, "T20 l'objet supprimé ne réapparaît pas");
+    const String jsT20 = e.stateJson();
+    CHECK (! jsT20.contains (idB), "T20 l'identifiant supprimé n'est plus publié");
+    for (size_t i = 0; i < e.core.state.tracks.size(); ++i)
+    {
+        CHECK (alphaString (e.core.state.tracks[i].id) != idB, "T20 aucune piste du modèle ne reprend l'id supprimé");
+        CHECK (alphaString (e.core.state.tracks[i].outputTrackId) != idB && alphaString (e.core.state.tracks[i].parent) != idB,
+               "T20 aucune référence à la piste supprimée");
+    }
+    // propriétés et câblage des survivants
+    CHECK (e.tracks[2]->parent == idF && e.tracks[2]->outputTrackId == idG, "T20 A a conservé son dossier et sa destination");
+    CHECK ((int) e.tracks[0]->sends.size() == 1 && (int) e.tracks[3]->sends.size() == 0, "T20 départ de D conservé, aucun départ inventé à C");
+    CHECK (countConn (e.graph, e.tracks[0]->sendGains[0].first, e.tracks[4]->tapId) == 2, "T20 départ de D toujours câblé sur le groupe");
+    CHECK (countConn (e.graph, e.tracks[2]->faderId, e.tracks[4]->tapId) == 2, "T20 A toujours sommée dans le groupe");
+    pump (e, 4);
+    CHECK (countFrom (e.graph, e.tracks[3]->faderId) > 0, "T20 graphe vivant après pompage");
+
+    // ---- un document PÉRIMÉ qui redéclare la piste supprimée ne ressuscite rien
+    const String docPerime = docState ({ entreeId (idD), entreeId (idX), entreeId (idA), entreeId (idC),
+                                         entreeId (idG), entreeId (idF),
+                                         "\"id\":\"" + idB + "\",\"name\":\"B fantôme\"" }, {});
+    const String errPerimee = cmd (e, "replaceState", docPerime);
+    CHECK (errPerimee.isEmpty(), "T20 document périmé traité sans erreur bloquante");
+    CHECK (idxById (e, idD) >= 0 && trackSignature (e, idD) == sigD, "T20 les survivants ne sont pas perturbés par le document périmé");
+    CHECK ((int) e.tracks.size() == (int) e.core.state.tracks.size(), "T20 moteur et modèle restent alignés");
+    rapport ("  T20 suppressions + insertions + réorganisation combinées", echecsAvant);
+}
+
+// T21 — modification structurelle PENDANT un enregistrement réel
+static void testRecordingDuringStructuralChange (AlphaEngine& e)
+{
+    const int echecsAvant = failures;
+    e.graph.prepareToPlay (e.sr(), 512);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"R1\",\"channelType\":\"audio\"}").isEmpty(), "T21 R1 créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"R2\",\"channelType\":\"audio\"}").isEmpty(), "T21 R2 créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"R3\",\"channelType\":\"audio\"}").isEmpty(), "T21 R3 créée");
+    const String idR1 = e.tracks[0]->id, idR2 = e.tracks[1]->id, idR3 = e.tracks[2]->id;
+    CHECK (cmd (e, "setTrack", "{\"index\":0,\"field\":\"arm\",\"value\":true}").isEmpty(), "T21 R1 armée");
+    CHECK (cmd (e, "setTrack", "{\"index\":1,\"field\":\"arm\",\"value\":true}").isEmpty(), "T21 R2 armée");
+    CHECK (cmd (e, "setTrack", "{\"index\":2,\"field\":\"arm\",\"value\":true}").isEmpty(), "T21 R3 armée");
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":1,\"inputChannel\":2}").isEmpty(), "T21 entrée distincte pour R2");
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":2,\"inputChannel\":4}").isEmpty(), "T21 entrée distincte pour R3");
+    const String sig1 = trackSignature (e, idR1), sig2 = trackSignature (e, idR2), sig3 = trackSignature (e, idR3);
+    CHECK (e.startRecording().isEmpty(), "T21 enregistrement démarré");
+    CHECK (e.recordingLaneCount() == 3, "T21 trois voies de prise réelles");
+    pump (e, 80);
+    CHECK (e.recordingLaneBytes (0) > 0 && e.recordingLaneBytes (1) > 0 && e.recordingLaneBytes (2) > 0,
+           "T21 octets réellement écrits sur les trois voies");
+    String f1, f2, f3;
+    for (int i = 0; i < e.recordingLaneCount(); ++i)
+    {
+        if (e.recordingLaneTrackId (i) == idR1) f1 = e.recordingLaneFile (i);
+        if (e.recordingLaneTrackId (i) == idR2) f2 = e.recordingLaneFile (i);
+        if (e.recordingLaneTrackId (i) == idR3) f3 = e.recordingLaneFile (i);
+    }
+    CHECK (f1.isNotEmpty() && f2.isNotEmpty() && f3.isNotEmpty() && f1 != f2 && f2 != f3, "T21 un fichier distinct par canal");
+    CHECK (File (f1).existsAsFile() && File (f2).existsAsFile() && File (f3).existsAsFile(), "T21 fichiers de prise présents sur disque");
+    const int64 octetsAvant = e.recordingLaneBytes (0);
+
+    // ---- insertion d'une piste EN TÊTE pendant la prise
+    const String doc = docState ({ entreeNeuve ("Pendant prise"), entreeId (idR1), entreeId (idR2), entreeId (idR3) }, {});
+    CHECK (cmd (e, "replaceState", doc).isEmpty(), "T21 insertion structurelle pendant la prise");
+    CHECK (e.recordingLaneCount() == 3, "T21 les trois voies sont toujours actives");
+    CHECK (idxById (e, idR1) == 1 && idxById (e, idR2) == 2 && idxById (e, idR3) == 3, "T21 les canaux armés ont suivi leur identité");
+    String g1, g2, g3;
+    bool fantome = false;
+    for (int i = 0; i < e.recordingLaneCount(); ++i)
+    {
+        const String idVoie = e.recordingLaneTrackId (i);
+        if (idVoie == idR1) g1 = e.recordingLaneFile (i);
+        else if (idVoie == idR2) g2 = e.recordingLaneFile (i);
+        else if (idVoie == idR3) g3 = e.recordingLaneFile (i);
+        else fantome = true;
+    }
+    CHECK (! fantome, "T21 aucune voie ne pointe sur un autre canal que les trois armés");
+    CHECK (g1 == f1 && g2 == f2 && g3 == f3, "T21 chaque voie a conservé SON fichier après l'insertion");
+    CHECK (trackSignature (e, idR1) == sig1 && trackSignature (e, idR2) == sig2 && trackSignature (e, idR3) == sig3,
+           "T21 les canaux armés ont conservé leurs nœuds pendant la prise");
+    pump (e, 40);
+    CHECK (e.recordingLaneBytes (0) > octetsAvant, "T21 l'écriture continue sur la voie après l'insertion");
+    CHECK (File (f1).existsAsFile() && File (f2).existsAsFile() && File (f3).existsAsFile(), "T21 fichiers toujours accessibles");
+
+    // ---- suppression du canal du milieu pendant la prise
+    CHECK (cmd (e, "removeTrack", "{\"index\":2}").isEmpty(), "T21 R2 supprimée pendant la prise");
+    CHECK (e.recordingLaneCount() == 2, "T21 la voie du canal supprimé est détachée");
+    bool voieOrpheline = false;
+    for (int i = 0; i < e.recordingLaneCount(); ++i)
+    {
+        const String idVoie = e.recordingLaneTrackId (i);
+        if (idVoie.isEmpty() || idVoie == idR2 || idxById (e, idVoie) < 0) voieOrpheline = true;
+    }
+    CHECK (! voieOrpheline, "T21 aucune voie ne référence un canal supprimé ou inexistant");
+    CHECK (File (f2).existsAsFile() && File (f2).getSize() > 0, "T21 la prise déjà écrite du canal supprimé est conservée sur disque");
+    pump (e, 30);
+    CHECK (e.stopRecording().isEmpty(), "T21 arrêt de l'enregistrement sans erreur");
+    CHECK (e.recordingLaneCount() == 0, "T21 voies libérées");
+    {   // les prises sont importées sur LES BONS canaux
+        const int i1 = idxById (e, idR1), i3 = idxById (e, idR3);
+        CHECK (i1 >= 0 && i3 >= 0, "T21 les deux canaux survivants existent");
+        int c1 = 0, c3 = 0;
+        for (size_t k = 0; k < e.core.state.tracks.size(); ++k)
+        {
+            if (alphaString (e.core.state.tracks[k].id) == idR1) c1 = (int) e.core.state.tracks[k].clips.size();
+            if (alphaString (e.core.state.tracks[k].id) == idR3) c3 = (int) e.core.state.tracks[k].clips.size();
+        }
+        CHECK (c1 >= 1, "T21 prise importée sur R1");
+        CHECK (c3 >= 1, "T21 prise importée sur R3");
+        int cx = -1;
+        for (size_t k = 0; k < e.core.state.tracks.size(); ++k)
+            if (alphaString (e.core.state.tracks[k].name) == "Pendant prise") cx = (int) e.core.state.tracks[k].clips.size();
+        CHECK (cx == 0, "T21 aucune prise importée sur la piste ajoutée pendant l'enregistrement");
+        CHECK (trackSignature (e, idR1) == sig1 && trackSignature (e, idR3) == sig3, "T21 identités conservées jusqu'au bout de la prise");
+    }
+    File (f1).deleteFile(); File (f2).deleteFile(); File (f3).deleteFile();
+    rapport ("  T21 enregistrement réel pendant une modification structurelle", echecsAvant);
+}
+
+
+// ---------------------------------------------------------------------------
+// T22 — CORRECTIONS POINT 1 (défauts liés découverts par l'inspection des
+// dépendances positionnelles restantes) : les INSERTS DE BUS.
+//  (a) syncInsertsToCore() effaçait les inserts de bus du modèle PAR INDICE à
+//      chaque synchronisation — donc à chaque publication d'état vers
+//      l'interface (stateJson) et à chaque opération d'insert sur une piste ;
+//      comme le modèle est la seule source des inserts de bus, la
+//      réconciliation suivante retirait du graphe les greffons ainsi effacés.
+//  (b) les commandes d'insert portant sur un bus (« kind":"bus" ») étaient
+//      détournées vers le chemin des inserts de PISTE : le greffon demandé pour
+//      un bus était ajouté à la piste sélectionnée.
+//  (c) la cible d'un insert de bus ne pouvait être désignée que par INDICE
+//      (busIndex) : un bus réordonné recevait les greffons d'un autre.
+// Tout est mesuré sur l'état RÉEL du modèle, sur l'état publié à l'interface et
+// sur les objets du moteur (aucune piste ne doit recevoir un greffon de bus).
+static String insertBusNom (AlphaEngine& e, const String& busId)
+{
+    for (size_t i = 0; i < e.core.state.buses.size(); ++i)
+        if (alphaString (e.core.state.buses[i].id) == busId)
+        {
+            const auto& ins = e.core.state.buses[i].inserts;
+            if (ins.empty()) return "aucun";
+            return alphaString (ins[0].name);
+        }
+    return "absent";
+}
+static int nbInsertsBus (AlphaEngine& e, const String& busId)
+{
+    for (size_t i = 0; i < e.core.state.buses.size(); ++i)
+        if (alphaString (e.core.state.buses[i].id) == busId)
+            return (int) e.core.state.buses[i].inserts.size();
+    return -1;
+}
+static String insertBusUid (AlphaEngine& e, const String& busId)
+{
+    for (size_t i = 0; i < e.core.state.buses.size(); ++i)
+        if (alphaString (e.core.state.buses[i].id) == busId)
+        {
+            const auto& ins = e.core.state.buses[i].inserts;
+            return ins.empty() ? String ("aucun") : alphaString (ins[0].uid);
+        }
+    return "absent";
+}
+
+// T22 — inserts de bus : commandes réelles, identité et conservation
+static void testBusInsertsIdentity (AlphaEngine& e)
+{
+    const int echecsAvant = failures;
+    e.graph.prepareToPlay (e.sr(), 512);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"A\"}").isEmpty(), "T22 piste A créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"B\"}").isEmpty(), "T22 piste B créée");
+    CHECK ((int) e.buses.size() >= 4, "T22 au moins quatre bus");
+    const String b0 = e.buses[0]->busId, b1 = e.buses[1]->busId, b2 = e.buses[2]->busId, b3 = e.buses[3]->busId;
+    CHECK (b0.isNotEmpty() && b0 != b1 && b1 != b2 && b2 != b3, "T22 identités de bus distinctes");
+    const String idA = e.tracks[0]->id;
+
+    // ---- 1. un greffon DIFFÉRENT déclaré sur chaque bus, visé PAR IDENTITÉ
+    CHECK (cmd (e, "addInsert", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"uid\":\"VST3|Comp|Alpha|1001\",\"name\":\"Comp Bus A\"}").isEmpty(),
+           "T22 insert ajouté au bus 1 par identité");
+    CHECK (cmd (e, "addInsert", "{\"kind\":\"bus\",\"busId\":\"" + b1 + "\",\"uid\":\"VST3|Eq|Alpha|1002\",\"name\":\"EQ Bus B\"}").isEmpty(),
+           "T22 insert ajouté au bus 2 par identité");
+    CHECK (cmd (e, "addInsert", "{\"kind\":\"bus\",\"busId\":\"" + b2 + "\",\"uid\":\"VST3|Limit|Alpha|1003\",\"name\":\"Limiteur Bus C\"}").isEmpty(),
+           "T22 insert ajouté au bus 3 par identité");
+    CHECK (insertBusNom (e, b0) == "Comp Bus A", "T22 le bus 1 porte SON greffon");
+    CHECK (insertBusNom (e, b1) == "EQ Bus B", "T22 le bus 2 porte SON greffon");
+    CHECK (insertBusNom (e, b2) == "Limiteur Bus C", "T22 le bus 3 porte SON greffon");
+    CHECK (nbInsertsBus (e, b3) == 0, "T22 le bus 4 n'a reçu aucun greffon");
+    CHECK (insertBusUid (e, b0) == "VST3|Comp|Alpha|1001" && insertBusUid (e, b2) == "VST3|Limit|Alpha|1003",
+           "T22 identité réelle des greffons conservée sur leur bus");
+    /* (b) la commande ne doit PAS être détournée sur une piste : aucune piste
+       ne reçoit de greffon ni côté moteur ni côté modèle. */
+    CHECK ((int) e.tracks[0]->inserts.size() == 0 && (int) e.tracks[1]->inserts.size() == 0,
+           "T22 aucun greffon ajouté au graphe d'une piste par une commande de bus");
+    CHECK ((int) e.core.state.tracks[0].inserts.size() == 0 && (int) e.core.state.tracks[1].inserts.size() == 0,
+           "T22 aucun insert déclaré sur une piste par une commande de bus");
+    /* busId inconnu : refus explicite, rien n'est écrit nulle part */
+    CHECK (! cmd (e, "addInsert", "{\"kind\":\"bus\",\"busId\":\"bus-inexistant\",\"uid\":\"VST3|X|Y|9\",\"name\":\"Fantome\"}").isEmpty(),
+           "T22 busId inconnu refusé");
+    CHECK (nbInsertsBus (e, b0) == 1 && nbInsertsBus (e, b3) == 0, "T22 refus sans effet sur les bus");
+    CHECK ((int) e.core.state.tracks[0].inserts.size() == 0, "T22 refus sans effet sur les pistes");
+
+    // ---- 2. publication d'état RÉELLE vers l'interface (stateJson appelle
+    //         syncInsertsToCore) : les inserts de bus doivent survivre.
+    const String publie = e.stateJson();
+    CHECK (publie.contains ("Comp Bus A") && publie.contains ("EQ Bus B") && publie.contains ("Limiteur Bus C"),
+           "T22 les trois greffons de bus sont publiés à l'interface");
+    CHECK (insertBusNom (e, b0) == "Comp Bus A" && insertBusNom (e, b1) == "EQ Bus B" && insertBusNom (e, b2) == "Limiteur Bus C",
+           "T22 inserts de bus conservés après une publication d'état");
+    /* même synchronisation que celle déclenchée par une opération d'insert sur
+       une piste (addInsertReal / removeInsertReal / bypass / paramètre) */
+    e.syncInsertsToCore();
+    CHECK (insertBusNom (e, b0) == "Comp Bus A" && insertBusNom (e, b1) == "EQ Bus B" && insertBusNom (e, b2) == "Limiteur Bus C",
+           "T22 inserts de bus conservés après une synchronisation d'inserts de piste");
+    const String publie2 = e.stateJson();
+    CHECK (publie2.contains ("Comp Bus A") && publie2.contains ("Limiteur Bus C"),
+           "T22 les greffons de bus restent publiés après plusieurs synchronisations");
+
+    // ---- 3. réorganisation des bus : chaque greffon suit SON bus
+    const String sb1 = busSignature (e, b1), sb2 = busSignature (e, b2);
+    {
+        const String doc = docState ({}, { entreeId (b2), entreeId (b0), entreeId (b3), entreeId (b1) });
+        CHECK (cmd (e, "replaceState", doc).isEmpty(), "T22 réorganisation des bus acceptée");
+        CHECK ((int) e.buses.size() == 4 && e.buses[0]->busId == b2 && e.buses[1]->busId == b0
+               && e.buses[2]->busId == b3 && e.buses[3]->busId == b1, "T22 ordre du moteur = ordre du modèle");
+        CHECK (insertBusNom (e, b2) == "Limiteur Bus C", "T22 le greffon du bus 3 a suivi SON bus en première position");
+        CHECK (insertBusNom (e, b0) == "Comp Bus A", "T22 le greffon du bus 1 a suivi SON bus");
+        CHECK (insertBusNom (e, b1) == "EQ Bus B", "T22 le greffon du bus 2 a suivi SON bus en dernière position");
+        CHECK (nbInsertsBus (e, b3) == 0, "T22 le bus sans greffon n'en a reçu aucun");
+        CHECK (busSignature (e, b1) == sb1 && busSignature (e, b2) == sb2, "T22 nœuds des bus conservés pendant la réorganisation");
+    }
+
+    // ---- 4. suppression d'un bus au milieu : les survivants gardent leurs
+    //         greffons, aucun greffon du bus supprimé ne réapparaît ailleurs.
+    CHECK (cmd (e, "removeBus", "{\"id\":\"" + b0 + "\"}").isEmpty(), "T22 bus 1 supprimé");
+    CHECK (insertBusNom (e, b0) == "absent", "T22 le bus supprimé a disparu du modèle");
+    CHECK (busSignature (e, b0) == "absent", "T22 les nœuds du bus supprimé ont disparu du moteur");
+    CHECK (insertBusNom (e, b1) == "EQ Bus B", "T22 le bus 2 a conservé SON greffon après la suppression");
+    CHECK (insertBusNom (e, b2) == "Limiteur Bus C", "T22 le bus 3 a conservé SON greffon après la suppression");
+    int fantomes = 0;
+    for (size_t i = 0; i < e.core.state.buses.size(); ++i)
+        for (const auto& ins : e.core.state.buses[i].inserts)
+            if (alphaString (ins.uid) == "VST3|Comp|Alpha|1001") ++fantomes;
+    CHECK (fantomes == 0, "T22 le greffon du bus supprimé ne réapparaît sur aucun autre bus");
+    const String publie3 = e.stateJson();
+    CHECK (! publie3.contains ("Comp Bus A") && publie3.contains ("EQ Bus B") && publie3.contains ("Limiteur Bus C"),
+           "T22 publication honnête après suppression : le greffon disparu n'est plus annoncé");
+
+    // ---- 5. bypass d'un insert de bus par identité : appliqué au bon bus
+    CHECK (cmd (e, "setInsertBypass", "{\"kind\":\"bus\",\"busId\":\"" + b2 + "\",\"insertIndex\":0,\"bypassed\":true}").isEmpty(),
+           "T22 bypass accepté sur le bus 3");
+    {
+        bool trouve = false;
+        for (size_t i = 0; i < e.core.state.buses.size(); ++i)
+            if (alphaString (e.core.state.buses[i].id) == b2 && ! e.core.state.buses[i].inserts.empty())
+                trouve = e.core.state.buses[i].inserts[0].bypassed;
+        CHECK (trouve, "T22 bypass réellement inscrit sur le bus visé");
+    }
+    {
+        bool autreTouche = false;
+        for (size_t i = 0; i < e.core.state.buses.size(); ++i)
+            if (alphaString (e.core.state.buses[i].id) != b2)
+                for (const auto& ins : e.core.state.buses[i].inserts) if (ins.bypassed) autreTouche = true;
+        CHECK (! autreTouche, "T22 aucun autre bus n'a été court-circuité");
+    }
+    CHECK (idxById (e, idA) >= 0 && (int) e.tracks[(size_t) idxById (e, idA)]->inserts.size() == 0,
+           "T22 la piste A n'a toujours aucun greffon à la fin du test");
+    pump (e, 4);
+    CHECK (countFrom (e.graph, e.buses[0]->id) > 0, "T22 graphe de bus vivant après pompage");
+    rapport ("  T22 inserts de bus (commandes réelles, identité et conservation)", echecsAvant);
+}
+
 int main()
 {
     MessageManager::getInstance();
@@ -1097,6 +1716,12 @@ int main()
         { AlphaEngine e; testEngineIdentitySync (e); }
         { AlphaEngine e; testEngineModelDivergence (e); }
         { AlphaEngine e; testAlphaPersistence (e); }
+        { AlphaEngine e; testInsertTrackFirst (e); }
+        { AlphaEngine e; testInsertTrackMiddleReordered (e); }
+        { AlphaEngine e; testBusInsertionAndReorder (e); }
+        { AlphaEngine e; testCombinedRemoveInsertReorder (e); }
+        { AlphaEngine e; testRecordingDuringStructuralChange (e); }
+        { AlphaEngine e; testBusInsertsIdentity (e); }
         { AlphaEngine e; testAudioRealtime (e); }
         { AlphaEngine e; testMultiRecording (e); }
         { AlphaEngine e; testOutputsAndRender (e); }
