@@ -858,7 +858,9 @@ static void testAuditDisponibilite()
     assert (std::abs (core.state.bpmAt (10.0) - 140.0) < 1e-9);
     JsonValue t1 (JsonValue::Type::Object); t1["bars"] = JsonValue (1.0); t1["bpm"] = JsonValue (100.0);
     assert (core.command ("addTempoEvent", t1));
-    assert (std::abs (core.state.bpm - 100.0) < 1e-9);                     // tempo du projet mis à jour
+    assert (std::abs (core.state.bpm - 120.0) < 1e-9);                     // la carte inactive ne remplace pas le tempo fixe
+    assert (core.command ("setTrackTempo", JsonValue (JsonValue::Type::Object)));
+    assert (std::abs (core.state.bpm - 100.0) < 1e-9);                     // le mode piste active la valeur de la carte
     JsonValue d9 (JsonValue::Type::Object); d9["bars"] = JsonValue (9.0);
     assert (core.command ("removeTempoEvent", d9));
     assert (std::abs (core.state.bpmAt (10.0) - 100.0) < 1e-9);
