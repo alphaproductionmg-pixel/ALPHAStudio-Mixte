@@ -761,3 +761,218 @@ complet : `TEST_REPORT.md` §3.9.
 
 Le **POINT 2 n'a pas été commencé** ; ce rapport attend la **vérification
 indépendante** avant tout passage au POINT 2.
+
+---
+
+## 11. RAPPORT FINAL — mission corrective finale POINT 1 : synchronisation RÉELLE des paramètres et de l'état binaire des inserts VST3 des bus
+
+Mission exclusive (le POINT 2 n'a pas été commencé). Base : tête `573f882`
+(livraison précédente « insertion et réconciliation PAR IDENTITÉ »). Commit de
+code : **`b24e117`**. Version : **0.5.2 conservée** (même livraison corrective,
+règle `CHANGELOG.md`).
+
+### 11.1 Défaut principal signalé — cause technique exacte
+
+`reconcileBusInsertsWithCore()` (et `reconcileInsertsWithCore()` pour les
+pistes, même schéma) concluait « inserts identiques » via `sameInserts()` —
+qui ne compare que l'**identité du greffon** (taille de la liste, nœud non
+nul, uid numérique / chemin du module / nom réel) — puis n'appliquait **que
+`node->setBypassed(wanted[k].bypassed)`** avant de `continue`r. Conséquences
+réelles, vérifiées par l'audit puis par contre-preuve chiffrée (§11.5) :
+
+1. `setInsertParameter` (bus) mettait à jour `params[]` du modèle ; la
+   réconciliation ne transmettait **rien** au processeur VST3 vivant ;
+2. la publication d'état suivante (`stateJson()` → `syncInsertsToCore()`)
+   recopiait le modèle **depuis le processeur** (`insertStateOf`) : la valeur
+   demandée était **écrasée** — modification perdue en silence ;
+3. `setInsertState` était classé **non structurel** (`needsStructural`
+   renvoyait `false`) : aucune réconciliation ne suivait, l'état binaire
+   n'atteignait jamais l'instance, et la sync suivante l'écrasait aussi ;
+4. `addBusInsert()` appliquait `setStateInformation` à la création mais
+   **jamais** les `params[]` déclarés par le modèle.
+
+### 11.2 Défauts LIÉS découverts par l'inspection obligatoire (tous corrigés)
+
+- **D-A — formats base64 incompatibles entre l'écriture et la lecture du
+  moteur** : le moteur publiait les états de greffons en base64 **brut**
+  (`Base64::toBase64` dans `insertStateOf` et `buildStateFromEngine`) mais les
+  décodait avec `MemoryBlock::fromBase64Encoding`, qui exige le format JUCE
+  **« taille.base64 »** (`toBase64Encoding`). Un état publié par le moteur
+  n'était donc **jamais décodable par le moteur lui-même** : même avec la
+  réconciliation corrigée, `setStateInformation` aurait reçu un bloc vide.
+  Corrigé par `alphaStateFromBase64()` : décodage **tolérant aux deux
+  formats** (JUCE « taille.base64 » des `.alpha` antérieurs et base64 brut du
+  modèle/`.alphaproj`/interface), avec `flush()` réel du flux — sans flush, le
+  bloc conserve la **capacité allouée** (32 o) au lieu des octets décodés et un
+  état court était transmis avec des octets parasites.
+- **D-B — destruction des instances lors d'un simple réordonnancement** :
+  toute différence de liste (ajout, suppression, **déplacement**) faisait
+  détruire la chaîne entière puis la recréer. Pour un insert de bus, un
+  `moveInsert` détruisait donc des greffons fonctionnels. Corrigé par
+  `conserverInsertsDeclares()` : les instances dont l'identité est toujours
+  déclarée sont **conservées et remises dans l'ordre du modèle** ; seuls les
+  greffons **manquants** sont instanciés (`restoreMissingTrackInserts` /
+  `restoreMissingBusInserts`), avec signalement explicite des greffons
+  déclarés mais introuvables (`insertIssues`).
+- **D-C — état binaire appliqué puis écrasé par les `params[]` périmés** :
+  après application d'un état (qui **porte** les paramètres du greffon), la
+  passe de paramètres repoussait les `params[]` publiés par une
+  synchronisation **antérieure**. Corrigé : quand un état est appliqué, le
+  modèle est immédiatement repeuplé depuis les valeurs **réelles** du
+  processeur et la passe de paramètres est sautée.
+- **D-D — persistance des inserts de bus** : `buildStateFromEngine()`
+  (sauvegarde `.alpha` via `<STATE>` et `.alphaproj` via `portableState`)
+  conservait les inserts de bus **du modèle** sans restituer l'état **vivant**
+  des greffons (contrairement aux pistes) : une sauvegarde écrite avant une
+  publication d'état perdait les réglages réels. Corrigé : l'état vivant est
+  restitué quand l'instanciation est complète, avec garde-fou asynchrone
+  (liste moteur plus courte que le modèle = instanciation en cours → la
+  déclaration du modèle est conservée intacte, côté sync ET côté sauvegarde).
+- **D-E — `enabled` décoratif** : l'état « actif/inactif » publié n'était pas
+  recopié dans `insertStateOf` et ne pilotait rien. Corrigé : `Insert.enabled`
+  suit le modèle, le bypass **réel** du nœud = `bypassed || !enabled`, et
+  `insertStateOf` publie la valeur réelle.
+- **D-F — aucune validation des états/indices côté modèle** :
+  `setInsertState` acceptait n'importe quelle chaîne (état indécodable persisté
+  puis ignoré en silence) ; `setInsertParameter` fabriquait des valeurs pour
+  des indices **au-delà des paramètres réels** du greffon. Corrigés :
+  `isBase64Text()` (base64 brut + format JUCE) refuse explicitement un état
+  invalide ; un indice ≥ `paramNames.size()` (greffon instancié) est refusé
+  avec son erreur — aucune valeur fantôme.
+- **D-G — pont de commandes incomplet** : `setInsertParameter`, `addInsert`,
+  `removeInsert`, `moveInsert` absents de `ENGINE_CHECKED_COMMANDS`
+  (`native-bridge.js`) : succès affichés sans accusé vérifiable du moteur.
+  Corrigé (+ livrable `alpha-studio.html` reconstruit via `build.py`).
+- **D-H — bypass d'insert de bus dans l'UI** : simple toast « commandé par la
+  table de mixage », rien n'était transmis. Corrigé (`windows3.js`) : commande
+  RÉELLE `setInsertBypass {kind:"bus", busId, insertIndex}` avec accusé
+  vérifié ; l'identité stable du bus (`b.id` publié) est portée par chaque
+  instance affichée.
+
+### 11.3 Fonctionnement réel après corrections
+
+- **Paramètres** : chaque `setInsertParameter` (piste ou bus) atteint
+  l'instance vivante — `AudioProcessorParameter::setValueNotifyingHost` sur
+  l'**indice réel** dans l'ordre `getParameters()` (le même ordre que la
+  sérialisation), valeur **bornée à [0,1]** (format normalisé VST3), écriture
+  seulement si la valeur du processeur en diffère (aucune notification
+  inutile, paramètres non modifiés conservés). Le bypass est **indépendant**
+  des paramètres (T23 §6). Les réconciliations et publications ultérieures ne
+  ramènent jamais une valeur en arrière : `Insert.appliedParams` et la
+  référence « déjà appliqué » de `syncInsertsToCore` rendent le cycle
+  modèle → processeur → modèle **convergent**.
+- **État binaire** : transmis à l'instance (`setStateInformation`)
+  **uniquement** s'il diffère du dernier état transmis (`appliedState`) et du
+  dernier état **publié** (`publishedState`) — jamais restauré à chaque
+  réconciliation, l'instance fonctionnelle n'est **ni détruite ni remplacée**
+  (mêmes `nodeID` mesurés, T25/T27). États invalides : base64 indécodable
+  **refusé par le modèle** (erreur explicite) ; état décodable mais refusé par
+  le greffon : traité proprement (le processeur de test le rejette sans rien
+  changer), l'anomalie est publiée (`insertIssues`), le modèle republié porte
+  ensuite l'état **réel** du greffon.
+- **Structure** : ajout/suppression/déplacement d'inserts et réorganisation
+  des bus conservent les **mêmes instances** (nodeID identiques mesurés) ;
+  chaque paramètre atteint le greffon du **bon bus** et du **bon emplacement**.
+- **Audio** : la chaîne réelle piste → inserts de bus → prise → fader → sortie
+  traite le signal avec les valeurs appliquées : rendu hors ligne mesuré dans
+  le WAV, RMS ×0,25 après `setInsertParameter(0,25)` (facteur exact du
+  processeur de test), second paramètre audible indépendamment (×0,375),
+  bypass = signal de référence, sortie de bypass = traitement paramétré (T28).
+
+### 11.4 Tests comportementaux ajoutés (T23 → T28, `tests/engine-behaviour.test.cpp`)
+
+Aucun greffon VST3 commercial n'est installable dans l'environnement de test :
+le chemin **réel** de transmission est vérifié avec un processeur de test
+déterministe (`alphatest::GainPlugin`, format `alphatest::TestFormat`)
+**réellement instancié dans le graphe par le code de production** (findPlugin →
+AudioPluginFormatManager → addBusInsert → réconciliation →
+`setValueNotifyingHost`/`setStateInformation`). Sortie = entrée × Gain ×
+(0,5 + Mix) ; compteurs internes : états appliqués, états rejetés, blocs audio
+traités. **T28 n'est pas une comparaison de structures** : le signal rendu est
+mesuré échantillon par échantillon dans le fichier WAV.
+
+| Test | Objet | Résultat |
+|---|---|---|
+| T23 | Paramètre transmis à l'instance réelle, conservé par le modèle, non annulé par réconciliations/publications ; bypass indépendant ; instance non recréée | PASS |
+| T24 | Paramètres multiples indépendants (bonne cible, aucune réinitialisation croisée), bornage réel 0..1, indice inexistant refusé | PASS |
+| T25 | État binaire appliqué SANS changement d'identité ; jamais restauré inutilement ; nouvelle version réellement appliquée ; états invalide/incompatible traités proprement | PASS |
+| T26 | Persistance `.alpha` ET `.alphaproj` : params/bypass/état restaurés sur l'instance recréée, réconciliation conserve | PASS |
+| T27 | Structure : ajout/suppression/`moveInsert` + réorganisation des bus — MÊMES instances (nodeID), chaque valeur atteint le bon bus/emplacement | PASS |
+| T28 | Traitement audio RÉEL : RMS mesuré ×0,25 / ×0,375 / bypass = référence ; blocs réellement traités comptés | PASS |
+
+### 11.5 Contre-preuve chiffrée (le code corrigé est nécessaire)
+
+Les **mêmes** T23→T28 exécutés sur le code **HEAD non corrigé** (`573f882`,
+fichiers moteur restaurés depuis Git, harnais identique) :
+**45 ECHEC** — T23 : 9, T24 : 7, T25 : 9, T26 : 8, T27 : 7, T28 : 5
+(`BEHAVIOUR_ECHECS=45`). Sur le code corrigé : **0 ECHEC**, T1→T28
+(`BEHAVIOUR_OK`). Les échecs HEAD incluent les preuves directes du défaut :
+« le PROCESSEUR RÉEL a reçu la valeur 0,25 (avant correction : resté à 1,0) »,
+« la publication d'état n'écrase PAS la valeur », « setStateInformation REÇU
+par le processeur », ratios RMS de T28 non conformes.
+
+### 11.6 Régressions obligatoires (aucun test supprimé ni affaibli)
+
+- Harnais natif complet **T1 → T28** : 0 ECHEC (`BEHAVIOUR_OK`) — T13–T22
+  (insertion/réconciliation par identité, enregistrement pendant modification
+  structurelle, inserts de bus) conservés et réexécutés tels quels.
+- Noyau C++17 (`tests/alpha-core.test.cpp`) : 12 groupes PASS.
+- `node --test tests/*.test.js` : **83/83**. La seule assertion statique
+  concernée par le refactor (`point1g` : `sameInserts (t->inserts, wanted)`)
+  est **adaptée à la structure renforcée** (identité comparée dans
+  `conserverInsertsDeclares`, état appliqué via `applyInsertStateToProcessor`)
+  — garantie conservée et étendue, maintenant prouvée comportementalement par
+  T23→T28.
+- `tests/run.sh` : 5/5 (livrable reconstruit, syntaxe JS, noyau, pont, syntaxe
+  JUCE 8.0.4, `git diff --check`).
+
+### 11.7 Fichiers modifiés (commit `b24e117`)
+
+- `Engines/ALPHA-Studio/Source/Engine.h` — `Insert` étendu (appliedState,
+  publishedState, appliedParams, enabled) ; `applyInsertStateToProcessor` ;
+  `alphaStateFromBase64` ; `conserverInsertsDeclares` ;
+  `restoreMissing{Track,Bus}Inserts` ; `manquants` ; `applyDeclared*Insert` ;
+  réconciliations piste/bus ; `syncInsertsToCore` (référence « déjà appliqué »
+  + garde-fou asynchrone) ; `insertStateOf` (enabled réel) ;
+  `buildStateFromEngine` (état vivant des inserts de bus) ;
+  `needsStructural` (setInsertState structurel) ; `insertIssues` publié.
+- `Engines/ALPHA-Studio/Source/AlphaProjectCore.h` — `isBase64Text` /
+  `isBase64Body` ; `setInsertParameter` borné aux paramètres réels ;
+  `setInsertState` validé.
+- `UI/AlphaStudio/native-bridge.js` — `ENGINE_CHECKED_COMMANDS` +=
+  setInsertParameter, addInsert, removeInsert, moveInsert.
+- `UI/AlphaStudio/src/windows3.js` — bypass réel des inserts de bus
+  (busId porté par l'instance) ; `UI/AlphaStudio/alpha-studio.html`
+  reconstruit (`build.py`, 1 254 485 o).
+- `tests/engine-behaviour.test.cpp` — T23→T28 + processeur/format de test
+  déterministes (+662 lignes).
+- `tests/point1-native.test.js` — assertion statique adaptée/renforcée.
+
+### 11.8 Limitations restantes (honnêtes)
+
+- La vérification avec des greffons **VST3 commerciaux** reste à faire sur
+  Windows (aucun module VST3 installable dans la sandbox) ; le chemin de
+  transmission testé est exactement celui de production (mêmes fonctions
+  moteur, mêmes commandes), seuls le format et le processeur diffèrent.
+- Un état binaire **refusé par un greffon réel** (taille/contenu incompatible)
+  ne peut pas être détecté comme tel par le moteur (l'API VST3 ne renvoie pas
+  d'échec) : le greffon reste fonctionnel avec son état vivant, et la
+  publication suivante remet le modèle sur l'état réel (comportement vérifié
+  avec le processeur de test, qui signale ses rejets).
+- Les valeurs de paramètres sont transmises en **normalisé 0..1** (format
+  VST3) ; les greffons exposant des paramètres non normalisables suivent leur
+  propre conversion interne.
+- FX mono/surround : **non implémentées** (déclaration inchangée).
+- La compensation de latence des inserts (D9) reste non implémentée.
+
+### 11.9 Version finale, commits et CI
+
+- **Version 0.5.2 conservée** (même livraison corrective).
+- **Commit de code** : `b24e117` — CI push : runs `46197404765`
+  (Windows JUCE/WebView2 build) et `46197404766` (J1 Web Audio regression).
+  Résultats détaillés : `TEST_REPORT.md` §3.10.
+- **Commit de documentation** : tête de branche (ce rapport), CI
+  `workflow_dispatch` déclenchée sur la tête finale.
+
+Le **POINT 2 n'a pas été commencé** ; ce rapport attend la **vérification
+indépendante** avant tout passage au POINT 2.

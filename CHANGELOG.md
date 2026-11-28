@@ -24,6 +24,78 @@ indépendante ci-dessous) est livré sous la version **0.5.2** : les
 déclarations de version des sources, du livrable, de l'installateur et de la
 CI sont synchronisées (voir « Synchronisation de version » plus bas).
 
+### POINT 1 — mission corrective finale : synchronisation RÉELLE des paramètres et de l'état binaire des inserts VST3 des bus (commit `b24e117`)
+
+Reprise du défaut signalé après la livraison `4081b64` : les **paramètres et
+l'état binaire des inserts de bus n'atteignaient jamais l'instance VST3
+vivante**. `reconcileBusInsertsWithCore()` (et `reconcileInsertsWithCore()`
+pour les pistes) jugeait les inserts « identiques » via `sameInserts()` —
+comparaison d'**identité seule** du greffon — puis n'appliquait **que le
+bypass** ; `syncInsertsToCore()` écrasait ensuite la demande du modèle par les
+valeurs du processeur (perte en silence). Détail complet, causes exactes,
+contre-preuves et résultats : `POINT1-INTEGRAL.md` §11 et `TEST_REPORT.md`
+§3.10. Version **0.5.2 conservée** (même livraison corrective).
+
+- **Moteur (`Engine.h`)** — `Insert` porte l'état réellement appliqué
+  (`appliedState`, `publishedState`, `appliedParams`, `enabled`) ;
+  `applyInsertStateToProcessor()` applique à l'instance **vivante** : bypass
+  réel (`bypassed || !enabled`), état binaire transmis **seulement s'il a
+  changé** (jamais restauré à chaque réconciliation, instance jamais détruite
+  ni remplacée), paramètres appliqués **par indice réel**
+  (`setValueNotifyingHost`, valeur bornée 0..1, écriture seulement si
+  différente) ; un état appliqué **porte** les paramètres (modèle repeuplé
+  depuis le greffon vivant, plus d'écrasement par des `params[]` périmés).
+- **Moteur — défaut lié majeur** : le moteur publiait ses états en base64
+  **brut** mais les décodait avec `MemoryBlock::fromBase64Encoding` (format
+  JUCE « taille.base64 ») : **il ne pouvait pas relire ses propres états**.
+  `alphaStateFromBase64()` décode les **deux formats** avec flush réel du
+  bloc. Anomalies publiées à l'interface (`insertIssues` dans `stateJson`) :
+  état invalide ignoré, indice hors des paramètres réels, greffon déclaré
+  introuvable.
+- **Moteur — conservation des instances** : `conserverInsertsDeclares()` —
+  les instances dont l'identité est toujours déclarée sont **conservées et
+  remises dans l'ordre du modèle** ; seuls les greffons **manquants** sont
+  instanciés (`restoreMissing{Track,Bus}Inserts`) : un simple `moveInsert` de
+  bus ne détruit plus les greffons fonctionnels.
+- **Moteur — persistance** : l'état **vivant** des inserts de bus (params
+  réels, bypass, état binaire) est restitué au modèle par
+  `buildStateFromEngine()` (sauvegardes `.alpha` via `<STATE>` et
+  `.alphaproj`) et par `syncInsertsToCore()`, avec garde-fou d'instanciation
+  asynchrone partielle ; `insertStateOf()` publie l'état « actif » réel ;
+  `setInsertState` reclassé **structurel** (`needsStructural`).
+- **Modèle (`AlphaProjectCore.h`)** — `setInsertParameter` : indice **refusé**
+  au-delà des paramètres réels du greffon (`paramNames`) — plus aucune valeur
+  fantôme ; `setInsertState` : état base64 **validé** (`isBase64Text`, brut et
+  format JUCE) — état indécodable refusé explicitement.
+- **Pont et UI** — `native-bridge.js` : `setInsertParameter`, `addInsert`,
+  `removeInsert`, `moveInsert` ajoutés à `ENGINE_CHECKED_COMMANDS` (accusé
+  vérifié du moteur) ; `windows3.js` : le bypass d'un insert de **bus** est
+  une commande RÉELLE (`kind:"bus"` + `busId` + `insertIndex`) — plus un
+  simple toast ; livrable `alpha-studio.html` reconstruit (1 254 485 o).
+- **Tests** — T23→T28 (`tests/engine-behaviour.test.cpp`) avec un processeur
+  de test déterministe (`alphatest::GainPlugin`, sortie = entrée × Gain ×
+  (0,5 + Mix)) **réellement instancié dans le graphe par le chemin de
+  production** : T23 paramètre transmis/conservé/non annulé, bypass
+  indépendant ; T24 paramètres indépendants, bornage, indice fantôme refusé ;
+  T25 état binaire appliqué sans changement d'identité, jamais restauré
+  inutilement, états invalide/incompatible propres ; T26 persistance
+  `.alpha`/`.alphaproj` ; T27 structure (mêmes `nodeID` après
+  ajout/déplacement/suppression/réorganisation de bus, bonne cible par
+  bus/emplacement) ; **T28 audio RÉEL mesuré dans le WAV** (RMS ×0,25 après
+  `setInsertParameter`, ×0,375 pour le second paramètre, bypass = référence).
+  **Contre-preuve** : les mêmes T23→T28 sur le code HEAD `573f882` produisent
+  **45 ECHEC** ; après corrections, T1→T28 = **0 ECHEC** (`BEHAVIOUR_OK`),
+  noyau 12 groupes PASS, `node --test` **83/83**, `tests/run.sh` 5/5,
+  `git diff --check` propre. Aucun test supprimé ni affaibli (l'unique
+  assertion statique concernée, `point1g`, est adaptée à la structure
+  renforcée et étendue).
+- **Limites honnêtes** — aucun VST3 commercial dans l'environnement de test
+  (le chemin réel de transmission est vérifié avec le processeur de test, les
+  mêmes fonctions moteur) ; un état refusé par un greffon réel n'est pas
+  détectable comme tel par l'API VST3 (le modèle se resynchronise sur l'état
+  vivant) ; FX mono/surround et compensation de latence des inserts (D9)
+  toujours **non implémentées**.
+
 ### POINT 1 — mission corrective finale : insertion et réconciliation PAR IDENTITÉ (commit `4081b64`)
 
 Reprise du défaut signalé par la vérification indépendante : l'**insertion d'une

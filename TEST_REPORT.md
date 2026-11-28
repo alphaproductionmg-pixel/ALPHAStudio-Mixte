@@ -261,7 +261,7 @@ Toutes les commandes ci-dessous ont été réellement exécutées le 28 novembre
 | Syntaxe JUCE 8 | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/juce-syntax.sh` | OK (`-Werror`, Engine.h + hôte WebView2 + application de référence) |
 | Livrable | `python3 UI/AlphaStudio/build.py` | `alpha-studio.html` : **1 224 696 octets** |
 
-### Détail du harnais comportemental moteur (T1–T16, `tests/engine-behaviour.test.cpp` ; T17–T22 en section 3.9)
+### Détail du harnais comportemental moteur (T1–T16, `tests/engine-behaviour.test.cpp` ; T17–T22 en section 3.9 ; T23–T28 en section 3.10)
 
 Ce harnais est **mesuré**, pas statique : il construit un `AlphaEngine` réel
 avec le graphe JUCE 8.0.4, le pompe bloc par bloc et vérifie les
@@ -618,6 +618,95 @@ aucun son sur carte audio matérielle, aucun greffon VST3 réel chargé (donc
 **instanciation** des inserts de bus non prouvée — leur identité, leur
 conservation et leur publication le sont, T22), aucune installation sur une
 machine utilisateur (W-1/W-2/W-3, C3).
+
+### 3.10 Résultats — mission corrective finale POINT 1 : synchronisation RÉELLE des paramètres et de l'état binaire des inserts VST3 des bus (commit `b24e117`, 28 novembre 2026)
+
+Tous les résultats ci-dessous sont des exécutions réelles dans la sandbox
+(Linux, g++ 13, JUCE 8.0.4, `-O1`), le 28 novembre 2026. Détail des défauts,
+causes et corrections : `POINT1-INTEGRAL.md` §11.
+
+**Harnais comportemental moteur (`tests/engine-behaviour.test.cpp`, T1 → T28).**
+
+| Suite | Résultat mesuré |
+|---|---|
+| Code HEAD `573f882` + T23→T28 (contre-preuve) | **45 ECHEC** (T23 : 9, T24 : 7, T25 : 9, T26 : 8, T27 : 7, T28 : 5), `BEHAVIOUR_ECHECS=45` |
+| Code corrigé `b24e117`, suite complète T1 → T28 | **0 ECHEC**, `BEHAVIOUR_OK — tous les tests comportementaux moteur PASS`, exit 0 |
+
+Les T23→T28 s'appuient sur un processeur de test déterministe
+(`alphatest::GainPlugin`, sortie = entrée × Gain × (0,5 + Mix), compteurs
+internes d'états appliqués/rejetés et de blocs traités) **réellement instancié
+dans le graphe par le chemin de production** : `findPlugin` →
+`AudioPluginFormatManager::createPluginInstanceAsync` (format de test
+`ALPHA Test` enregistré dans le moteur) → `addBusInsert` →
+`reconcileBusInsertsWithCore` → `applyInsertStateToProcessor` →
+`AudioProcessorParameter::setValueNotifyingHost` /
+`AudioProcessor::setStateInformation`. Aucun VST3 commercial n'étant
+installable dans l'environnement, c'est le chemin réel de transmission qui est
+vérifié, pas une simulation : les valeurs lues sont celles du **processeur
+vivant** (`getParameters()[k]->getValue()` sur le nœud du graphe), les
+identités d'instances sont les `nodeID` réels, et le T28 mesure le **signal
+rendu** dans un fichier WAV (`renderOffline` + `windowRms`).
+
+Vérifications clés réellement exécutées (extraits) :
+
+- T23 : `setInsertParameter` 0,25 → le processeur vivant porte 0,25 (HEAD :
+  resté 1,0) ; deux `applyCoreState` + `stateJson` ne ramènent pas la valeur ;
+  seconde valeur 0,7 appliquée **sur la même instance** (même `nodeID`) ;
+  bypass indépendant des paramètres.
+- T24 : Gain 0,3 puis Mix 0,9 — chaque paramètre atteint SA cible, aucune
+  réinitialisation croisée ; valeur 3,5 bornée à 1,0 sur le processeur ;
+  indice 7 (au-delà des 2 paramètres réels) **refusé explicitement** par le
+  modèle.
+- T25 : état binaire (0,4 / 0,7) → `setStateInformation` REÇU (compteur +1)
+  et paramètres réels chargés ; 2 réconciliations + publication : **aucune
+  restauration inutile** (compteur stable) ; second état (0,9 / 0,2) appliqué
+  sans changement d'identité (même `nodeID`) ; base64 invalide refusé par le
+  modèle (rien de transmis) ; état décodable mais incompatible (4 octets)
+  rejeté proprement par le greffon, paramètres vivants conservés, modèle
+  republié sur l'état RÉEL.
+- T26 : configuration complète (état 0,3/0,8 + bypass), déréglage volontaire,
+  rechargement `.alpha` puis `.alphaproj` : instance recréée, paramètres
+  RÉELS restaurés depuis le fichier, bypass restauré, réconciliation conserve.
+- T27 : deux inserts sur le bus 1 + un sur le bus 2 ; `moveInsert` → **mêmes
+  instances réordonnées** (nodeID croisés mesurés) ; paramètre appliqué au bon
+  emplacement ; réorganisation des BUS (`std::swap` modèle + `applyCoreState`)
+  → chaque bus garde SES inserts et leurs valeurs ; `removeInsert` → la bonne
+  instance part, l'autre vit et reçoit ses valeurs.
+- T28 : rendu hors ligne de référence (facteur 1,0) ; `setInsertParameter`
+  Gain 0,25 → RMS mesuré **×0,25** dans le WAV ; Mix 1,0 → **×0,375** (effet
+  indépendant du second paramètre) ; bypass → RMS = référence ; sortie de
+  bypass → traitement paramétré repris ; le processeur compte les blocs
+  réellement traités dans le graphe.
+
+**Noyau C++17 (`tests/alpha-core.test.cpp`)** : 12 groupes PASS, exit 0
+(validation base64 `isBase64Text`, `setInsertParameter` borné aux paramètres
+réels, `setInsertState` validé — les commandes existantes J2→J6, audit v6,
+sync C1/C2/C3 et POINT 1 restent vertes sans modification).
+
+**Tests JS (`node --test tests/*.test.js`)** : **83/83 PASS** (pont natif,
+UI, livrable, réparations 0.5, disponibilité). L'unique assertion statique
+concernée par le refactor (`point1g` : appel `sameInserts (t->inserts,
+wanted)` remplacé par la structure renforcée) est adaptée et **étendue**
+(`sameInserts (loaded, wanted)` + `conserverInsertsDeclares` pistes ET bus +
+`applyInsertStateToProcessor`) — aucune garantie retirée.
+
+**`tests/run.sh`** : 5/5 — livrable `alpha-studio.html` reconstruit
+(1 254 485 o, `setInsertParameter` et le bypass réel des inserts de bus
+présents dans le livrable), syntaxe JS des sources, noyau C++, 83 tests JS,
+syntaxe JUCE 8.0.4 (`Engine.h`, `AlphaWebMain.h`, `Main.cpp`), `git diff
+--check` propre.
+
+**CI du commit de code `b24e117`** (filtres `Engines/ALPHA-Studio/Source/**`
+et `tests/**` → déclenchement automatique au push) : runs `46197404765`
+(Windows JUCE/WebView2 build : MSVC Release, installateur 0.5.2,
+installation/désinstallation silencieuses) et `46197404766` (J1 Web Audio
+regression) — statuts et artefacts reportés dans `POINT1-INTEGRAL.md` §11.9 et
+le rapport final de mission. La tête finale (documentation) reçoit un run
+`workflow_dispatch` dédié.
+
+Ce que ces résultats ne prouvent toujours pas : aucun greffon VST3 **réel**
+chargé (environnement sans modules), aucune carte audio matérielle, aucune
+installation sur machine utilisateur (W-1/W-2/W-3, C3, D9 inchangés).
 
 ## 4. Ce qui N'A PAS été testé (limites honnêtes)
 
