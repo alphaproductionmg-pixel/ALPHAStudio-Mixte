@@ -7,8 +7,8 @@
 > ci-dessous décrivent l'état du POINT 1 intégral au commit `5a425f0` et
 > restent valables ; les compteurs de tests qu'elles citent (11 groupes C++,
 > T1–T11, 71 tests JS, livrable 1 224 696 octets) sont ceux de cette étape et
-> sont portés respectivement à **12 groupes**, **T1–T12**, **79 tests JS** et
-> **1 244 798 octets** par la section 7.
+> sont portés respectivement à **12 groupes**, **T1–T12**, **80 tests JS** et
+> **1 245 573 octets** par la section 7.
 
 **Date** : 28 novembre 2026 · **Branche** : `arena/42ddc677-alphastudio-mixte`
 **Commits** : `f3f6bb2` (modèle) · `94fbfc2` (moteur) · `5a425f0` (UI/pont natif + finalisation moteur) — sur `012c712` (docs POINT 1 initial), après `6f57fd9`/`8599cc0` (0.5.1).
@@ -140,7 +140,8 @@ existant assoupli).
 | e | **Instantanés (snapshots) appariés par indice** : après suppression ou rechargement, un instantané rappelait l'état d'**une autre piste** ; identité de canal absente des instantanés | appariement positionnel, aucun `id` enregistré | **Corrigé + testé** (12.8) |
 | f | **`replaceState` (commit d'interface partiel) écrasait la structure** : `parent`, `outputTrackId` et le bus n'étaient pas fusionnés par présence de clé, donc un commit de fader pouvait vider l'appartenance et la destination | fusion par présence de clé implémentée pour les autres sections seulement | **Corrigé + testé** (12.9, p1cx4) |
 | g | **Bus référencés par INDICE** entre moteur et modèle : supprimer ou réordonner un bus déplaçait **silencieusement** les pistes et les départs vers un autre bus ; aucune commande ne créait ni supprimait de bus, donc la suppression d'un bus référencé était impossible à garantir ; le format `.alpha` ne persistait **aucun bus** | `BusState` sans identifiant ; `TrackState.bus`/`SendState.bus` comme seules références ; `createBus` sans id unique ; XML `.alpha` sans élément BUS | **Corrigé des deux côtés + testé** (12.5, 12.11, T12 : sauvegarde `.alpha` → divergence volontaire → rechargement → bus, hiérarchie et routage restaurés, graphe recâblé) |
-| h | **Interface non câblée sur la structure réelle** : le pont publiait `parentId` mais jamais `parent`/`kids`/`open` (donc les dossiers du projet n'étaient **jamais visibles** et un dossier « replié » ne masquait rien) ; la signature d'état ignorait type/appartenance/destination/départs (un changement structurel confirmé par le moteur ne rafraîchissait **aucun** affichage) ; `structureIssues` n'était pas exposé ; les menus de bus routaient **par nom** ; duplication et suppression de piste restaient de simples modifications locales annoncées comme accomplies ; une piste dont le dossier avait disparu devenait **définitivement invisible** | `applyState` ne propageait pas la hiérarchie ; `visibleTracks` exigeait un dossier existant ET ouvert ; `ENGINE_CHECKED_COMMANDS` sans `moveTrack`/`addBus`/`removeBus` ; `windows.js` visait les bus par nom ou par indice | **Corrigé + testé** (p1cx1→p1cx8, 8 tests) |
+| h′ | **Représentation des types non fidèle** : toutes les lignes publiées par le moteur recevaient la même hauteur (64 px), y compris les voies d'organisation et de timeline (dossier, marqueurs, tempo, règle, arrangeur) qui sont des lignes fines dans l'interface, et la hauteur réellement mémorisée dans le projet (`setTrackLayout`) était ignorée | `applyState` fixait `h: 64` pour toutes les pistes natives | **Corrigé + testé** (p1cx1, p1cx9) |
+| h | **Interface non câblée sur la structure réelle** : le pont publiait `parentId` mais jamais `parent`/`kids`/`open` (donc les dossiers du projet n'étaient **jamais visibles** et un dossier « replié » ne masquait rien) ; la signature d'état ignorait type/appartenance/destination/départs (un changement structurel confirmé par le moteur ne rafraîchissait **aucun** affichage) ; `structureIssues` n'était pas exposé ; les menus de bus routaient **par nom** ; duplication et suppression de piste restaient de simples modifications locales annoncées comme accomplies ; une piste dont le dossier avait disparu devenait **définitivement invisible** | `applyState` ne propageait pas la hiérarchie ; `visibleTracks` exigeait un dossier existant ET ouvert ; `ENGINE_CHECKED_COMMANDS` sans `moveTrack`/`addBus`/`removeBus` ; `windows.js` visait les bus par nom ou par indice | **Corrigé + testé** (p1cx1→p1cx9, 9 tests) |
 
 ### 7.2 Corrections par couche
 
@@ -205,7 +206,11 @@ existant assoupli).
 - `applyState` publie la hiérarchie réelle : `parent` (propriété lue par
   `visibleTracks`/`renderTracks`), `parentId`, `kids` (enfants dans l'ordre
   réel du projet), `open` (état ouvert/replié **conservé par identifiant**
-  entre deux publications), `busId`/`busIndex`, hauteurs de ligne par type.
+  entre deux publications), `busId`/`busIndex`, et une **représentation fidèle
+  par type** : voies d'organisation/timeline en lignes fines (dossier 26,
+  marqueurs 26, tempo 26, règle 22, arrangeur 30 — mêmes valeurs que les voies
+  locales de l'interface), canaux à événements à la **hauteur réelle mémorisée
+  dans le projet** (`height`, 64 px par défaut).
 - La **signature d'état** inclut désormais `channelType`, `kind`, `parent`,
   `outputTrackId`, `bus`, `busId` et les départs (`targetId`, `busId`,
   niveau, pré/post-fader, activation) : un changement structurel confirmé
@@ -278,10 +283,10 @@ existant assoupli).
 |---|---|---|
 | Modèle C++ — **12 groupes** (dont 12.1→12.11) | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS**, RC=0 |
 | Moteur comportemental — **T1→T12** | recette §3 → `/tmp/alpha-engine-test/behaviour` | **`T12 … : PASS`** puis **`BEHAVIOUR_OK`**, RC=0 |
-| Tests JS — **79** (10 fichiers, dont `point1-complementary-ui.test.js`, 8 nouveaux) | `node --test tests/*.test.js` | **79/79 PASS** |
+| Tests JS — **80** (10 fichiers, dont `point1-complementary-ui.test.js`, 9 nouveaux) | `node --test tests/*.test.js` | **80/80 PASS** |
 | Suite complète — 5 étapes | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` | **5/5 vertes**, RC=0 |
 | Syntaxe JUCE 8 `-Werror` | `bash tests/juce-syntax.sh` | OK (g++, **pas** MSVC) |
-| Livrable | `python3 UI/AlphaStudio/build.py` | **1 244 798 octets** |
+| Livrable | `python3 UI/AlphaStudio/build.py` | **1 245 573 octets** |
 
 Exigences de test du mandat, toutes couvertes par des tests réellement
 exécutés : A→B→A ; A→B→C→A ; déplacement dans un descendant ; suppression
@@ -290,8 +295,10 @@ d'un ancien projet avec cycle ; opérations refusées sans corruption ;
 créations multiples et duplications (pistes et groupes) ; renommage et
 déplacement ; suppression d'une piste multi-référencée et d'un bus
 référencé ; sauvegarde/rechargement ; détection de références inexistantes
-ou dupliquées ; les 12 types vérifiés individuellement ; save/reload du
-routage exact ; intégration moteur ↔ interface.
+ou dupliquées ; les 12 types vérifiés individuellement (création, identité,
+propriétés, comportement structurel, **représentation**, save/reload,
+compatibilité dossiers/groupes/bus, conversion) ; save/reload du routage
+exact ; intégration moteur ↔ interface.
 
 **Aucun test existant n'a été supprimé, contourné ni assoupli.** Le test JS
 `j2s` a révélé un défaut réel du pont (champ `busId` vide inventé sur chaque

@@ -18,13 +18,13 @@ est listé explicitement en section 4.
 | Étape | Commande réelle | Résultat |
 |---|---|---|
 | Syntaxe JS | `node --check` sur audio-core.js, audio.js, native-bridge.js, src/*.js, tous les tests | OK |
-| Tests JS | `node --test tests/j1-core.test.js tests/j1-runtime.test.js tests/j1-static.test.js tests/j2-j6-native.test.js tests/cycle2-native.test.js tests/point1-native.test.js tests/point1-complementary-ui.test.js tests/repair-0.5.test.js tests/verified-results.test.js tests/disponibilite.test.js` | **79 tests, 79 pass, 0 fail** |
+| Tests JS | `node --test tests/j1-core.test.js tests/j1-runtime.test.js tests/j1-static.test.js tests/j2-j6-native.test.js tests/cycle2-native.test.js tests/point1-native.test.js tests/point1-complementary-ui.test.js tests/repair-0.5.test.js tests/verified-results.test.js tests/disponibilite.test.js` | **80 tests, 80 pass, 0 fail** |
 | Noyau C++ | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS** — « OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 + point 1 (pistes/canaux) + corrections complémentaires du point 1 (architecture pistes/dossiers/références) : 12 groupes de tests PASS. » |
 | Syntaxe JUCE 8 | `tests/juce-syntax.sh` avec modules JUCE 8.0.4 réels, `-Werror` (Engine.h, Source/Main.cpp hôte WebView2, application de référence) | OK — **ce n'est pas une compilation MSVC** |
-| Livrable | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 244 798 octets** |
+| Livrable | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 245 573 octets** |
 | Hygiène | `git diff --check` | propre |
 
-### Détail des 79 tests JS (par fichier)
+### Détail des 80 tests JS (par fichier)
 
 - `j1-core` / `j1-runtime` / `j1-static` : moteur Web Audio J1 (contrat,
   runtime, preuves statiques).
@@ -41,8 +41,8 @@ est listé explicitement en section 4.
   rendu, SendProcessor, groupes avec détection de cycle, bus dynamiques,
   inserts de bus, mono/phase réels, XML .alpha étendu, CC 11/1 sur les
   départs) et de la synchronisation non destructive.
-- `point1-complementary-ui` (**8 nouveaux tests, corrections complémentaires
-  du POINT 1 — volet 5**) : cohérence moteur ↔ pont ↔ interface pour
+- `point1-complementary-ui` (**9 nouveaux tests, corrections complémentaires
+  du POINT 1 — volets 4 et 5**) : cohérence moteur ↔ pont ↔ interface pour
   l'architecture des pistes et des canaux, exécutée avec le pont natif réel
   dans le faux navigateur (`tests/support/harness.js`) :
   - p1cx1 — la hiérarchie de dossiers publiée par le moteur est appliquée à
@@ -74,6 +74,11 @@ est listé explicitement en section 4.
   - p1cx8 — pont : publication de `parent`/`kids`/`open`, signature d'état
     incluant type/appartenance/routage/départs (sinon aucun rafraîchissement),
     `structureIssues` exclu des données de projet, **livrable non périmé**.
+  - p1cx9 — les **12 types** publiés 1:1 (aucune exclusion), identifiants
+    uniques conservés, **représentation par type** vérifiée individuellement
+    (dossier/marqueurs/tempo 26 px, règle 22 px, arrangeur 30 px ; canaux à
+    événements à la hauteur réellement mémorisée dans le projet) et aucun type
+    ne disparaît au retour vers le moteur (`replaceState`).
 - `cycle2-native` (**8 nouveaux tests, cycle 2**) :
   - c2a — `A.state.tempo` suit `bpmAt` à la position courante ; `bpm` jamais
     renvoyé au moteur dans `replaceState`.
@@ -283,10 +288,10 @@ simulée.
 |---|---|---|
 | Modèle C++ (12 groupes, dont 12.1→12.11 des corrections complémentaires) | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS** (RC=0), message final « … + corrections complémentaires du point 1 (architecture pistes/dossiers/références) : 12 groupes de tests PASS. » |
 | Moteur comportemental (T1→T12, `AlphaEngine` réel pompé bloc par bloc) | recette §3.3 (JUCE 8.0.4 + objets mini-build) → `/tmp/alpha-engine-test/behaviour` | **`T12 architecture pistes/dossiers/bus (moteur réel) : PASS`** puis **`BEHAVIOUR_OK`** (RC=0) ; T1→T11 inchangés, **aucun test existant assoupli** |
-| Tests JS (10 fichiers, dont le nouveau `point1-complementary-ui.test.js`) | `node --test tests/*.test.js` | **79 tests, 79 pass, 0 fail** |
+| Tests JS (10 fichiers, dont le nouveau `point1-complementary-ui.test.js`) | `node --test tests/*.test.js` | **80 tests, 80 pass, 0 fail** |
 | Suite complète | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` | **5/5 étapes vertes** (RC=0) |
 | Syntaxe JUCE 8 `-Werror` (Engine.h, hôte WebView2, application de référence) | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/juce-syntax.sh` | OK — **vérification syntaxique g++, pas une compilation MSVC** |
-| Livrable regroupé | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 244 798 octets** |
+| Livrable regroupé | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 245 573 octets** |
 | Hygiène | `git diff --check` | propre |
 
 Le test JS existant `j2s` (remplacement d'état C1/C2) a révélé un défaut réel
@@ -295,6 +300,25 @@ aurait écrasé l'identité réelle du bus déjà présente dans le modèle lors
 commit partiel. Le défaut a été **corrigé dans le code** (le champ n'est
 ajouté que si le projet publie une identité) puis la suite relancée : le test
 `j2s` n'a été ni modifié ni assoupli.
+
+### 3.6 CI des corrections complémentaires du POINT 1 (push `7713033..1d4a68f`)
+
+Push du 28 novembre 2026 contenant les commits `dfda979` (modèle + moteur +
+tests C++) et `1d4a68f` (pont/UI + tests + docs). Les deux workflows ont
+tourné sur la tête de push `1d4a68f19ab49aa211f06a7a36243f1c8d4b7882` :
+
+| Workflow | Run | Jobs | Résultat |
+|---|---|---|---|
+| Windows JUCE/WebView2 build | **46179360294** | « Tests internes C++17, J1 et pont J2-J6 » (JUCE 8.0.4 cloné, `JUCE_MODULES_DIR` posé, `tests/run.sh` complet : 12 groupes C++, 80 tests JS, syntaxe JUCE `-Werror`) puis « Compilation Windows / WebView2 » (MSVC Release, ASIO SDK 2.3.4, Inno Setup, installation/désinstallation silencieuses) | **success** (3 min 56 s) |
+| J1 Web Audio regression | **46179360295** | `bash tests/run.sh` (runner ubuntu, sans modules JUCE) | **success** (32 s) |
+
+Ce que la CI prouve réellement : le modèle et le moteur des corrections
+complémentaires (`canParent`, `repairParentHierarchy`, `moveTrack`,
+`addBus`/`removeBus`, `BusState.id`/`TrackState.busId`/`SendState.busId`,
+`dropReferencesTo`, `.alpha` avec `BUS`/`SEND`) **compilent avec MSVC réel en
+Release `-Werror`** sur `windows-2022` et l'installateur est produit. Ce
+qu'elle ne prouve pas : aucun son sur carte audio matérielle, aucun plugin
+VST3 réel, aucune installation sur une machine utilisateur (W-1/W-2/W-3, C3).
 
 ## 4. Ce qui N'A PAS été testé (limites honnêtes)
 

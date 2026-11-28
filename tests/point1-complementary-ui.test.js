@@ -70,7 +70,7 @@ function makeSnapshot(over) {
     precountBars: 1, latencyMs: 0,
     tracks: [
       baseTrack(0, { id: 'native_20', name: ' couplets', kind: 'folder', channelType: 'folder' }),
-      baseTrack(1, { id: 'native_21', name: 'VOIX LEAD', parent: 'native_20', busId: 'bus-b', bus: 1 }),
+      baseTrack(1, { id: 'native_21', name: 'VOIX LEAD', parent: 'native_20', busId: 'bus-b', bus: 1, height: 88 }),
       baseTrack(2, { id: 'native_22', name: 'GUITARE', parent: 'native_20', busId: 'bus-b', bus: 1,
         outputTrackId: 'native_23', outputDevice: 'Sous-mix Voix',
         sends: [{ bus: 2, busId: 'bus-c', db: -6, preFader: true, enabled: true, targetTrack: 3, targetId: 'native_24' }] }),
@@ -129,6 +129,12 @@ test('p1cx1 — dossiers du moteur appliqués à l’affichage (parent / kids / 
   // Le type des canaux n'est pas dégradé par le câblage des dossiers.
   assert.equal(rowById(h, 'native_23').kind, 'group');
   assert.equal(rowById(h, 'native_24').kind, 'fx');
+  // Représentation : une ligne de dossier reste fine (convention de
+  // l'interface) même si le projet mémorise une hauteur ; un canal qui porte
+  // des événements prend la hauteur réelle du projet.
+  assert.equal(folder.h, 26, 'un dossier est une ligne fine');
+  assert.equal(rowById(h, 'native_21').h, 88, 'la hauteur mémorisée du projet est respectée');
+  assert.equal(rowById(h, 'native_22').h, 64, 'hauteur par défaut d’un canal à événements');
 });
 
 /* ------------------------------------------------------------------ 2 */
@@ -345,7 +351,53 @@ test('p1cx7 — fenêtres : bus visés par identité stable, création et suppre
   assert.match(WIN, /structureIssues/);
 });
 
-/* ------------------------------------------------------------------ 8 */
+/* ------------------------------------------------------------------ p1cx9 */
+test('p1cx9 — les 12 types publiés 1:1 et représentés individuellement', async () => {
+  // Un projet contenant les 12 types de canaux du modèle.
+  const TYPES = [
+    ['audio', 'AUDIO'], ['instrument', 'INSTRUMENT'], ['midi', 'MIDI'],
+    ['group', 'GROUPE'], ['fx', 'FX'], ['folder', 'DOSSIER'],
+    ['marker', 'MARQUEURS'], ['tempo', 'TEMPO'], ['arrange', 'ARRANGEUR'],
+    ['ruler', 'RÈGLE'], ['video', 'VIDÉO'], ['automation', 'AUTOMATION']
+  ];
+  const snap = makeSnapshot();
+  snap.tracks = TYPES.map(([kind, name], i) => baseTrack(i, {
+    id: 'native_1' + i, name: name, kind: kind, channelType: kind, height: 70
+  }));
+  const h = createHarness({ nativeBridge: true });
+  h.runTimers(0);
+  h.native.completeNative(snap);
+  for (let k = 0; k < 6; k++) await h.flush();
+  const r = rows(h);
+  assert.equal(r.length, 12, 'les 12 types sont publiés 1:1 (aucune exclusion)');
+  assert.equal(JSON.stringify(r.map((t) => t.kind)), JSON.stringify(TYPES.map((e) => e[0])));
+  assert.equal(JSON.stringify(r.map((t) => t.channelType)), JSON.stringify(TYPES.map((e) => e[0])));
+  assert.equal(JSON.stringify(r.map((t) => t.id)),
+    JSON.stringify(TYPES.map((x, i) => 'native_1' + i)), 'identifiants uniques conservés');
+  // Représentation par type : voies d'organisation/timeline fines, canaux à
+  // événements à la hauteur mémorisée dans le projet.
+  const heightOf = (kind) => r.filter((t) => t.kind === kind)[0].h;
+  assert.equal(heightOf('folder'), 26);
+  assert.equal(heightOf('marker'), 26);
+  assert.equal(heightOf('tempo'), 26);
+  assert.equal(heightOf('ruler'), 22);
+  assert.equal(heightOf('arrange'), 30);
+  ['audio', 'instrument', 'midi', 'group', 'fx', 'video', 'automation'].forEach((k) =>
+    assert.equal(heightOf(k), 70, 'hauteur réelle du projet pour le type « ' + k + ' »'));
+  // Aucun type ne disparaît au retour vers le moteur (commit d'interface).
+  h.A.TRACKS.slice(4)[0].db = -11;
+  h.document.dispatchEvent({ type: 'change', target: { closest: () => null } });
+  h.runTimers(60);
+  const reps = h.native.calls.filter((c) => c.name === 'replaceState');
+  assert.ok(reps.length >= 1);
+  const st = reps[reps.length - 1].data.state;
+  assert.equal(st.tracks.length, 12);
+  assert.equal(JSON.stringify(st.tracks.map((t) => t.channelType)),
+    JSON.stringify(TYPES.map((e) => e[0])));
+  assert.equal(st.tracks[0].volumeDb, -11, 'l’édition est transmise');
+});
+
+/* ------------------------------------------------------------------ p1cx8 */
 test('p1cx8 — pont : hiérarchie et identité publiées, bundle à jour', () => {
   // Le pont publie la hiérarchie réelle (pas seulement une copie locale).
   assert.match(BRIDGE, /parent: parentId,/, 'le pont doit publier « parent » (lu par visibleTracks)');

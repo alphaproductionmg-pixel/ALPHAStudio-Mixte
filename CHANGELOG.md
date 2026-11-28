@@ -183,7 +183,14 @@ couverts par des tests réellement exécutés. Détail complet :
   inexistant, départ orphelin, appartenance invalide, auto-routage,
   identifiant dupliqué, sortie hors des canaux actifs) qui rappelle les
   réparations publiées par le noyau.
-- **Livrable** régénéré : `alpha-studio.html` = **1 244 798 octets**.
+- **Représentation fidèle des 12 types** dans le pont : les voies
+  d'organisation et de timeline (dossier, marqueurs, tempo, règle,
+  arrangeur) reçoivent leurs hauteurs de ligne fines — mêmes valeurs que les
+  voies locales de l'interface (26/26/26/22/30 px) — et les canaux à
+  événements prennent la **hauteur réellement mémorisée dans le projet**
+  (`setTrackLayout`), 64 px par défaut ; avant, toutes les lignes natives
+  faisaient 64 px et la hauteur du projet était ignorée.
+- **Livrable** régénéré : `alpha-studio.html` = **1 245 573 octets**.
 
 ### Tests des corrections complémentaires (tous exécutés)
 
@@ -202,12 +209,13 @@ couverts par des tests réellement exécutés. Détail complet :
   type inconnu refusé, routage A→Groupe puis déplacement réel **mesuré dans
   le graphe**, bus créés/supprimés par identité stable avec recâblage mesuré,
   persistance `.alpha` (sauvegarde → divergence volontaire → rechargement).
-- JS : **79 tests PASS** (10 fichiers) — nouveau
-  `tests/point1-complementary-ui.test.js` (8 tests : dossiers appliqués à
+- JS : **80 tests PASS** (10 fichiers) — nouveau
+  `tests/point1-complementary-ui.test.js` (9 tests : dossiers appliqués à
   l'affichage, état replié conservé, `structureIssues` exposé et non
   renvoyé, identité des bus à l'aller-retour et aucun champ vide inventé,
   `moveTrack`/`addBus`/`removeBus` vérifiés, câblage des menus et actions,
-  bus par identité stable dans les fenêtres, livrable non périmé).
+  bus par identité stable dans les fenêtres, livrable non périmé, **les 12
+  types publiés 1:1 avec leur représentation vérifiée individuellement**).
 - `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` : **5/5 étapes vertes**
   (le nouveau fichier de tests est intégré aux étapes 2 et 4).
 - Syntaxe JUCE 8 `-Werror` : OK (vérification g++, **pas** une compilation
