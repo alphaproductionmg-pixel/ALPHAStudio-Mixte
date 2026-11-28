@@ -1402,6 +1402,49 @@ static void testPoint1FinalStableRouting()
                  "  suppressions, migration anciens projets, round-trip, plafond 8 départs : PASS\n";
 }
 
+
+static void testTempoSignatureIntegration()
+{
+    ProjectCore core;
+    JsonValue tempo (JsonValue::Type::Object);
+    tempo["bpm"] = JsonValue (120.0);
+    assert (core.command ("setTempo", tempo));
+
+    // Deux mesures 4/4 à 120 BPM = 4 secondes.
+    JsonValue sig34 (JsonValue::Type::Object);
+    sig34["bars"] = JsonValue (3.0);
+    sig34["numerator"] = JsonValue (3);
+    sig34["denominator"] = JsonValue (4);
+    assert (core.command ("addSignature", sig34));
+    assert (std::abs (core.state.secondsAtBars (3.0) - 4.0) < 1e-9);
+    assert (std::abs (core.state.secondsAtBars (4.0) - 5.5) < 1e-9);
+    assert (std::abs (core.state.barsAtSeconds (5.5) - 4.0) < 1e-9);
+
+    // 7/8 vaut 3,5 noires : une mesure dure 1,75 s à 120 BPM.
+    JsonValue sig78 (JsonValue::Type::Object);
+    sig78["bars"] = JsonValue (4.0);
+    sig78["numerator"] = JsonValue (7);
+    sig78["denominator"] = JsonValue (8);
+    assert (core.command ("addSignature", sig78));
+    assert (std::abs (core.state.secondsAtBars (5.0) - 7.25) < 1e-9);
+    assert (std::abs (core.state.barsAtSeconds (7.25) - 5.0) < 1e-9);
+
+    // Le changement de tempo à la barre 5 s'intègre après le changement de signature.
+    JsonValue tempo60 (JsonValue::Type::Object);
+    tempo60["bars"] = JsonValue (5.0);
+    tempo60["bpm"] = JsonValue (60.0);
+    assert (core.command ("addTempoEvent", tempo60));
+    assert (std::abs (core.state.secondsAtBars (6.0) - 10.75) < 1e-9);
+    assert (std::abs (core.state.barsAtSeconds (10.75) - 6.0) < 1e-9);
+
+    // Vérification des positions intermédiaires et de la continuité inverse.
+    for (double bar = 1.0; bar <= 12.0; bar += 0.125)
+    {
+        const double seconds = core.state.secondsAtBars (bar);
+        assert (std::abs (core.state.barsAtSeconds (seconds) - bar) < 1e-8);
+    }
+}
+
 int main()
 {
     testJ2JsonAndProject();
@@ -1416,6 +1459,7 @@ int main()
     testCycle2C4C8Transport();
     testPoint1TracksAndChannels();
     testPoint1FinalStableRouting();
+    testTempoSignatureIntegration();
     std::cout << "OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 + point 1 (pistes/canaux) : 11 groupes de tests PASS.\n";
     return 0;
 }
