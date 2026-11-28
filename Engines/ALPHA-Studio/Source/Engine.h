@@ -55,6 +55,11 @@ struct Transport
     std::atomic<bool> playing { false }, looping { false }, metronome { false };
     std::atomic<int64> pos { 0 }, loopStart { 0 }, loopEnd { 0 };
     std::atomic<double> sampleRate { 44100.0 }, bpm { 120.0 };
+    // Métrique publiée sans verrou au thread audio : début de mesure et
+    // durée d'un temps (noire, croche, etc.) calculés depuis la carte projet.
+    std::atomic<int64> barStartSamples { 0 };
+    std::atomic<double> beatSamples { 22050.0 };
+    std::atomic<int> beatsPerBar { 4 };
 };
 
 static constexpr int kPeakBlock = 256;
@@ -539,16 +544,21 @@ public:
             {
                 if (clock->metronome.load())
                 {
-                    const double spb = sr * 60.0 / clock->bpm.load();
+                    const double spb = jmax (1.0, clock->beatSamples.load());
+                    const int64 barStart = clock->barStartSamples.load();
+                    const int beatsInBar = jmax (1, clock->beatsPerBar.load());
                     for (int i = 0; i < n; ++i)
                     {
                         const int64 a = pos + i;
-                        const int64 beat = (int64) ((double) a / spb);
-                        const double off = (double) a - (double) beat * spb;
-                        if (off < 0.03 * sr)
+                        const int64 rel = a - barStart;
+                        if (rel < 0) continue;
+                        const int64 beat = (int64) ((double) rel / spb);
+                        const double off = (double) rel - (double) beat * spb;
+                        if (beat < beatsInBar && off < 0.03 * sr)
                         {
                             const float env = (float) std::exp (-off / (0.006 * sr));
-                            const float s = env * 0.4f * (float) std::sin (MathConstants<double>::twoPi * ((beat % 4 == 0) ? 1600.0 : 1050.0) * off / sr);
+                            const float frequency = beat == 0 ? 1600.0f : 1050.0f;
+                            const float s = env * 0.4f * (float) std::sin (MathConstants<double>::twoPi * frequency * off / sr);
                             b.addSample (0, i, s); b.addSample (1, i, s);
                         }
                     }
@@ -2030,19 +2040,42 @@ public:
         if (recording && recPunchEnd < std::numeric_limits<int64>::max() / 8 && transport.pos.load() >= recPunchEnd)
             stopRecording();
     }
-    /* C8 (demande 3) — suivi réel du tempo en mode « piste » : pendant la
-       lecture, le BPM du transport suit la carte de tempo du noyau à la
-       position courante (appelé par le temporisateur message de Main.cpp). */
+    /* Option 7 — le transport est une ligne de temps en secondes/échantillons.
+       La position musicale est donc relue dans la carte du projet, au lieu de
+       recalculer les mesures avec le BPM précédent (ce qui dérivait après
+       chaque changement de tempo). La métrique est publiée au thread audio. */
     void tempoTick()
     {
-        if (core.state.tempoMode != "track" || ! transport.playing.load()) return;
-        const double bars = alphaSamplesToBars (transport.pos.load(), transport.bpm.load(), sr());
-        const double target = core.state.bpmAt (bars);
-        if (std::fabs (target - transport.bpm.load()) > 1.0e-6)
+        const double rate = sr();
+        if (rate <= 0.0) return;
+        const double seconds = (double) transport.pos.load() / rate;
+        const double bars = core.state.barsAtSeconds (seconds);
+        const double target = core.state.tempoMode == "track"
+            ? core.state.bpmAt (bars) : core.state.fixedTempo;
+        const double safeBpm = jlimit (20.0, 300.0, target);
+        transport.bpm.store (safeBpm);
+
+        const auto signature = core.state.signatureAt (bars);
+        const int numerator = jlimit (1, 64, signature.numerator);
+        const int denominator = (signature.denominator > 0 ? signature.denominator : 4);
+        const double beatSeconds = 60.0 / safeBpm * 4.0 / (double) denominator;
+        const double bar = std::floor (bars);
+        const double barStartSeconds = core.state.secondsAtBars (bar);
+        transport.barStartSamples.store ((int64) std::llround (barStartSeconds * rate));
+        transport.beatSamples.store (jmax (1.0, beatSeconds * rate));
+        transport.beatsPerBar.store (numerator);
+
+        if (core.state.tempoMode == "track")
         {
-            transport.bpm.store (target);
-            transport.loopStart.store (alphaBarsToSamples (core.state.loopStartBars, target, sr()));
-            transport.loopEnd.store (alphaBarsToSamples (core.state.loopEndBars, target, sr()));
+            transport.loopStart.store ((int64) std::llround (core.state.secondsAtBars (core.state.loopStartBars) * rate));
+            transport.loopEnd.store ((int64) std::llround (core.state.secondsAtBars (core.state.loopEndBars) * rate));
+        }
+        else
+        {
+            const double spb = alphaSamplesPerBar (safeBpm, rate);
+            transport.loopStart.store (alphaBarsToSamples (core.state.loopStartBars, safeBpm, rate));
+            transport.loopEnd.store (alphaBarsToSamples (core.state.loopEndBars, safeBpm, rate));
+            (void) spb;
         }
     }
     void handleMidiNote (int trackIndex, int pitch, int velocity, bool on)
