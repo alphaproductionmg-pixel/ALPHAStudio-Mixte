@@ -754,8 +754,11 @@
           '<div class="flag"></div><span class="lab">' + esc(m[1]) + '</span></div>').join('');
       } else if (t.kind === 'tempo') {
         // Courbe en escalier calculée depuis les événements réellement publiés par le moteur.
-        const map = (Array.isArray(state.tempoEvents) && state.tempoEvents.length
-          ? state.tempoEvents : [{ bars: 1, bpm: Number(state.tempo) || 120 }])
+        // En mode fixe, la piste de tempo est conservée mais inactive :
+        // afficher une ligne plate correspondant au BPM réellement appliqué.
+        const activeTempoEvents = state.tempoMode === 'track' && Array.isArray(state.tempoEvents) && state.tempoEvents.length
+          ? state.tempoEvents : [{ bars: 1, bpm: Number(state.tempo) || 120 }];
+        const map = activeTempoEvents
           .map((e) => ({ bars: Math.max(1, Number(e.bars) || 1), bpm: Math.max(20, Math.min(300, Number(e.bpm) || 120)) }))
           .sort((a, b) => a.bars - b.bars);
         const width = Math.max(1, barToPx(state.bars + 1));
