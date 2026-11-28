@@ -473,6 +473,10 @@ struct SendState
        Le moteur câble réellement le départ dans le graphe (pré- ou
        post-fader) vers cette cible. */
     int targetTrack = -1;
+    /* POINT 1 (finalisation) — identité STABLE de la cible : l'indice seul
+       devenait faux après suppression/insertion de pistes. targetId fait
+       foi ; targetTrack est un cache recalculé par remapTrackReferences(). */
+    std::string targetId;
 };
 // Insert réel : référence un greffon analysé sur le disque (VST3/VST/LV2/AU),
 // conserve son état binaire et les valeurs réelles de ses paramètres.
@@ -568,8 +572,14 @@ struct TrackState
     std::vector<AutomationCurve> automation;
     FxState fx;
     // ---- modèle étendu : type de canal, routage, inserts, départs, contrôles
-    std::string channelType = "audio";            // audio | instrument | midi | group | fx
+    std::string channelType = "audio";            // audio | instrument | midi | group | fx | folder | marker | tempo | arrange | ruler | video | automation
     std::string inputDevice = "Entrées stéréo", outputDevice = "Bus A";
+    /* POINT 1 (finalisation) — références STABLES : destination de routage
+       par ID de piste (Groupe/FX) et appartenance à un dossier par ID.
+       Un renommage ne déconnecte plus rien ; une suppression est réparée
+       par remapTrackReferences() (retombée explicite sur le bus). */
+    std::string outputTrackId;
+    std::string parent;
     int inputChannel = 0, outputChannel = 0, midiChannel = 1;
     double height = 62.0;
     bool visible = true, frozen = false, locked = false;
@@ -579,20 +589,40 @@ struct TrackState
     std::vector<InsertState> inserts;
     std::array<QuickControl, 8> quickControls;
 
+    /* POINT 1 (finalisation) — les 12 types réels du produit. Les types
+       « voie » (folder/marker/tempo/arrange/ruler/video/automation) sont des
+       canaux d'organisation/timeline : ils existent dans le projet avec leur
+       identité complète mais ne sont JAMAIS injectés comme canaux audio par
+       le moteur (aucun nœud de rendu, aucune connexion au mix). */
+    static bool isValidChannelType (const std::string& t)
+    {
+        static const char* valid[] = { "audio", "instrument", "midi", "group", "fx",
+                                       "folder", "marker", "tempo", "arrange", "ruler",
+                                       "video", "automation" };
+        return std::find (std::begin (valid), std::end (valid), t) != std::end (valid);
+    }
+    static bool isLaneChannelType (const std::string& t)
+    {
+        static const char* lanes[] = { "folder", "marker", "tempo", "arrange", "ruler",
+                                       "video", "automation" };
+        return std::find (std::begin (lanes), std::end (lanes), t) != std::end (lanes);
+    }
+    static bool isSummingChannelType (const std::string& t) { return t == "group" || t == "fx"; }
+
     // Le type de canal est la source de vérité ; le drapeau historique
     // « instrument » reste synchronisé pour la compatibilité ascendante.
     // Recevoir des notes MIDI promeut réellement une piste audio en piste
     // d'instrument, comme le faisait le moteur avant l'extension du modèle.
     void syncChannelFlags()
     {
-        static const char* valid[] = { "audio", "instrument", "midi", "group", "fx" };
-        if (std::find (std::begin (valid), std::end (valid), channelType) == std::end (valid))
+        if (! isValidChannelType (channelType))
             channelType = instrument ? "instrument" : "audio";
         else if (instrument && channelType == "audio")
             channelType = "instrument";
         else if (! instrument && ! midiNotes.empty() && channelType == "audio")
             channelType = "instrument";
         instrument = (channelType == "instrument");
+        if (isLaneChannelType (channelType)) { arm = false; instrument = false; }
     }
 };
 struct BusState
@@ -841,6 +871,89 @@ struct ProjectState
         for (const auto& m : markers) len = std::max (len, m.bars + 8.0);
         return len;
     }
+    /* POINT 1 (finalisation) — références inter-pistes par IDENTIFIANT :
+       après toute mutation structurelle (suppression, duplication,
+       réorganisation, conversion de type, rechargement), les indices mis en
+       cache sont recalculés depuis les ids stables ; les références devenues
+       invalides (cible supprimée, cible qui n'est plus FX/Groupe, boucle de
+       routage, dossier manquant, auto-référence) retombent explicitement sur
+       une valeur sûre au lieu de pointer vers une autre piste. */
+    /* Générateur d'ids unique (balayage du plus grand suffixe « native_N ») :
+       partagé par addTrack, duplicateTrack et remapTrackReferences. */
+    std::string makeTrackId() const
+    {
+        int maxN = -1;
+        for (const auto& other : tracks)
+            if (other.id.rfind ("native_", 0) == 0)
+                maxN = std::max (maxN, std::atoi (other.id.c_str() + 7));
+        return "native_" + std::to_string (maxN + 1);
+    }
+    int trackIndexById (const std::string& id) const
+    {
+        if (id.empty()) return -1;
+        for (size_t i = 0; i < tracks.size(); ++i) if (tracks[i].id == id) return static_cast<int> (i);
+        return -1;
+    }
+    const TrackState* trackById (const std::string& id) const
+    {
+        const int i = trackIndexById (id);
+        return i >= 0 ? &tracks[static_cast<size_t> (i)] : nullptr;
+    }
+    bool outputChainCycles (const std::string& startId) const
+    {
+        std::vector<std::string> seen;
+        std::string cur = startId;
+        while (! cur.empty())
+        {
+            if (std::find (seen.begin(), seen.end(), cur) != seen.end()) return true;
+            seen.push_back (cur);
+            const TrackState* t = trackById (cur);
+            if (t == nullptr) return false;
+            cur = t->outputTrackId;
+        }
+        return false;
+    }
+    void remapTrackReferences()
+    {
+        for (auto& t : tracks)
+        {
+            if (t.id.empty()) t.id = makeTrackId();
+            for (auto& s : t.sends)
+            {
+                // migration : un ancien projet ne porte que l'indice —
+                // l'id correspondant est figé au premier chargement.
+                if (s.targetId.empty() && s.targetTrack >= 0 && s.targetTrack < static_cast<int> (tracks.size()))
+                    s.targetId = tracks[static_cast<size_t> (s.targetTrack)].id;
+                const int idx = trackIndexById (s.targetId);
+                const bool ok = idx >= 0 && idx != static_cast<int> (&t - &tracks[0])
+                                && TrackState::isSummingChannelType (tracks[static_cast<size_t> (idx)].channelType);
+                if (ok) s.targetTrack = idx;
+                else { s.targetTrack = -1; s.targetId.clear(); }
+            }
+            if (! t.outputTrackId.empty())
+            {
+                const TrackState* dst = trackById (t.outputTrackId);
+                const bool self = t.outputTrackId == t.id;
+                if (dst == nullptr || self || ! TrackState::isSummingChannelType (dst->channelType) || outputChainCycles (t.id))
+                    t.outputTrackId.clear();   // retombée explicite sur le bus de la piste
+            }
+            if (! t.parent.empty())
+            {
+                const TrackState* par = trackById (t.parent);
+                if (par == nullptr || t.parent == t.id || par->channelType != "folder")
+                    t.parent.clear();
+            }
+        }
+        for (auto& b : buses)
+            for (auto& s : b.sends)
+            {
+                if (s.targetId.empty() && s.targetTrack >= 0 && s.targetTrack < static_cast<int> (tracks.size()))
+                    s.targetId = tracks[static_cast<size_t> (s.targetTrack)].id;
+                const int idx = trackIndexById (s.targetId);
+                if (idx >= 0 && TrackState::isSummingChannelType (tracks[static_cast<size_t> (idx)].channelType)) s.targetTrack = idx;
+                else { s.targetTrack = -1; s.targetId.clear(); }
+            }
+    }
     void normaliseMedia()
     {
         for (auto& t : tracks)
@@ -856,6 +969,7 @@ struct ProjectState
         for (auto& b : buses)
             for (auto& s : b.sends)
                 s.db = clampValue (s.db, -60.0, 12.0);
+        remapTrackReferences();
         for (const auto& t : tracks)
             for (const auto& c : t.clips)
                 if (! c.media.empty() && std::find (media.begin(), media.end(), c.media) == media.end())
@@ -934,6 +1048,7 @@ inline JsonValue sendsToJson (const std::vector<SendState>& sends)
         e["preFader"] = JsonValue (s.preFader);
         e["enabled"] = JsonValue (s.enabled);
         e["targetTrack"] = JsonValue (s.targetTrack);
+        e["targetId"] = JsonValue (s.targetId);
         a.array.push_back (e);
     }
     return a;
@@ -950,6 +1065,7 @@ inline std::vector<SendState> sendsFromJson (const JsonValue& j)
         s.preFader = jBool (e, "preFader", false);
         s.enabled = jBool (e, "enabled", true);
         s.targetTrack = std::max (-1, jInt (e, "targetTrack", -1));
+        s.targetId = jString (e, "targetId");
         out.push_back (s);
     }
     return out;
@@ -1088,6 +1204,8 @@ inline JsonValue stateToJson (const ProjectState& s)
         e["channelType"] = JsonValue (t.channelType);
         e["inputDevice"] = JsonValue (t.inputDevice);
         e["outputDevice"] = JsonValue (t.outputDevice);
+        e["outputTrackId"] = JsonValue (t.outputTrackId);
+        e["parent"] = JsonValue (t.parent);
         e["inputChannel"] = JsonValue (t.inputChannel);
         e["outputChannel"] = JsonValue (t.outputChannel);
         e["midiChannel"] = JsonValue (t.midiChannel);
@@ -1450,6 +1568,8 @@ inline ProjectState stateFromJson (const JsonValue& j)
         t.channelType = jString (e, "channelType", t.instrument ? "instrument" : "audio");
         t.inputDevice = jString (e, "inputDevice", t.inputDevice);
         t.outputDevice = jString (e, "outputDevice", t.outputDevice);
+        t.outputTrackId = jString (e, "outputTrackId");
+        t.parent = jString (e, "parent");
         t.inputChannel = std::max (0, jInt (e, "inputChannel", 0));
         t.outputChannel = std::max (0, jInt (e, "outputChannel", 0));
         t.midiChannel = static_cast<int> (clampValue (static_cast<double> (jInt (e, "midiChannel", 1)), 1.0, 16.0));
@@ -2277,17 +2397,7 @@ private:
        Utilisé par addTrack ET duplicateTrack : après plusieurs suppressions
        puis duplications, la taille du vecteur peut retomber sur un indice
        déjà attribué — le balayage du maximum rend la collision impossible. */
-    static std::string newTrackId (const ProjectState& s)
-    {
-        int maxN = -1;
-        for (const auto& other : s.tracks)
-        {
-            const std::string& oid = other.id;
-            if (oid.rfind ("native_", 0) == 0)
-                maxN = std::max (maxN, std::atoi (oid.c_str() + 7));
-        }
-        return "native_" + std::to_string (maxN + 1);
-    }
+    static std::string newTrackId (const ProjectState& s) { return s.makeTrackId(); }
     static bool addTrack (ProjectState& s, const JsonValue& p, std::string&)
     {
         TrackState t;
@@ -2735,14 +2845,19 @@ private:
         const int i = jInt (p, "index", -1);
         if (! trackValid (s, i, err)) return false;
         const auto type = jString (p, "type", s.tracks[static_cast<size_t> (i)].channelType);
-        static const char* valid[] = { "audio", "instrument", "midi", "group", "fx" };
-        if (std::find (std::begin (valid), std::end (valid), type) == std::end (valid))
+        /* POINT 1 (finalisation) — les 12 types réels sont acceptés et
+           conservent leur identité : audio, instrument, midi, group, fx et
+           les voies d'organisation/timeline (folder, marker, tempo, arrange,
+           ruler, video, automation) qui ne deviennent JAMAIS des pistes
+           audio et ne sont pas injectées dans le graphe audio. */
+        if (! TrackState::isValidChannelType (type))
         { err = "Type de canal inconnu : " + type; return false; }
         auto& t = s.tracks[static_cast<size_t> (i)];
         t.channelType = type;
         t.syncChannelFlags();
         if (type == "group" || type == "fx") { t.arm = false; t.clips.clear(); }
         if (type == "midi") { t.clips.clear(); t.arm = false; }
+        if (TrackState::isLaneChannelType (type)) { t.arm = false; t.sends.clear(); t.outputTrackId.clear(); }
         return true;
     }
     static bool setTrackRouting (ProjectState& s, const JsonValue& p, std::string& err)
@@ -2752,6 +2867,42 @@ private:
         auto& t = s.tracks[static_cast<size_t> (i)];
         if (p.has ("inputDevice")) t.inputDevice = jString (p, "inputDevice", t.inputDevice);
         if (p.has ("outputDevice")) t.outputDevice = jString (p, "outputDevice", t.outputDevice);
+        /* POINT 1 (finalisation) — destination par ID STABLE, validée :
+           la cible doit exister, être un Groupe/FX (ou vide = bus), ne pas
+           être la piste elle-même et ne pas créer de boucle de routage.
+           Un routage invalide est REFUSÉ avec son erreur explicite, jamais
+           accepté silencieusement. */
+        if (p.has ("outputTrackId"))
+        {
+            const auto targetId = jString (p, "outputTrackId");
+            if (targetId.empty()) t.outputTrackId.clear();
+            else
+            {
+                if (targetId == t.id) { err = "Routage refusé : une piste ne peut pas se router vers elle-même"; return false; }
+                const int ti2 = s.trackIndexById (targetId);
+                if (ti2 < 0) { err = "Routage refusé : piste de destination introuvable (id " + targetId + ")"; return false; }
+                if (! TrackState::isSummingChannelType (s.tracks[static_cast<size_t> (ti2)].channelType))
+                { err = "Routage refusé : la destination « " + s.tracks[static_cast<size_t> (ti2)].name + " » n'est pas un Groupe/FX"; return false; }
+                const std::string saved = t.outputTrackId;
+                t.outputTrackId = targetId;
+                if (s.outputChainCycles (t.id))
+                { t.outputTrackId = saved; err = "Routage refusé : la destination créerait une boucle de routage"; return false; }
+                t.outputDevice = s.tracks[static_cast<size_t> (ti2)].name;
+            }
+        }
+        if (p.has ("parent"))
+        {
+            const auto par = jString (p, "parent");
+            if (par.empty()) t.parent.clear();
+            else
+            {
+                const int pi = s.trackIndexById (par);
+                if (pi == i) { err = "Appartenance refusée : une piste ne peut pas être son propre dossier"; return false; }
+                if (pi < 0 || s.tracks[static_cast<size_t> (pi)].channelType != "folder")
+                { err = "Appartenance refusée : dossier introuvable (id " + par + ")"; return false; }
+                t.parent = par;
+            }
+        }
         if (p.has ("inputChannel")) t.inputChannel = std::max (0, jInt (p, "inputChannel", t.inputChannel));
         if (p.has ("outputChannel")) t.outputChannel = std::max (0, jInt (p, "outputChannel", t.outputChannel));
         if (p.has ("midiChannel")) t.midiChannel = static_cast<int> (clampValue (static_cast<double> (jInt (p, "midiChannel", t.midiChannel)), 1.0, 16.0));
@@ -2814,7 +2965,15 @@ private:
         /* POINT 1 — cible piste FX/Groupe : un départ ne peut cibler qu'une
            piste FX ou Groupe existante (sinon c'est un bus). Une cible
            invalide est refusée sans effet, jamais ignorée silencieusement. */
-        const int target = jInt (p, "targetTrack", -1);
+        /* POINT 1 (finalisation) — cible par ID stable (targetId) ou par
+           indice (targetTrack, résolu en id) ; validations identiques. */
+        const auto targetId = jString (p, "targetId");
+        int target = jInt (p, "targetTrack", -1);
+        if (! targetId.empty())
+        {
+            target = s.trackIndexById (targetId);
+            if (target < 0) { err = "Piste cible du départ introuvable (id " + targetId + ")"; return false; }
+        }
         if (target >= 0)
         {
             if (target >= static_cast<int> (s.tracks.size()))
@@ -2824,7 +2983,10 @@ private:
             { err = "Un départ ne peut cibler qu'une piste FX ou Groupe (piste visée : " + ct + ")"; return false; }
             if (target == i) { err = "Un départ ne peut pas cibler sa propre piste"; return false; }
             send.targetTrack = target;
+            send.targetId = s.tracks[static_cast<size_t> (target)].id;
         }
+        if (static_cast<int> (s.tracks[static_cast<size_t> (i)].sends.size()) >= 8)
+        { err = "8 départs maximum par canal (modèle, interface et moteur cohérents)"; return false; }
         s.tracks[static_cast<size_t> (i)].sends.push_back (send);
         return true;
     }
@@ -2850,7 +3012,9 @@ private:
                 const auto& ct = s.tracks[static_cast<size_t> (target)].channelType;
                 if (ct != "fx" && ct != "group") { err = "Un départ ne peut cibler qu'une piste FX ou Groupe (piste visée : " + ct + ")"; return false; }
                 if (target == i) { err = "Un départ ne peut pas cibler sa propre piste"; return false; }
+                send.targetId = s.tracks[static_cast<size_t> (target)].id;
             }
+            else send.targetId.clear();
             send.targetTrack = std::max (-1, target);
         }
         else if (field.empty())
@@ -2859,12 +3023,19 @@ private:
             if (p.has ("bus")) send.bus = static_cast<int> (clampValue (static_cast<double> (jInt (p, "bus", send.bus)), 0.0, std::max (0.0, static_cast<double> (s.buses.size()) - 1.0)));
             if (p.has ("preFader")) send.preFader = jBool (p, "preFader", send.preFader);
             if (p.has ("enabled")) send.enabled = jBool (p, "enabled", send.enabled);
-            if (p.has ("targetTrack"))
+            if (p.has ("targetTrack") || p.has ("targetId"))
             {
                 /* POINT 1 — même validation sur le chemin direct (payload sans
                    field) que sur le chemin field/value : un départ ne peut
-                   cibler qu'un canal FX ou Groupe, jamais sa propre piste. */
-                const int target = std::max (-1, jInt (p, "targetTrack", send.targetTrack));
+                   cibler qu'un canal FX ou Groupe, jamais sa propre piste.
+                   targetId (stable) a priorité sur l'indice. */
+                int target = std::max (-1, jInt (p, "targetTrack", send.targetTrack));
+                const auto tid = jString (p, "targetId");
+                if (! tid.empty())
+                {
+                    target = s.trackIndexById (tid);
+                    if (target < 0) { err = "Piste cible du départ introuvable (id " + tid + ")"; return false; }
+                }
                 if (target >= 0)
                 {
                     if (target >= static_cast<int> (s.tracks.size())) { err = "Piste cible du départ introuvable"; return false; }
@@ -2873,6 +3044,7 @@ private:
                     if (target == i) { err = "Un départ ne peut pas cibler sa propre piste"; return false; }
                 }
                 send.targetTrack = target;
+                send.targetId = target >= 0 ? s.tracks[static_cast<size_t> (target)].id : std::string();
             }
         }
         else { err = "Champ de départ inconnu : " + field; return false; }

@@ -1190,8 +1190,18 @@ static void testPoint1TracksAndChannels()
     assert (core.command ("setChannelType", commandPayload ({ { "index", JsonValue (grp) }, { "type", JsonValue ("group") } })));
     assert (core.state.tracks[(size_t) grp].clips.empty());          // un groupe ne porte pas de clips
     assert (! core.state.tracks[(size_t) grp].arm);
-    // type invalide refusé sans effet
-    assert (! core.command ("setChannelType", commandPayload ({ { "index", JsonValue (grp) }, { "type", JsonValue ("video") } })));
+    // POINT 1 (finalisation) : les 11 types réels sont acceptés par le modèle ;
+    // les types « voie » (folder/marker/tempo/arrange/ruler/video/automation)
+    // gardent leur identité complète mais ne sont JAMAIS injectés comme canaux
+    // audio par le moteur (armement désactivé, départs retirés).
+    assert (core.command ("setChannelType", commandPayload ({ { "index", JsonValue (grp) }, { "type", JsonValue ("video") } })));
+    assert (core.state.tracks[(size_t) grp].channelType == "video");
+    assert (! core.state.tracks[(size_t) grp].arm);
+    assert (core.state.tracks[(size_t) grp].sends.empty());
+    assert (core.command ("setChannelType", commandPayload ({ { "index", JsonValue (grp) }, { "type", JsonValue ("group") } })));
+    assert (core.state.tracks[(size_t) grp].channelType == "group");
+    // type vraiment inconnu refusé sans effet
+    assert (! core.command ("setChannelType", commandPayload ({ { "index", JsonValue (grp) }, { "type", JsonValue ("sfx") } })));
     assert (core.state.tracks[(size_t) grp].channelType == "group");
 
     // ---- 3. mono + inversion de phase : propriétés de canal réelles ----
@@ -1267,6 +1277,131 @@ static void testPoint1TracksAndChannels()
                  "  mono/phase, départs pré/post-fader avec cible FX validée, persistance et fusion : PASS\n";
 }
 
+// POINT 1 (finalisation) : références inter-pistes par ID STABLE, routage
+// validé (existence, type, boucles), appartenance dossier, migration des
+// anciens projets, round-trip exact. Aucune déclaration par simple présence
+// de code : chaque comportement est exercé via les commandes réelles.
+static void testPoint1FinalStableRouting()
+{
+    using namespace alpha;
+    ProjectCore core;
+
+    // piste audio A, groupes G1/G2, effet F, dossier D
+    assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("A") } })));
+    assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("G1") }, { "channelType", JsonValue ("group") } })));
+    assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("G2") }, { "channelType", JsonValue ("group") } })));
+    assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("F") }, { "channelType", JsonValue ("fx") } })));
+    assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("D") }, { "channelType", JsonValue ("folder") } })));
+    const std::string idA = core.state.tracks[0].id;
+    const std::string idG1 = core.state.tracks[1].id;
+    const std::string idG2 = core.state.tracks[2].id;
+    const std::string idF = core.state.tracks[3].id;
+    const std::string idD = core.state.tracks[4].id;
+
+    // ---- routage par ID : validations réelles ----
+    assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "outputTrackId", JsonValue ("native_999") } })));  // inexistante
+    assert (core.state.tracks[0].outputTrackId.empty());
+    assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "outputTrackId", JsonValue (idA) } })));           // auto-référence
+    assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "outputTrackId", JsonValue (idD) } })));           // dossier ≠ sommation
+    assert (core.state.tracks[0].outputTrackId.empty());
+    assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "outputTrackId", JsonValue (idG1) } })));
+    assert (core.state.tracks[0].outputTrackId == idG1);
+    assert (core.state.tracks[0].outputDevice == "G1");     // libellé cohérent
+
+    // boucle refusée : G1 -> A interdit car A -> G1 existe déjà ? (A n'est pas
+    // sommation : refus par type) ; vraie boucle G1 -> G2 puis G2 -> G1.
+    assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (1) }, { "outputTrackId", JsonValue (idG2) } })));
+    assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (2) }, { "outputTrackId", JsonValue (idG1) } })));
+    assert (core.state.tracks[2].outputTrackId.empty());    // refus SANS effet
+    assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (1) }, { "outputTrackId", JsonValue (idG1) } })));          // G1 -> G1
+
+    // ---- appartenance dossier validée ----
+    assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "parent", JsonValue (idG1) } })));   // parent non-dossier
+    assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (4) }, { "parent", JsonValue (idD) } })));    // soi-même
+    assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "parent", JsonValue (idD) } })));
+    assert (core.state.tracks[0].parent == idD);
+
+    // ---- départ vers FX par ID + référence stable après SUPPRESSION ----
+    assert (core.command ("addSend", commandPayload ({ { "index", JsonValue (0) }, { "targetId", JsonValue (idF) }, { "db", JsonValue (-6.0) } })));
+    assert (core.state.tracks[0].sends.size() == 1);
+    assert (core.state.tracks[0].sends[0].targetId == idF);
+    assert (core.state.tracks[0].sends[0].targetTrack == 3);
+    // suppression de G2 (indice 2) : les indices de F et D décalent,
+    // mais les références PAR ID doivent suivre sans se corrompre.
+    assert (core.command ("removeTrack", commandPayload ({ { "index", JsonValue (2) } })));
+    assert (core.state.tracks.size() == 4);
+    const int newIdxF = core.state.trackIndexById (idF);
+    assert (newIdxF == 2);                                   // F a bien décalé
+    assert (core.state.tracks[0].outputTrackId == idG1);     // A -> G1 intact
+    assert (core.state.tracks[0].sends[0].targetId == idF);  // cible par ID intacte
+    assert (core.state.tracks[0].sends[0].targetTrack == newIdxF);   // cache recalculé
+    assert (core.state.tracks[0].parent == idD);
+
+    // suppression de la CIBLE d'un départ : retombée explicite (-1/bus), jamais
+    // de pointage vers une autre piste.
+    assert (core.command ("removeTrack", commandPayload ({ { "index", JsonValue (newIdxF) } })));
+    assert (core.state.tracks[0].sends[0].targetTrack == -1);
+    assert (core.state.tracks[0].sends[0].targetId.empty());
+    // suppression du dossier parent : appartenance retirée proprement
+    assert (core.command ("removeTrack", commandPayload ({ { "index", JsonValue (core.state.trackIndexById (idD)) } })));
+    assert (core.state.tracks[0].parent.empty());
+
+    // ---- round-trip : les relations survivent à serialize/load ----
+    assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("F2") }, { "channelType", JsonValue ("fx") } })));
+    const std::string idF2 = core.state.tracks.back().id;
+    assert (core.command ("addSend", commandPayload ({ { "index", JsonValue (0) }, { "targetId", JsonValue (idF2) } })));
+    {
+        ProjectCore reload;
+        assert (reload.load (core.serialize()));
+        const int ri = reload.state.trackIndexById (idA);
+        assert (ri >= 0);
+        assert (reload.state.tracks[(size_t) ri].outputTrackId == idG1);
+        bool found = false;
+        for (const auto& snd : reload.state.tracks[(size_t) ri].sends)
+            if (snd.targetId == idF2) found = true;
+        assert (found);                                       // relation de départ exacte
+    }
+
+    // ---- migration d'un ANCIEN projet : targetTrack (indice) sans targetId ----
+    {
+        ProjectState legacy;
+        TrackState a; a.id = "native_0"; a.name = "A"; a.channelType = "audio";
+        TrackState f; f.id = "native_1"; f.name = "F"; f.channelType = "fx";
+        SendState snd; snd.targetTrack = 1; snd.db = -3.0;    // ancien format : indice seul
+        a.sends.push_back (snd);
+        legacy.tracks = { a, f };
+        legacy.normaliseMedia();                              // remap : l'id est figé
+        assert (legacy.tracks[0].sends[0].targetId == "native_1");
+        assert (legacy.tracks[0].sends[0].targetTrack == 1);
+        // indice périmé (cible disparue) : retombée explicite, pas de corruption
+        ProjectState broken;
+        TrackState b; b.id = "native_0"; b.name = "B"; b.channelType = "audio";
+        SendState s2; s2.targetTrack = 5;                     // indice hors limites
+        b.sends.push_back (s2);
+        broken.tracks = { b };
+        broken.normaliseMedia();
+        assert (broken.tracks[0].sends[0].targetTrack == -1);
+        assert (broken.tracks[0].sends[0].targetId.empty());
+    }
+
+    // ---- 8 départs maximum, cohérent modèle/moteur/interface ----
+    {
+        ProjectCore cap;
+        assert (cap.command ("addTrack", commandPayload ({ { "name", JsonValue ("A") } })));
+        assert (cap.command ("addTrack", commandPayload ({ { "name", JsonValue ("F") }, { "channelType", JsonValue ("fx") } })));
+        const std::string capF = cap.state.tracks[1].id;
+        for (int k = 0; k < 8; ++k)
+            assert (cap.command ("addSend", commandPayload ({ { "index", JsonValue (0) }, { "targetId", JsonValue (capF) }, { "db", JsonValue ((double) -k) } })));
+        assert (cap.state.tracks[0].sends.size() == 8);
+        assert (! cap.command ("addSend", commandPayload ({ { "index", JsonValue (0) }, { "targetId", JsonValue (capF) } })));  // 9e refusé
+        assert (cap.state.tracks[0].sends.size() == 8);
+    }
+
+    std::cout << "point 1 finalisation (références stables) : routage par ID validé\n"
+                 "  (existence, type, boucles, auto-référence), départs recalculés après\n"
+                 "  suppressions, migration anciens projets, round-trip, plafond 8 départs : PASS\n";
+}
+
 int main()
 {
     testJ2JsonAndProject();
@@ -1280,6 +1415,7 @@ int main()
     testSyncC1C3();
     testCycle2C4C8Transport();
     testPoint1TracksAndChannels();
+    testPoint1FinalStableRouting();
     std::cout << "OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 + point 1 (pistes/canaux) : 11 groupes de tests PASS.\n";
     return 0;
 }
