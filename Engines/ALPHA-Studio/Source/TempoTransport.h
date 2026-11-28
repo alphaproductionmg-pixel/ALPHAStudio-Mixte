@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstddef>
 #include <limits>
 #include <vector>
 
@@ -56,8 +57,8 @@ struct Transport
         const int count = std::clamp ((int) segments.size(), 1, maxTempoSegments);
         for (int i = 0; i < count; ++i)
         {
-            const auto& src = segments[(size_t) i];
-            auto& dst = publishedTempoMap[(size_t) i];
+            const auto& src = segments[(std::size_t) i];
+            auto& dst = publishedTempoMap[(std::size_t) i];
             dst.startSamples.store (src.startSamples, std::memory_order_relaxed);
             dst.startBars.store (src.startBars, std::memory_order_relaxed);
             dst.bpm.store (src.bpm, std::memory_order_relaxed);
@@ -80,8 +81,8 @@ struct Transport
             next.count = count;
             for (int i = 0; i < count; ++i)
             {
-                const auto& src = publishedTempoMap[(size_t) i];
-                auto& dst = next.segments[(size_t) i];
+                const auto& src = publishedTempoMap[(std::size_t) i];
+                auto& dst = next.segments[(std::size_t) i];
                 dst.startSamples = src.startSamples.load (std::memory_order_relaxed);
                 dst.startBars = src.startBars.load (std::memory_order_relaxed);
                 dst.bpm = src.bpm.load (std::memory_order_relaxed);
@@ -104,8 +105,8 @@ struct Transport
         const int count = audioTempoMap.count;
         if (count <= 1) return 0;
         int i = std::clamp (hint, 0, count - 1);
-        while (i > 0 && audioTempoMap.segments[(size_t) i].startSamples > sample) --i;
-        while (i + 1 < count && audioTempoMap.segments[(size_t) (i + 1)].startSamples <= sample) ++i;
+        while (i > 0 && audioTempoMap.segments[(std::size_t) i].startSamples > sample) --i;
+        while (i + 1 < count && audioTempoMap.segments[(std::size_t) (i + 1)].startSamples <= sample) ++i;
         return i;
     }
 
@@ -113,7 +114,7 @@ struct Transport
     {
         const int count = audioTempoMap.count;
         int i = 0;
-        while (i + 1 < count && audioTempoMap.segments[(size_t) (i + 1)].startBars <= bars + 1.0e-10) ++i;
+        while (i + 1 < count && audioTempoMap.segments[(std::size_t) (i + 1)].startBars <= bars + 1.0e-10) ++i;
         return i;
     }
 
@@ -121,7 +122,7 @@ struct Transport
     {
         const int i = tempoSegmentAtSample (sample);
         return i + 1 < audioTempoMap.count
-            ? audioTempoMap.segments[(size_t) (i + 1)].startSamples
+            ? audioTempoMap.segments[(std::size_t) (i + 1)].startSamples
             : std::numeric_limits<std::int64_t>::max();
     }
 
@@ -129,7 +130,7 @@ struct Transport
     {
         const int i = tempoSegmentAtSample (sample, segmentHint != nullptr ? *segmentHint : 0);
         if (segmentHint != nullptr) *segmentHint = i;
-        const auto& seg = audioTempoMap.segments[(size_t) i];
+        const auto& seg = audioTempoMap.segments[(std::size_t) i];
         const double quarterNotes = (double) std::max (1, seg.numerator) * 4.0 / (double) std::max (1, seg.denominator);
         const double secondsPerBar = quarterNotes * 60.0 / std::clamp (seg.bpm, 20.0, 300.0);
         return seg.startBars + (double) (sample - seg.startSamples) / (std::max (8000.0, rate) * secondsPerBar);
@@ -137,7 +138,7 @@ struct Transport
 
     std::int64_t sampleAtBars (double bars) const noexcept
     {
-        const auto& seg = audioTempoMap.segments[(size_t) tempoSegmentAtBars (bars)];
+        const auto& seg = audioTempoMap.segments[(std::size_t) tempoSegmentAtBars (bars)];
         const double quarterNotes = (double) std::max (1, seg.numerator) * 4.0 / (double) std::max (1, seg.denominator);
         const double secondsPerBar = quarterNotes * 60.0 / std::clamp (seg.bpm, 20.0, 300.0);
         return seg.startSamples + (std::int64_t) std::ceil ((bars - seg.startBars) * secondsPerBar
@@ -149,7 +150,7 @@ struct Transport
         const double bars = barsAtSample (sample, rate, segmentHint);
         const int bar = (int) std::floor (bars + 1.0e-10);
         const int i = segmentHint != nullptr ? *segmentHint : tempoSegmentAtSample (sample);
-        const int numerator = std::max (1, audioTempoMap.segments[(size_t) i].numerator);
+        const int numerator = std::max (1, audioTempoMap.segments[(std::size_t) i].numerator);
         const int beat = std::clamp ((int) std::floor ((bars - bar) * numerator + 1.0e-8), 0, numerator - 1);
         return (std::int64_t) bar * 64 + beat;
     }
@@ -159,7 +160,7 @@ struct Transport
         if (audioTempoMap.count <= 0) return;
         int hint = 0;
         const double bars = barsAtSample (sample, rate, &hint);
-        const auto& seg = audioTempoMap.segments[(size_t) hint];
+        const auto& seg = audioTempoMap.segments[(std::size_t) hint];
         const double bar = std::floor (bars + 1.0e-10);
         bpm.store (std::clamp (seg.bpm, 20.0, 300.0), std::memory_order_relaxed);
         beatsPerBar.store (std::max (1, seg.numerator), std::memory_order_relaxed);
