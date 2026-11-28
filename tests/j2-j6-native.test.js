@@ -411,3 +411,73 @@ test('j2f — sources J2-J6, workflow et livrable cohérents', () => {
   assert.match(runner, /repair-0\.5\.test\.js/);
   assert.ok(!runner.includes('npm install'));
 });
+
+test('j2s — C1/C2 : replaceState préserve les sections moteur et le punch réel', async () => {
+  const { h, snapshot } = await readyHarness();
+  const rich = clone(snapshot);
+  rich.keyCommands = [{ combo: 'Ctrl+Maj+K', action: 'mixer' }];
+  rich.tempoEvents = [{ bars: 1, bpm: 120 }, { bars: 9, bpm: 140 }];
+  rich.signatures = [{ bars: 1, numerator: 7, denominator: 8 }];
+  rich.info = { author: 'Alpha', startTimecode: '01:00:00:00', timecodeFps: 24 };
+  rich.pluginFolders = ['D:/VST3'];
+  rich.workspaces = [{ name: 'Mix soir' }];
+  rich.snapshots = [{ name: 'Instantané 1' }];
+  rich.recents = [{ name: 'Projet récent', path: 'C:/x.alphaproj', openedUtc: '' }];
+  rich.tracks[0].instrument = true;
+  rich.tracks[0].inserts = [{ uid: '999', name: 'Comp X', format: 'VST3', file: 'D:/VST3/comp.vst3', stateBase64: 'QUJD', bypassed: true }];
+  rich.tracks[0].sends = [{ bus: 2, db: -6, preFader: false, enabled: true }];
+  rich.tracks[0].channelType = 'instrument';
+  rich.tracks[0].height = 123;
+  rich.tracks[0].frozen = true;
+  h.window.ALPHA_NATIVE.requestState();
+  h.native.completeNative(rich);
+  await h.flush();
+
+  // Édition UI (déplacement de clip) → un seul commit replaceState.
+  h.A.PARTS[0].start = 13;
+  h.document.dispatchEvent({ type: 'pointerup', target: { closest: () => null } });
+  h.runTimers(60);
+  const reps = h.native.calls.filter((c) => c.name === 'replaceState');
+  assert.equal(reps.length, 1);
+  const st = reps[0].data.state;
+
+  // C1 — toutes les sections moteur sont restituées telles que publiées.
+  assert.equal(JSON.stringify(st.keyCommands), JSON.stringify(rich.keyCommands));
+  assert.equal(JSON.stringify(st.tempoEvents), JSON.stringify(rich.tempoEvents));
+  assert.equal(JSON.stringify(st.signatures), JSON.stringify(rich.signatures));
+  assert.equal(JSON.stringify(st.info), JSON.stringify(rich.info));
+  assert.equal(JSON.stringify(st.pluginFolders), JSON.stringify(rich.pluginFolders));
+  assert.equal(JSON.stringify(st.workspaces), JSON.stringify(rich.workspaces));
+  assert.equal(JSON.stringify(st.snapshots), JSON.stringify(rich.snapshots));
+  assert.equal(JSON.stringify(st.recents), JSON.stringify(rich.recents));
+  assert.equal(JSON.stringify(st.tracks[0].inserts), JSON.stringify(rich.tracks[0].inserts));
+  assert.equal(JSON.stringify(st.tracks[0].sends), JSON.stringify(rich.tracks[0].sends));
+  assert.equal(st.tracks[0].channelType, 'instrument');
+  assert.equal(st.tracks[0].height, 123);
+  assert.equal(st.tracks[0].frozen, true);
+
+  // L'édition UI est bien transmise.
+  assert.equal(st.tracks[0].clips[0].startBars, 13);
+
+  // Aucune clé non-projet (historique, appareils, affichage) dans le payload.
+  assert.equal(st.history, undefined);
+  assert.equal(st.dirty, undefined);
+  assert.equal(st.status, undefined);
+  assert.equal(st.device, undefined);
+  assert.equal(st.masterLevelL, undefined);
+
+  // C2 — le punch réel du moteur (1..9) n'est plus écrasé par la boucle (9..17).
+  assert.equal(st.punchEnabled, false);
+  assert.equal(st.punchInBars, 1);
+  assert.equal(st.punchOutBars, 9);
+
+  // Convergence : après écho du moteur, un nouveau clic ne re-commit pas.
+  const updated = clone(rich);
+  updated.tracks[0].clips[0].startBars = 13;
+  updated.tracks[0].clips[0].lengthBars = 4;
+  h.native.completeNative(updated);
+  await h.flush();
+  h.document.dispatchEvent({ type: 'pointerup', target: { closest: () => null } });
+  h.runTimers(60);
+  assert.equal(h.native.calls.filter((c) => c.name === 'replaceState').length, 1); // pas de commit fantôme
+});

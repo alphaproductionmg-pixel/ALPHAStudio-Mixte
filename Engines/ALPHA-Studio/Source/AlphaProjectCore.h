@@ -2326,11 +2326,100 @@ private:
         for (auto& m : s.media) if (m == path) m = nn;
         return true;
     }
+    /* C1 — replaceState est une VUE PARTIELLE du modèle : toute section ou
+       tout champ absent du document d'interface conserve la valeur du projet.
+       Sans cette fusion, chaque commit de l'interface réinitialisait
+       keyCommands, tempoEvents, signatures, info (timecode), workspaces,
+       snapshots, recents, logicalRules, midiModifiers, pluginFolders, layout,
+       media et — par piste — inserts VST3, sends, quickControls, routage,
+       channelType, clips, notes MIDI, automation, fx, hauteur, gel et
+       verrouillage. Une clé PRÉSENTE (même vide) reste une intention réelle
+       de l'interface et remplace le modèle. */
     static bool replaceState (ProjectState& s, const JsonValue& p, std::string& err)
     {
         const auto& state = p.get ("state");
         if (! state.isObject()) { err = "Document d'interface invalide"; return false; }
-        s = stateFromJson (state);
+        auto next = stateFromJson (state);
+        const auto keep = [&state] (const char* key) { return ! state.has (key); };
+        if (keep ("format"))         next.format       = s.format;
+        if (keep ("name"))           next.name         = s.name;
+        if (keep ("createdUtc"))     next.createdUtc   = s.createdUtc;
+        if (keep ("modifiedUtc"))    next.modifiedUtc  = s.modifiedUtc;
+        if (keep ("bpm"))            next.bpm          = s.bpm;
+        if (keep ("masterDb"))       next.masterDb     = s.masterDb;
+        if (keep ("looping"))        next.looping      = s.looping;
+        if (keep ("metronome"))      next.metronome    = s.metronome;
+        if (keep ("loopStartBars"))  next.loopStartBars = s.loopStartBars;
+        if (keep ("loopEndBars"))    next.loopEndBars  = s.loopEndBars;
+        if (keep ("punchEnabled"))   next.punchEnabled = s.punchEnabled;
+        if (keep ("punchInBars"))    next.punchInBars  = s.punchInBars;
+        if (keep ("punchOutBars"))   next.punchOutBars = s.punchOutBars;
+        if (keep ("precountBars"))   next.precountBars = s.precountBars;
+        if (keep ("latencyMs"))      next.latencyMs    = s.latencyMs;
+        if (keep ("tracks"))         next.tracks       = s.tracks;
+        if (keep ("buses"))          next.buses        = s.buses;
+        if (keep ("markers"))        next.markers      = s.markers;
+        if (keep ("media"))          next.media        = s.media;
+        if (keep ("templates"))      next.templates    = s.templates;
+        if (keep ("preferences"))    next.preferences  = s.preferences;
+        if (keep ("controlRoom"))    next.controlRoom  = s.controlRoom;
+        if (keep ("keyCommands"))    next.keyCommands  = s.keyCommands;
+        if (keep ("tempoEvents"))    next.tempoEvents  = s.tempoEvents;
+        if (keep ("signatures"))     next.signatures   = s.signatures;
+        if (keep ("workspaces"))     next.workspaces   = s.workspaces;
+        if (keep ("snapshots"))      next.snapshots    = s.snapshots;
+        if (keep ("recents"))        next.recents      = s.recents;
+        if (keep ("logicalRules"))   next.logicalRules = s.logicalRules;
+        if (keep ("midiModifiers"))  next.midiModifiers = s.midiModifiers;
+        if (keep ("pluginFolders"))  next.pluginFolders = s.pluginFolders;
+        if (keep ("info"))           next.info         = s.info;
+        if (keep ("layout"))         next.layout       = s.layout;
+        if (keep ("path"))           next.path         = s.path;
+        if (keep ("positionBars"))   next.positionBars = s.positionBars;
+        if (keep ("selectedTrack"))  next.selectedTrack = s.selectedTrack;
+        if (keep ("closed"))         next.closed       = s.closed;
+        const auto& tj = state.get ("tracks");
+        if (tj.isArray())
+            for (size_t i = 0; i < tj.array.size() && i < next.tracks.size() && i < s.tracks.size(); ++i)
+            {
+                const auto& e = tj.array[i];
+                if (! e.isObject()) continue;
+                auto& nt = next.tracks[i];
+                const auto& ot = s.tracks[i];
+                const auto keepT = [&e] (const char* key) { return ! e.has (key); };
+                if (keepT ("id"))                nt.id                = ot.id;
+                if (keepT ("name"))              nt.name              = ot.name;
+                if (keepT ("colour"))            nt.colour            = ot.colour;
+                if (keepT ("volumeDb"))          nt.volumeDb          = ot.volumeDb;
+                if (keepT ("pan"))               nt.pan               = ot.pan;
+                if (keepT ("mute"))              nt.mute              = ot.mute;
+                if (keepT ("solo"))              nt.solo              = ot.solo;
+                if (keepT ("arm"))               nt.arm               = ot.arm;
+                if (keepT ("instrument"))        nt.instrument        = ot.instrument;
+                if (keepT ("bus"))               nt.bus               = ot.bus;
+                if (keepT ("sendDb"))            nt.sendDb            = ot.sendDb;
+                if (keepT ("fx"))                nt.fx                = ot.fx;
+                if (keepT ("clips"))             nt.clips             = ot.clips;
+                if (keepT ("midiNotes"))         nt.midiNotes         = ot.midiNotes;
+                if (keepT ("automation"))        nt.automation        = ot.automation;
+                if (keepT ("inserts"))           nt.inserts           = ot.inserts;
+                if (keepT ("sends"))             nt.sends             = ot.sends;
+                if (keepT ("quickControls"))     nt.quickControls     = ot.quickControls;
+                if (keepT ("channelType"))       nt.channelType       = ot.channelType;
+                if (keepT ("inputDevice"))       nt.inputDevice       = ot.inputDevice;
+                if (keepT ("outputDevice"))      nt.outputDevice      = ot.outputDevice;
+                if (keepT ("inputChannel"))      nt.inputChannel      = ot.inputChannel;
+                if (keepT ("outputChannel"))     nt.outputChannel     = ot.outputChannel;
+                if (keepT ("midiChannel"))       nt.midiChannel       = ot.midiChannel;
+                if (keepT ("height"))            nt.height            = ot.height;
+                if (keepT ("visible"))           nt.visible           = ot.visible;
+                if (keepT ("frozen"))            nt.frozen            = ot.frozen;
+                if (keepT ("locked"))            nt.locked            = ot.locked;
+                if (keepT ("transposeSemitones")) nt.transposeSemitones = ot.transposeSemitones;
+                if (keepT ("delaySamples"))      nt.delaySamples      = ot.delaySamples;
+                nt.syncChannelFlags();
+            }
+        s = next;
         s.videoEnabled = false;
         return true;
     }

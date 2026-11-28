@@ -107,9 +107,17 @@
   let commitTimer = null;
   let initialRequestDone = false;
 
+  /* C1 — normalisation SANS PERTE : la piste est clonée intégralement
+     (inserts VST3, sends, quickControls, channelType, routage, height,
+     visible, frozen, locked, transpose, delay… survivent), seules les
+     mesures publiées par le moteur (niveaux, startBars d'affichage) sont
+     retirées et les champs connus renormalisés. */
+  const TRACK_LIVE_KEYS = ['levelL', 'levelR', 'peak', 'lufs', 'startBars'];
   function normaliseTrack(t, i) {
     t = t || {};
-    const clips = (t.clips || []).map((c, ci) => ({
+    const out = clone(t);
+    TRACK_LIVE_KEYS.forEach((k) => { delete out[k]; });
+    out.clips = (t.clips || []).map((c, ci) => ({
       id: String((c && c.id) || ('nativeClip_' + i + '_' + ci)),
       name: String((c && c.name) || 'Audio'),
       media: String((c && c.media) || ''),
@@ -117,51 +125,67 @@
       lenBars: clamp(c && (c.lengthBars !== undefined ? c.lengthBars : c.lenBars), 0.001, 100000, 1),
       offsetBars: clamp(c && c.offsetBars, 0, 100000, 0),
       loop: !!(c && c.loop)
-    }));
-    return {
-      id: 'native_' + i,
-      name: String(t.name || ('Audio ' + (i + 1))),
-      colour: String(t.colour || '#4f7fa8'),
-      volumeDb: clamp(t.volumeDb, -60, 12, -6),
-      pan: clamp(t.pan, -1, 1, 0),
-      mute: !!t.mute, solo: !!t.solo, arm: !!t.arm,
-      instrument: !!t.instrument,
-      bus: Math.round(clamp(t.bus, 0, 3, 0)),
-      sendDb: clamp(t.sendDb, -60, 12, 0),
-      fx: clone(t.fx || {}),
-      clips,
-      midiNotes: clone(t.midiNotes || []),
-      automation: clone(t.automation || [])
-    };
+    })).sort((a, b) => a.startBars - b.startBars);
+    out.id = 'native_' + i;
+    out.name = String(t.name || ('Audio ' + (i + 1)));
+    out.colour = String(t.colour || '#4f7fa8');
+    out.volumeDb = clamp(t.volumeDb, -60, 12, -6);
+    out.pan = clamp(t.pan, -1, 1, 0);
+    out.mute = !!t.mute; out.solo = !!t.solo; out.arm = !!t.arm;
+    out.instrument = !!t.instrument;
+    out.bus = Math.round(clamp(t.bus, 0, 3, 0));
+    out.sendDb = clamp(t.sendDb, -60, 12, 0);
+    out.fx = clone(t.fx || {});
+    out.midiNotes = clone(t.midiNotes || []);
+    out.automation = clone(t.automation || []);
+    return out;
   }
+  /* C1 — le projet renvoyé au moteur est un PASS-THROUGH du snapshot :
+     keyCommands, tempoEvents, signatures, workspaces, snapshots, recents,
+     logicalRules, midiModifiers, pluginFolders, info (auteur/timecode),
+     layout… sont restitués tels que publiés. Seules les clés purement
+     natives (historique, appareils, compteurs, affichage) sont retirées :
+     elles n'appartiennent pas au modèle de projet. */
+  const NON_PROJECT_KEYS = [
+    'history', 'historyCount', 'historyIndex', 'canUndo', 'canRedo', 'dirty',
+    'status', 'device', 'sampleRate', 'audioDeviceTypes', 'asioAvailable',
+    'currentDeviceType', 'audioError', 'inputDeviceName', 'outputDeviceName',
+    'deviceName', 'deviceTypeName', 'deviceSampleRate', 'bufferSizeSamples',
+    'inputLatencySamples', 'outputLatencySamples', 'hasControlPanel',
+    'projectPath', 'autosavePath', 'videoPolicy', 'commandResult',
+    'masterLevelL', 'masterLevelR', 'masterPeak', 'masterLufs',
+    'fontScale', 'uiScale', 'dpiScale', 'devicePixelRatio', 'appVersion',
+    'safeArea', 'playing', 'recording'
+  ];
   function normaliseProject(snapshot) {
     snapshot = snapshot || {};
+    const base = clone(snapshot);
+    NON_PROJECT_KEYS.forEach((k) => { delete base[k]; });
     const loopStart = clamp(snapshot.loopStartBars, 1, 100000, 1);
     const punchIn = clamp(snapshot.punchInBars, 1, 100000, 1);
-    return {
-      schema: 2,
-      format: 'ALPHAPROJ',
-      name: String(snapshot.name || 'Projet ALPHA Studio'),
-      createdUtc: String(snapshot.createdUtc || ''),
-      bpm: clamp(snapshot.bpm, 20, 300, 120),
-      masterDb: clamp(snapshot.masterDb, -60, 12, 0),
-      looping: !!snapshot.looping,
-      metronome: !!snapshot.metronome,
-      loopStartBars: loopStart,
-      loopEndBars: Math.max(loopStart + 0.01, clamp(snapshot.loopEndBars, 1, 100000, 9)),
-      punchEnabled: !!snapshot.punchEnabled,
-      punchInBars: punchIn,
-      punchOutBars: Math.max(punchIn, clamp(snapshot.punchOutBars, 1, 100000, 9)),
-      precountBars: clamp(snapshot.precountBars, 0, 8, 1),
-      latencyMs: clamp(snapshot.latencyMs, 0, 500, 0),
-      tracks: (snapshot.tracks || []).map(normaliseTrack),
-      buses: clone(snapshot.buses || []),
-      markers: clone(snapshot.markers || []),
-      templates: clone(snapshot.templates || []),
-      preferences: clone(snapshot.preferences || {}),
-      controlRoom: clone(snapshot.controlRoom || {}),
-      videoEnabled: false
-    };
+    base.schema = 2;
+    base.format = 'ALPHAPROJ';
+    base.name = String(snapshot.name || 'Projet ALPHA Studio');
+    base.createdUtc = String(snapshot.createdUtc || '');
+    base.bpm = clamp(snapshot.bpm, 20, 300, 120);
+    base.masterDb = clamp(snapshot.masterDb, -60, 12, 0);
+    base.looping = !!snapshot.looping;
+    base.metronome = !!snapshot.metronome;
+    base.loopStartBars = loopStart;
+    base.loopEndBars = Math.max(loopStart + 0.01, clamp(snapshot.loopEndBars, 1, 100000, 9));
+    base.punchEnabled = !!snapshot.punchEnabled;
+    base.punchInBars = punchIn;
+    base.punchOutBars = Math.max(punchIn, clamp(snapshot.punchOutBars, 1, 100000, 9));
+    base.precountBars = clamp(snapshot.precountBars, 0, 8, 1);
+    base.latencyMs = clamp(snapshot.latencyMs, 0, 500, 0);
+    base.tracks = (snapshot.tracks || []).map(normaliseTrack);
+    base.buses = clone(snapshot.buses || []);
+    base.markers = clone(snapshot.markers || []);
+    base.templates = clone(snapshot.templates || []);
+    base.preferences = clone(snapshot.preferences || {});
+    base.controlRoom = clone(snapshot.controlRoom || {});
+    base.videoEnabled = false;
+    return base;
   }
   function buildProjectState() {
     if (!lastSnapshot) return null;
@@ -199,11 +223,9 @@
       if (typeof A.state.click === 'boolean') base.metronome = A.state.click;
       if (A.state.cycleL !== undefined) base.loopStartBars = clamp(A.state.cycleL, 1, 100000, base.loopStartBars);
       if (A.state.cycleR !== undefined) base.loopEndBars = Math.max(base.loopStartBars + 0.01, clamp(A.state.cycleR, 1, 100000, base.loopEndBars));
-      if (typeof A.state.punchIn === 'boolean' && typeof A.state.punchOut === 'boolean') {
-        base.punchEnabled = A.state.punchIn && A.state.punchOut;
-        base.punchInBars = base.loopStartBars;
-        base.punchOutBars = base.loopEndBars;
-      }
+      /* C2/C7 — les bascules locales Punch In/Out n'écrasent plus les
+         positions réelles du moteur (setRecordingOptions) : elles restent
+         un état d'affichage jusqu'à leur câblage moteur dédié. */
     }
     base.videoEnabled = false;
     return base;

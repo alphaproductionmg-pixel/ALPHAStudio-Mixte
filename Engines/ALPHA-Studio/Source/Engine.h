@@ -1446,7 +1446,10 @@ public:
             }
         }
     }
-    void syncCoreFromEngine (const String& label)
+    /* C3 — le modèle recopie aussi les inserts VST3 du graphe vivant.
+       loadedInserts : inserts déjà analysés (chargement .alpha, où
+       restoreInserts est asynchrone et le graphe pas encore instancié). */
+    void syncCoreFromEngine (const String& label, const std::vector<std::vector<alpha::InsertState>>* loadedInserts = nullptr)
     {
         alpha::ProjectState s = core.state;
         s.tracks.clear();
@@ -1468,6 +1471,38 @@ public:
             ts.mute = t->mute; ts.solo = t->solo; ts.arm = t->arm; ts.instrument = t->instrument;
             ts.bus = t->bus; ts.sendDb = t->sendDb;
             ts.fx = t->fx; ts.automation = t->automation; ts.midiNotes = t->midiNotes;
+            if (loadedInserts != nullptr && ti < loadedInserts->size())
+            {
+                ts.inserts = (*loadedInserts)[ti];
+            }
+            else
+            {
+                for (const auto& ins : t->inserts)
+                {
+                    alpha::InsertState st;
+                    st.uid = std::to_string (ins.desc.uniqueId);
+                    st.name = ins.name.toStdString();
+                    st.format = ins.desc.pluginFormatName.toStdString();
+                    st.file = ins.desc.fileOrIdentifier.toStdString();
+                    st.manufacturer = ins.desc.manufacturerName.toStdString();
+                    st.category = ins.desc.category.toStdString();
+                    if (auto* proc = ins.node != nullptr ? ins.node->getProcessor() : nullptr)
+                    {
+                        st.bypassed = ins.node->isBypassed();
+                        st.latencySamples = proc->getLatencySamples();
+                        for (auto* param : proc->getParameters())
+                        {
+                            if (param == nullptr) continue;
+                            st.params.push_back (static_cast<double> (param->getValue()));
+                            st.paramNames.push_back (param->getName (64).toStdString());
+                        }
+                        MemoryBlock mb;
+                        proc->getStateInformation (mb);
+                        st.stateBase64 = alphaStd (Base64::toBase64 (mb.getData(), mb.getSize()));
+                    }
+                    ts.inserts.push_back (st);
+                }
+            }
             for (const auto& c : t->source->clips)
             {
                 alpha::AudioClip ac;
@@ -1966,9 +2001,15 @@ public:
         transport.bpm.store (xml->getDoubleAttribute ("bpm", 120.0));
         masterDb = (float) xml->getDoubleAttribute ("master", 0.0);
         String missing;
+        /* C3 — inserts VST3 du fichier .alpha, enregistrés directement dans le
+           modèle pendant que restoreInserts instancie le graphe en asynchrone.
+           Sans eux, reconcileInsertsWithCore retirerait les greffons chargés
+           dès la première commande structurelle. */
+        std::vector<std::vector<alpha::InsertState>> xmlInserts;
         for (auto* te : xml->getChildWithTagNameIterator ("TRACK"))
         {
             auto* t = createTrack (te->getStringAttribute ("name"));
+            xmlInserts.emplace_back();
             t->colour = Colour::fromString (te->getStringAttribute ("colour", t->colour.toString()));
             t->volDb = (float) te->getDoubleAttribute ("vol", -6.0);
             t->pan = (float) te->getDoubleAttribute ("pan", 0.0);
@@ -1999,11 +2040,20 @@ public:
                 {
                     MemoryBlock mb; mb.fromBase64Encoding (ie->getStringAttribute ("state"));
                     list->emplace_back (d, mb);
+                    alpha::InsertState st;
+                    st.uid = std::to_string (d.uniqueId);
+                    st.name = d.name.toStdString();
+                    st.format = d.pluginFormatName.toStdString();
+                    st.file = d.fileOrIdentifier.toStdString();
+                    st.manufacturer = d.manufacturerName.toStdString();
+                    st.category = d.category.toStdString();
+                    st.stateBase64 = ie->getStringAttribute ("state").toStdString();
+                    xmlInserts.back().push_back (st);
                 }
             }
             restoreInserts (t, list, 0);
         }
-        syncCoreFromEngine ("Ouverture .alpha");
+        syncCoreFromEngine ("Ouverture .alpha", &xmlInserts);
         projectFile = f;
         projectRoot = f.getParentDirectory();
         refreshMix();

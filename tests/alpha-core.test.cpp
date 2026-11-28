@@ -838,6 +838,117 @@ static void testAuditDisponibilite()
                  "  tempo et signatures réels, échecs refusés sans effet) : PASS\n";
 }
 
+static void testSyncC1C3()
+{
+    /* C1/C3 — replaceState est une vue PARTIELLE : toute section absente du
+       document d'interface doit conserver la valeur du modèle. */
+    ProjectCore core;
+    assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Piste A") } })));
+    assert (core.command ("setKeyCommand", commandPayload ({ { "combo", JsonValue ("Ctrl+Maj+K") }, { "action", JsonValue ("mixer") }, { "replaceExisting", JsonValue (true) } })));
+    assert (core.command ("addTempoEvent", commandPayload ({ { "bars", JsonValue (9.0) }, { "bpm", JsonValue (140.0) } })));
+    assert (core.command ("addSignature", commandPayload ({ { "bars", JsonValue (5.0) }, { "numerator", JsonValue (7.0) }, { "denominator", JsonValue (8.0) } })));
+    assert (core.command ("setTimecode", commandPayload ({ { "startTimecode", JsonValue ("01:00:00:00") }, { "timecodeFps", JsonValue (24.0) } })));
+    assert (core.command ("storeWorkspace", commandPayload ({ { "name", JsonValue ("Mix soir") } })));
+    assert (core.command ("addPluginFolder", commandPayload ({ { "path", JsonValue ("D:/VST3") } })));
+    assert (core.command ("setChannelType", commandPayload ({ { "index", JsonValue (0) }, { "type", JsonValue ("instrument") } })));
+    assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "midiChannel", JsonValue (7.0) } })));
+    assert (core.command ("setRecordingOptions", commandPayload ({ { "punchEnabled", JsonValue (true) }, { "punchInBars", JsonValue (5.0) }, { "punchOutBars", JsonValue (13.0) } })));
+
+    alpha::InsertState ins;
+    ins.uid = "999"; ins.name = "Comp X"; ins.format = "VST3";
+    ins.file = "D:/VST3/comp.vst3"; ins.stateBase64 = "QUJD"; ins.bypassed = true;
+    core.state.tracks[0].inserts.push_back (ins);
+    alpha::SendState snd; snd.bus = 2; snd.db = -6.0;
+    core.state.tracks[0].sends.push_back (snd);
+    core.state.tracks[0].height = 123.0;
+    core.state.tracks[0].frozen = true;
+    core.state.tracks[0].quickControls[0].assigned = true;
+    core.state.tracks[0].quickControls[0].label = "Gain";
+
+    /* Payload partiel construit comme l'ancien pont : uniquement les sections
+       d'interface, sans keyCommands/tempoEvents/inserts/sends/etc. */
+    JsonValue st (JsonValue::Type::Object);
+    st["format"] = JsonValue ("ALPHAPROJ");
+    st["name"] = JsonValue ("Nom UI");
+    st["bpm"] = JsonValue (122.0);
+    JsonValue tr (JsonValue::Type::Array);
+    JsonValue t0 (JsonValue::Type::Object);
+    t0["name"] = JsonValue ("Piste A renommée UI");
+    t0["volumeDb"] = JsonValue (-3.0);
+    t0["mute"] = JsonValue (true);
+    JsonValue clips (JsonValue::Type::Array);
+    t0["clips"] = clips;
+    tr.array.push_back (t0);
+    st["tracks"] = tr;
+    JsonValue partial (JsonValue::Type::Object);
+    partial["state"] = st;
+    assert (core.command ("replaceState", partial));
+
+    /* Ce que l'interface a transmis est appliqué… */
+    assert (core.state.name == "Nom UI");
+    assert (std::abs (core.state.bpm - 122.0) < 1e-12);
+    assert (core.state.tracks.size() == 1);
+    assert (core.state.tracks[0].name == "Piste A renommée UI");
+    assert (std::abs (core.state.tracks[0].volumeDb + 3.0) < 1e-12);
+    assert (core.state.tracks[0].mute);
+
+    /* …et TOUT le reste du modèle est préservé (C1). */
+    bool foundKey = false;
+    for (const auto& k : core.state.keyCommands)
+        if (k.combo == "Ctrl+Maj+K" && k.action == "mixer") foundKey = true;
+    assert (foundKey);
+    bool foundTempo = false;
+    for (const auto& e : core.state.tempoEvents)
+        if (std::abs (e.bars - 9.0) < 1e-12 && std::abs (e.bpm - 140.0) < 1e-12) foundTempo = true;
+    assert (foundTempo);
+    bool foundSig = false;
+    for (const auto& g : core.state.signatures)
+        if (g.numerator == 7 && g.denominator == 8) foundSig = true;
+    assert (foundSig);
+    assert (core.state.info.startTimecode == "01:00:00:00");
+    assert (std::abs (core.state.info.timecodeFps - 24.0) < 1e-12);
+    bool foundWs = false;
+    for (const auto& w : core.state.workspaces) if (w.name == "Mix soir") foundWs = true;
+    assert (foundWs);
+    assert (core.state.pluginFolders.size() == 1 && core.state.pluginFolders[0] == "D:/VST3");
+    assert (core.state.punchEnabled && std::abs (core.state.punchInBars - 5.0) < 1e-12
+            && std::abs (core.state.punchOutBars - 13.0) < 1e-12);
+    assert (core.state.tracks[0].inserts.size() == 1);
+    assert (core.state.tracks[0].inserts[0].uid == "999");
+    assert (core.state.tracks[0].inserts[0].stateBase64 == "QUJD");
+    assert (core.state.tracks[0].inserts[0].bypassed);
+    assert (core.state.tracks[0].sends.size() == 1 && core.state.tracks[0].sends[0].bus == 2);
+    assert (core.state.tracks[0].quickControls[0].assigned);
+    assert (core.state.tracks[0].channelType == "instrument");
+    assert (core.state.tracks[0].midiChannel == 7);
+    assert (std::abs (core.state.tracks[0].height - 123.0) < 1e-12);
+    assert (core.state.tracks[0].frozen);
+
+    /* Une clé PRÉSENTE mais vide reste une intention réelle : clips vidés. */
+    assert (core.state.tracks[0].clips.empty());
+
+    /* C2 — replaceState sans effet : ni niveau d'historique, ni dirty. */
+    core.markSaved();
+    const size_t histBefore = core.history.size();
+    JsonValue full (JsonValue::Type::Object);
+    full["state"] = stateToJson (core.state);
+    assert (core.command ("replaceState", full));
+    assert (core.history.size() == histBefore);
+    assert (! core.dirty);
+
+    /* Round-trip .alphaproj complet : inserts, timecode, raccourcis survivent. */
+    ProjectCore loaded;
+    assert (loaded.load (core.serialize()));
+    assert (loaded.state.tracks[0].inserts.size() == 1);
+    assert (loaded.state.tracks[0].inserts[0].stateBase64 == "QUJD");
+    assert (loaded.state.tracks[0].sends.size() == 1);
+    assert (loaded.state.info.startTimecode == "01:00:00:00");
+    bool loadedKey = false;
+    for (const auto& k : loaded.state.keyCommands) if (k.combo == "Ctrl+Maj+K") loadedKey = true;
+    assert (loadedKey);
+    std::cout << "sync C1/C2/C3 : replaceState fusionnant, sans effet, round-trip complet : PASS\n";
+}
+
 int main()
 {
     testJ2JsonAndProject();
@@ -848,6 +959,7 @@ int main()
     testAuditHardening();
     testAuditV6ExtendedModel();
     testAuditDisponibilite();
-    std::cout << "OK — noyau C++ J2→J6 + audit v6 + disponibilité : 8 groupes de tests PASS.\n";
+    testSyncC1C3();
+    std::cout << "OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 : 9 groupes de tests PASS.\n";
     return 0;
 }
