@@ -105,4 +105,4 @@ Rien de ce qui suit n'est simulé ; chaque point est suivi dans
 | **V-1** | Vidéo | verrouillée jusqu'au test Windows confirmé |
 | **N-2** | Audit visuel intégral des 59 fenêtres dans un vrai Chromium | jamais effectué |
 | **D9 (§H)** | Compensation de latence des inserts VST3 | **jamais implémentée** (décision produit ; nécessite VST3 réels pour mesurer) |
-| — | CI Windows (MSVC) des commits `f3f6bb2`/`94fbfc2`/`5a425f0` | à vérifier après push (TEST_REPORT §3.4) |
+| ✅ vérifié | CI Windows (MSVC) des commits POINT 1 intégral : runs 46132972073 (J1 regression) et 46132972085 (Windows JUCE/WebView2 build) — **succès** (TEST_REPORT §3.4) | fermé |

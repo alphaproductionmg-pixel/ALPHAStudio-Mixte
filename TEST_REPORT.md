@@ -182,6 +182,15 @@ du graphe, `addConnection` retourne bool.
 - `tests/j2-j6-native.test.js` (j2s) : les départs normalisés attendent
   désormais `targetId` (cible stable) en plus de `targetTrack`.
 
+### 3.4 CI des commits POINT 1 intégral (`f3f6bb2`, `94fbfc2`, `5a425f0`, `c2c67ab`)
+
+Push vérifié le 28 novembre 2026 :
+
+| Workflow | Run | Résultat |
+|---|---|---|
+| J1 Web Audio regression (suite JS complète + noyau C++ sur runner) | 46132972073 | **success** (24 s) |
+| Windows JUCE/WebView2 build — jobs « Tests internes C++17, J1 et pont J2-J6 » et « Compilation Windows / WebView2 » (MSVC Release, ASIO SDK, Inno Setup, installation/désinstallation silencieuses) | 46132972085 | **success** (~4 min) — le moteur POINT 1 intégral (AlphaMidiDispatch, RecLane multi-pistes, ensureGraphIOChannels, taps pré-fader, .alpha étendu, statisticsJson verrouillé) compile avec **MSVC réel** sur `windows-2022` ; artefact installateur produit |
+
 ## 4. Ce qui N'A PAS été testé (limites honnêtes)
 
 - **Chargement XML `.alpha` avec médias et plugins VST3 réels** : non testé —
@@ -201,8 +210,8 @@ du graphe, `addConnection` retourne bool.
   **harnais comportemental mesuré BEHAVIOUR_OK** (échantillons vérifiés en
   sandbox, section 3.3) — mais **aucun son sur carte audio matérielle ni
   périphérique MIDI physique** : la sandbox n'a pas de matériel (W-1/W-3).
-- **CI Windows (MSVC) des commits POINT 1 intégral** (`f3f6bb2`, `94fbfc2`,
-  `5a425f0`) : à vérifier après push (section 3.4 à compléter).
+- La CI Windows (MSVC) des commits POINT 1 intégral est **vérifiée**
+  (section 3.4 : runs 46132972073 et 46132972085, succès).
 
 ## 5. Reproduction
 
