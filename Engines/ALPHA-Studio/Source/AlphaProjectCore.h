@@ -2291,8 +2291,7 @@ private:
            l'événement de mesure 1 suit le BPM du projet. */
         if (s.tempoMode == "fixed")
         {
-            s.fixedTempo = s.bpm;
-            s.tempoEvents = { TempoEvent { 1.0, s.bpm } };
+            s.fixedTempo = s.bpm; // conserver la carte de tempo de piste pour le retour en mode Track
         }
         else
         {
@@ -3399,7 +3398,7 @@ private:
         if (! std::isfinite (bpm) || bpm < 20.0 || bpm > 300.0)
         { err = "Tempo invalide : la plage autorisée est 20 à 300 BPM"; return false; }
         for (auto& e : s.tempoEvents)
-            if (std::fabs (e.bars - bars) < 1e-9) { e.bpm = bpm; if (bars <= 1.0) s.bpm = bpm; return true; }
+            if (std::fabs (e.bars - bars) < 1e-9) { e.bpm = bpm; s.bpm = s.bpmAt (s.positionBars); return true; }
         s.tempoEvents.push_back ({ bars, bpm });
         std::sort (s.tempoEvents.begin(), s.tempoEvents.end(), [] (const TempoEvent& a, const TempoEvent& b) { return a.bars < b.bars; });
         s.bpm = s.bpmAt (s.positionBars);
@@ -3413,7 +3412,7 @@ private:
             {
                 if (s.tempoEvents.size() == 1) { err = "Le projet doit conserver un tempo"; return false; }
                 s.tempoEvents.erase (s.tempoEvents.begin() + static_cast<long> (i));
-                s.bpm = s.tempoEvents.front().bpm;
+                s.bpm = s.bpmAt (s.positionBars);
                 return true;
             }
         err = "Aucun événement de tempo à cette mesure";
