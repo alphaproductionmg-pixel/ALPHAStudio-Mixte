@@ -2219,12 +2219,11 @@ public:
         transport.refreshAudioTempoMap();
         while (written < totalOut)
         {
-            int thisOut = (int) std::min<int64> ((int64) outBlock, totalOut - written);
+            const int thisOut = (int) std::min<int64> ((int64) outBlock, totalOut - written);
             const int64 renderPos = transport.pos.load();
-            const int64 nextTempo = transport.nextTempoBoundaryAfter (renderPos);
-            if (nextTempo > renderPos && nextTempo - renderPos < thisOut)
-                thisOut = (int) (nextTempo - renderPos);
-            buffer.setSize (2, thisOut, false, false, true);
+            // Le graphe travaille au taux source (block échantillons) ; seul
+            // le nombre de frames écrites est réduit par le rééchantillonneur.
+            // La position musicale est rafraîchie à chaque bloc source.
             buffer.clear();
             transport.updateMusicalPosition (renderPos, transport.sampleRate.load());
             graph.processBlock (buffer, midi);
