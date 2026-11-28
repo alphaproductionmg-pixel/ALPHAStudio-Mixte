@@ -1078,8 +1078,8 @@ static void testCycle2C4C8Transport()
     assert (core.command ("setTempo", commandPayload ({ { "bpm", JsonValue (140.0) } })));
     assert (core.state.bpm == 140.0);
     assert (core.state.tempoEvents.size() == 1);
-    assert (core.state.tempoEvents[0].bpm == 140.0);
-    assert (core.state.bpmAt (50.0) == 140.0);          // la barre de transport et le noyau disent la même chose
+    assert (core.state.tempoEvents[0].bpm == 120.0);    // la carte Track reste intacte en mode fixe
+    assert (core.state.bpmAt (50.0) == 120.0);
     assert (core.state.fixedTempo == 140.0);
 
     // setFixedTempo utilise la valeur CHOISIE (plus de 120 en dur).
@@ -1087,7 +1087,7 @@ static void testCycle2C4C8Transport()
     assert (core.state.tempoMode == "fixed");
     assert (core.state.fixedTempo == 93.5);
     assert (core.state.bpm == 93.5);
-    assert (core.state.bpmAt (1.0) == 93.5);
+    assert (core.state.bpmAt (1.0) == 120.0);
     // Absent ou hors limites → échec réel sans modification.
     assert (! core.command ("setFixedTempo", commandPayload ({ { "enabled", JsonValue (true) } })));
     assert (! core.command ("setFixedTempo", commandPayload ({ { "tempo", JsonValue (500.0) } })));
@@ -1097,7 +1097,7 @@ static void testCycle2C4C8Transport()
     assert (core.command ("addTempoEvent", commandPayload ({ { "bars", JsonValue (9.0) }, { "bpm", JsonValue (180.0) } })));
     assert (core.command ("setTempoMode", commandPayload ({ { "mode", JsonValue ("track") } })));
     assert (core.state.tempoMode == "track");
-    assert (core.state.bpmAt (1.0) == 93.5);
+    assert (core.state.bpmAt (1.0) == 120.0);
     assert (core.state.bpmAt (9.0) == 180.0);
     assert (! core.command ("setTempoMode", commandPayload ({ { "mode", JsonValue ("libre") } })));
     assert (core.state.tempoMode == "track");
