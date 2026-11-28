@@ -2203,6 +2203,7 @@ public:
         std::array<LagrangeInterpolator, 2> interp;
         for (auto& i : interp) i.reset();
         MidiBuffer midi;
+        std::vector<float*> segmentPointers ((size_t) chans);
         const int64 end = projectLength() + (int64) (3.0 * sr());
         const int64 totalOut = std::max<int64> (1, (int64) std::llround ((double) end / ratio));
         int64 written = 0;
@@ -2220,13 +2221,40 @@ public:
         while (written < totalOut)
         {
             const int thisOut = (int) std::min<int64> ((int64) outBlock, totalOut - written);
-            const int64 renderPos = transport.pos.load();
-            // Le graphe travaille au taux source (block échantillons) ; seul
-            // le nombre de frames écrites est réduit par le rééchantillonneur.
-            // La position musicale est rafraîchie à chaque bloc source.
+            // Le graphe travaille au taux source. On découpe ce bloc source
+            // aux changements de tempo/métrique et aux fins de boucle, puis
+            // le rééchantillonneur traite le bloc source complet en une fois.
             buffer.clear();
-            transport.updateMusicalPosition (renderPos, transport.sampleRate.load());
-            graph.processBlock (buffer, midi);
+            int processed = 0;
+            while (processed < block)
+            {
+                int chunk = block - processed;
+                int64 renderPos = transport.pos.load();
+                if (transport.playing.load() && transport.looping.load())
+                {
+                    const int64 loopStart = transport.loopStart.load(), loopEnd = transport.loopEnd.load();
+                    if (loopEnd > loopStart)
+                    {
+                        if (renderPos >= loopEnd)
+                        {
+                            transport.pos.store (loopStart);
+                            renderPos = loopStart;
+                        }
+                        const int64 untilLoopEnd = loopEnd - renderPos;
+                        if (untilLoopEnd > 0 && untilLoopEnd < chunk) chunk = (int) untilLoopEnd;
+                    }
+                }
+                const int64 nextTempo = transport.nextTempoBoundaryAfter (renderPos);
+                if (nextTempo > renderPos && nextTempo - renderPos < chunk)
+                    chunk = (int) (nextTempo - renderPos);
+                transport.updateMusicalPosition (renderPos, transport.sampleRate.load());
+                for (int ch = 0; ch < chans; ++ch)
+                    segmentPointers[(size_t) ch] = buffer.getWritePointer (ch, processed);
+                AudioBuffer<float> segment (segmentPointers.data(), chans, chunk);
+                midi.clear();
+                graph.processBlock (segment, midi);
+                processed += chunk;
+            }
             out.clear();
             for (int ch = 0; ch < 2; ++ch)
             {
