@@ -1,4 +1,4 @@
-# FEATURE_STATUS — ALPHA Studio 0.5.1
+# FEATURE_STATUS — ALPHA Studio 0.5.2
 
 État honnête des fonctionnalités au 19 novembre 2026, après le cycle 2.
 
@@ -62,7 +62,7 @@
 | POINT 1 — mono/inversion de phase réels par canal, entrée d'enregistrement = paire physique de la piste armée, CC 11/1 sur les départs réels, export hors ligne sans MIDI physique | 🟡 | idem (W-3) |
 | POINT 1 intégral — §E répartiteur MIDI RT (AlphaMidiDispatch : FIFO sans verrou + thread pompe dédié, plus de sendMessageNow dans le callback), §M publication RT sûre (dataRevision, aucun bloc abandonné sur try-lock), §B mode 4 voies non audio muettes, §F/N/K taps pré-fader dédiés (piste ET bus) + routage par ID + boucles refusées + routingIssues, §J enregistrement multi-pistes (voie/fichier/clip par piste armée), §E1 bus E/S du graphe alignés (ensureGraphIOChannels), statisticsJson sous verrou, .alpha avec outTrackId/parent/tgtId | 🟡 | harnais comportemental `engine-behaviour.test.cpp` T1–T11 : **BEHAVIOUR_OK** (mesures audio réelles en sandbox : T10 mono/polarité échantillon par échantillon, T4 départs pré/post-fader, T7 multi-enregistrement 2 voies/2 clips, T5 aucun bloc abandonné, T6 MIDI horodaté pompé, T11 concurrence structurelle) ; rendu sur carte matérielle = W-3 |
 | Hôte VST3 (inserts, scan, bypass, routing bus) | ⏳ | nécessite le test Windows avec plugins réels |
-| WebView2 : fenêtre native unique, DPI, échelles UI/polices | 🟡 | installateur testé silencieusement en CI ; usage réel confirmé une fois par l'utilisateur (0.5.0), à re-confirmer en 0.5.1 |
+| WebView2 : fenêtre native unique, DPI, échelles UI/polices | 🟡 | installateur testé silencieusement en CI ; usage réel confirmé une fois par l'utilisateur (0.5.0), à re-confirmer en 0.5.2 |
 | Confirmation réelle des commandes hôtes (`reportHostCommand`) | ✅ | tests JS c2f/c2g + assertions cycle2-native |
 | Vidéo | ❌ verrouillée | verrouillée avant test Windows utilisateur confirmé |
 
@@ -88,7 +88,7 @@
 | Élément | Statut | Preuve / limite |
 |---|---|---|
 | Livrable `alpha-studio.html` reconstruit (build.py) | ✅ | 1 206 702 octets, tests de contenu |
-| Installateur `ALPHAStudio-Setup-0.5.1-x64.exe` | ⏳ | construit par la CI à chaque push ; installation réelle utilisateur à faire en 0.5.1 |
+| Installateur `ALPHAStudio-Setup-0.5.2-x64.exe` | ⏳ | construit par la CI à chaque push ; installation réelle utilisateur à faire en 0.5.2 |
 | Bootstrapper WebView2 Evergreen | ✅ | test silencieux CI |
 | Mentions tierces (THIRD_PARTY_NOTICES) | ✅ | présentes, SDK Steinberg non redistribué |
 
