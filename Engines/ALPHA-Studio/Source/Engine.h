@@ -2126,35 +2126,13 @@ public:
         transport.beatsPerBar.store (numerator);
         transport.currentBar.store (bars);
 
-        // Pré-calcul de tous les segments tempo/métrique côté thread message.
+        // Pré-calcul des segments via le constructeur partagé et testable.
         // Le callback audio ne lit jamais les vecteurs mutables de ProjectState.
-        std::vector<double> boundaries { 1.0 };
-        if (tempoTrack)
-            for (const auto& event : core.state.tempoEvents)
-                if (std::isfinite (event.bars) && event.bars >= 1.0) boundaries.push_back (event.bars);
-        for (const auto& event : core.state.signatures)
-            if (std::isfinite (event.bars) && event.bars >= 1.0) boundaries.push_back (event.bars);
-        std::sort (boundaries.begin(), boundaries.end());
-        boundaries.erase (std::unique (boundaries.begin(), boundaries.end(),
-            [] (double a, double b) { return std::fabs (a - b) < 1.0e-9; }), boundaries.end());
-        if (boundaries.size() > (size_t) Transport::maxTempoSegments)
-            boundaries.resize ((size_t) Transport::maxTempoSegments);
-        std::vector<Transport::TempoSegment> segments;
-        segments.reserve (boundaries.size());
-        for (const double startBar : boundaries)
-        {
-            const auto sig = core.state.signatureAt (startBar);
-            const double segmentBpm = tempoTrack ? core.state.bpmAt (startBar) : fixedBpm;
-            const double startSeconds = tempoTrack ? core.state.secondsAtBars (startBar)
-                                                   : core.state.secondsAtBarsFixedTempo (startBar, fixedBpm);
-            segments.push_back ({ (int64) std::ceil (startSeconds * rate - 1.0e-9), startBar,
-                                  jlimit (20.0, 300.0, segmentBpm),
-                                  jlimit (1, 64, sig.numerator),
-                                  jmax (1, sig.denominator) });
-        }
+        const auto segments = alpha::buildTempoSegments (core.state, rate);
         if (segments.empty())
-            segments.push_back ({ 0, 1.0, safeBpm, numerator, denominator });
-        transport.publishTempoMap (segments);
+            lastStatus = TR ("Carte tempo/métrique trop volumineuse ou invalide : publication précédente conservée.");
+        else
+            transport.publishTempoMap (segments);
 
         if (core.state.tempoMode == "track")
         {
