@@ -238,9 +238,9 @@ python3 UI/AlphaStudio/build.py
 ## Option 7 — tempo et signatures (branche isolée)
 
 - Branche de travail : `work/option-7-tempo-signatures`. Aucun merge vers `arena`.
-- Suite interne CI : **80/80 tests JavaScript PASS**, **11 groupes C++17 PASS**, tests du noyau, contrôle syntaxique JUCE et compilation syntaxique de `engine-behaviour.test.cpp` PASS (run `46139015496`).
+- Suite interne CI : **80/80 tests JavaScript PASS**, **11 groupes C++17 PASS**, tests du noyau, contrôle syntaxique JUCE et compilation syntaxique de `engine-behaviour.test.cpp` PASS (run `46140117251`).
 - Test C++ autonome `tests/tempo-transport-runtime.test.cpp` : **compilé et exécuté**. Résultat : `OK — transport tempo/métrique temps réel, automation, frontières de temps.`
 - Le test autonome vérifie le constructeur partagé `buildTempoSegments`, la position fractionnaire, les changements de BPM pendant la lecture, le découpage aux frontières, les signatures, le calcul des temps et la conservation de la carte Track en mode fixe.
 - `tests/engine-behaviour.test.cpp` reste compilé en syntaxe, mais son banc complet n'est pas exécuté dans la CI. Le test audio matériel du métronome et de l'automation reste à effectuer sur une machine Windows avec périphérique audio.
-- Compilation Windows/MSVC et génération de l'installateur : **en cours de validation** dans le run `46139015496`. Aucun résultat positif ne sera annoncé avant sa conclusion.
+- Compilation Windows/MSVC, génération de l'installateur Inno Setup 0.5.2, publication de l'exécutable et de l'installateur, puis test silencieux installation/désinstallation : **PASS** (run `46140117251`). Artefact installateur : `ALPHAStudio-Setup-0.5.2-x64`, ID `15261008067`.
 - Aucune fusion ni modification de la branche `arena` ; l'intégration sera demandée seulement après validation complète de l'option 7 et du test Windows réel.
