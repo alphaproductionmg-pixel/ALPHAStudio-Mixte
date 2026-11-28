@@ -3435,14 +3435,20 @@ private:
     {
         SignatureEvent v;
         v.bars = jNumber (p, "bars", s.positionBars);
-        v.numerator = jInt (p, "numerator", 4);
-        v.denominator = jInt (p, "denominator", 4);
+        const double rawNumerator = jNumber (p, "numerator", 4.0);
+        const double rawDenominator = jNumber (p, "denominator", 4.0);
         if (! std::isfinite (v.bars) || v.bars < 1.0 || v.bars > 100000.0)
         { err = "Position de signature invalide : mesure comprise entre 1 et 100000 requise"; return false; }
         if (std::fabs (v.bars - std::round (v.bars)) > 1.0e-9)
         { err = "Un changement de signature doit commencer au début d'une mesure entière"; return false; }
-        if (v.numerator < 1 || v.numerator > 16)
-        { err = "Numérateur invalide : valeurs autorisées de 1 à 16"; return false; }
+        if (! std::isfinite (rawNumerator) || rawNumerator < 1.0 || rawNumerator > 16.0
+            || std::fabs (rawNumerator - std::round (rawNumerator)) > 1.0e-9)
+        { err = "Numérateur invalide : entier compris entre 1 et 16 requis"; return false; }
+        if (! std::isfinite (rawDenominator)
+            || std::fabs (rawDenominator - std::round (rawDenominator)) > 1.0e-9)
+        { err = "Dénominateur invalide : entier 2, 4, 8 ou 16 requis"; return false; }
+        v.numerator = (int) rawNumerator;
+        v.denominator = (int) rawDenominator;
         if (v.denominator != 2 && v.denominator != 4 && v.denominator != 8 && v.denominator != 16)
         { err = "Dénominateur invalide : valeurs autorisées 2, 4, 8 ou 16"; return false; }
         for (auto& e : s.signatures)
