@@ -22,7 +22,7 @@ test('la carte tempo est publiée sans lire ProjectState depuis le thread audio'
 test('la lecture et le rendu découpent les blocs aux changements de tempo', () => {
   assert.match(engine, /nextTempoBoundaryAfter\s*\(pos\)/);
   assert.match(engine, /updateMusicalPosition\s*\(/);
-  assert.match(engine, /updateMusicalPosition \(renderPos/);
+  assert.ok(engine.includes('updateMusicalPosition (renderPos'));
 });
 
 test('automation utilise la position musicale fractionnaire réelle', () => {
