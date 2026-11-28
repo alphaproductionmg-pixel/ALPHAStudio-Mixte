@@ -3878,7 +3878,7 @@
       '<button class="w-btn on" data-sigadd>Ajouter / remplacer</button><button class="w-btn" data-sigdel>Supprimer sélection</button>' +
       '</div>' +
       '<div class="w-scroll" style="max-height:170px"><table class="mk-table"><thead><tr><th>Mesure</th><th>Signature</th><th>Type</th></tr></thead><tbody data-sigbody>' + signatureRows() + '</tbody></table></div>' +
-      '<div class="aw-foot"><span>Éditeur de tempo et de métrique — commandes confirmées par le moteur</span><span style="flex:1"></span><span>20–300 BPM · dénominateur puissance de 2</span></div>';
+      '<div class="aw-foot"><span>Éditeur de tempo et de métrique — commandes confirmées par le moteur</span><span style="flex:1"></span><span>20–300 BPM · numérateur 1–16 · dénominateur 2/4/8/16</span></div>';
     return {
       title: 'Piste de tempo <em>· Tempo & Time Signature</em>',
       ac: '#c1a96d',
@@ -3933,9 +3933,9 @@
           const bars = Number($('[data-sigbar]', body).value);
           const numerator = Number($('[data-signum]', body).value);
           const denominator = Number($('[data-sigden]', body).value);
-          if (!Number.isFinite(bars) || bars < 1 || !Number.isInteger(numerator) || numerator < 1 || numerator > 64 ||
-              ![2, 4, 8, 16, 32, 64].includes(denominator)) {
-            A.showToast('Signature invalide : mesure ≥ 1, numérateur 1–64 et dénominateur 2/4/8/16/32/64.', 'Piste de tempo'); return;
+          if (!Number.isFinite(bars) || bars < 1 || !Number.isInteger(numerator) || numerator < 1 || numerator > 16 ||
+              ![2, 4, 8, 16].includes(denominator)) {
+            A.showToast('Signature invalide : mesure ≥ 1, numérateur 1–16 et dénominateur 2/4/8/16.', 'Piste de tempo'); return;
           }
           nativeChecked('addSignature', { bars, numerator, denominator }).then((r) => {
             if (!r.ok) { A.showToast('Signature refusée : ' + (r.error || 'erreur moteur') + '.', 'Piste de tempo'); return; }
