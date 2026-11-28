@@ -2049,9 +2049,11 @@ public:
         const double rate = sr();
         if (rate <= 0.0) return;
         const double seconds = (double) transport.pos.load() / rate;
-        const double bars = core.state.barsAtSeconds (seconds);
-        const double target = core.state.tempoMode == "track"
-            ? core.state.bpmAt (bars) : core.state.fixedTempo;
+        const bool tempoTrack = core.state.tempoMode == "track";
+        const double fixedBpm = core.state.fixedTempo;
+        const double bars = tempoTrack ? core.state.barsAtSeconds (seconds)
+                                       : core.state.barsAtSecondsFixedTempo (seconds, fixedBpm);
+        const double target = tempoTrack ? core.state.bpmAt (bars) : fixedBpm;
         const double safeBpm = jlimit (20.0, 300.0, target);
         transport.bpm.store (safeBpm);
 
@@ -2060,7 +2062,8 @@ public:
         const int denominator = (signature.denominator > 0 ? signature.denominator : 4);
         const double beatSeconds = 60.0 / safeBpm * 4.0 / (double) denominator;
         const double bar = std::floor (bars);
-        const double barStartSeconds = core.state.secondsAtBars (bar);
+        const double barStartSeconds = tempoTrack ? core.state.secondsAtBars (bar)
+                                                  : core.state.secondsAtBarsFixedTempo (bar, safeBpm);
         transport.barStartSamples.store ((int64) std::llround (barStartSeconds * rate));
         transport.beatSamples.store (jmax (1.0, beatSeconds * rate));
         transport.beatsPerBar.store (numerator);
@@ -2072,10 +2075,8 @@ public:
         }
         else
         {
-            const double spb = alphaSamplesPerBar (safeBpm, rate);
-            transport.loopStart.store (alphaBarsToSamples (core.state.loopStartBars, safeBpm, rate));
-            transport.loopEnd.store (alphaBarsToSamples (core.state.loopEndBars, safeBpm, rate));
-            (void) spb;
+            transport.loopStart.store ((int64) std::llround (core.state.secondsAtBarsFixedTempo (core.state.loopStartBars, safeBpm) * rate));
+            transport.loopEnd.store ((int64) std::llround (core.state.secondsAtBarsFixedTempo (core.state.loopEndBars, safeBpm) * rate));
         }
     }
     void handleMidiNote (int trackIndex, int pitch, int velocity, bool on)
@@ -2189,17 +2190,11 @@ public:
     void applyCoreState (bool structural)
     {
         core.state.videoEnabled = false;
-        /* C8 (demande 3) — en mode « piste de tempo », le BPM du transport suit
-           la carte de tempo réelle du noyau (bpmAt à la position courante) ;
-           en mode fixe, c'est la valeur unique du projet. tempoTick() poursuit
-           ce suivi pendant la lecture. */
-        transport.bpm.store (core.state.tempoMode == "track"
-            ? core.state.bpmAt (alphaSamplesToBars (transport.pos.load(), transport.bpm.load(), sr()))
-            : core.state.bpm);
+        // Publie aussi la métrique et les bornes de boucle dès le chargement
+        // ou la modification du projet, y compris lorsque le transport est arrêté.
+        tempoTick();
         transport.looping.store (core.state.looping);
         transport.metronome.store (core.state.metronome);
-        transport.loopStart.store (alphaBarsToSamples (core.state.loopStartBars, core.state.bpm, sr()));
-        transport.loopEnd.store (alphaBarsToSamples (core.state.loopEndBars, core.state.bpm, sr()));
         masterDb = (float) core.state.masterDb;
 
         while (tracks.size() < core.state.tracks.size()) createTrack();
