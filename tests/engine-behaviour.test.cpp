@@ -353,11 +353,18 @@ static void testTempoTransport()
     e.core.state.signatures = { { 1.0, 4, 4 }, { 4.0, 7, 8 } };
 
     const double trackSeconds = e.core.state.secondsAtBars (5.0);
+    CHECK (std::abs ((double) e.projectBarsToSamples (5.0) / e.sr() - trackSeconds) < 1.0 / e.sr(),
+           "conversion moteur mesure→échantillons suit la carte tempo");
+    CHECK (std::abs (e.projectSamplesToBars (e.projectBarsToSamples (5.0)) - 5.0) < 1e-8,
+           "conversion moteur échantillons→mesure inverse la carte tempo");
+    CHECK (std::abs ((double) e.projectBarLengthToSamples (4.0, 1.0) / e.sr() - 1.75) < 1.0 / e.sr(),
+           "durée d'une mesure 7/8 convertie en échantillons");
     e.transport.pos.store ((int64) std::llround (trackSeconds * e.sr()));
     e.transport.playing.store (true);
     e.tempoTick();
     CHECK (std::abs (e.transport.bpm.load() - 60.0) < 1e-6, "tempo transport suit l'événement à la barre 5");
     CHECK (e.transport.beatsPerBar.load() == 7, "métrique 7/8 publiée au moteur audio");
+    CHECK (std::abs (e.transport.currentBar.load() - 5.0) < 1e-8, "position de mesure publiée pour l'automation temps réel");
     CHECK (std::abs (e.transport.beatSamples.load() - e.sr() * 0.5) < 2.0, "durée de croche correcte à 60 BPM en 7/8");
     CHECK (std::abs ((double) e.transport.barStartSamples.load() / e.sr() - trackSeconds) < 1.0 / e.sr(),
            "début de mesure aligné sur la carte tempo");
