@@ -388,6 +388,16 @@ static void testTempoTransport()
            "tempo de la portion courante conservé avant le prochain événement");
     CHECK (std::abs (e.transport.beatSamples.load() - e.sr() * 0.5) < 2.0,
            "durée du temps recalculée depuis le segment courant");
+    const int64 tempoBoundary = e.transport.sampleAtBars (5.5);
+    CHECK (e.transport.nextTempoBoundaryAfter (e.transport.pos.load()) == tempoBoundary,
+           "callback audio découpé exactement à l'événement de tempo");
+    CHECK (e.transport.beatKeyAtSample (tempoBoundary - 1, e.sr())
+           == e.transport.beatKeyAtSample (tempoBoundary + 1, e.sr()),
+           "un changement de tempo au milieu d'un temps ne déclenche pas un faux temps");
+    const int64 nextBeat = e.transport.sampleAtBars (5.0 + 4.0 / 7.0);
+    CHECK (e.transport.beatKeyAtSample (nextBeat - 1, e.sr())
+           != e.transport.beatKeyAtSample (nextBeat, e.sr()),
+           "la frontière du temps suivant reste exacte après le changement de tempo");
 
     const double afterTempoChange = e.core.state.secondsAtBars (5.75);
     e.transport.pos.store ((int64) std::llround (afterTempoChange * e.sr()));
