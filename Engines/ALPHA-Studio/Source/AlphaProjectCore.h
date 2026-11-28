@@ -901,6 +901,48 @@ struct ProjectState
         return cursor;
     }
 
+    // Variante du convertisseur pour le mode « tempo fixe » : les événements
+    // de tempo sont ignorés, mais les changements de signature restent actifs.
+    double secondsAtBarsFixedTempo (double bars, double fixedBpm) const
+    {
+        if (! std::isfinite (bars) || bars <= 1.0) return 0.0;
+        const double safeBpm = clampValue (fixedBpm, 20.0, 300.0);
+        double seconds = 0.0, cursor = 1.0;
+        constexpr double epsilon = 1.0e-10;
+        while (cursor + epsilon < bars)
+        {
+            double next = bars;
+            for (const auto& e : signatures)
+                if (std::isfinite (e.bars) && e.bars > cursor + epsilon) next = std::min (next, e.bars);
+            seconds += (next - cursor) * quarterNotesPerBarAt (cursor) * 60.0 / safeBpm;
+            if (next <= cursor + epsilon) break;
+            cursor = next;
+        }
+        return std::isfinite (seconds) ? std::max (0.0, seconds) : 0.0;
+    }
+
+    double barsAtSecondsFixedTempo (double seconds, double fixedBpm) const
+    {
+        if (! std::isfinite (seconds) || seconds <= 0.0) return 1.0;
+        const double safeBpm = clampValue (fixedBpm, 20.0, 300.0);
+        double remaining = seconds, cursor = 1.0;
+        constexpr double epsilon = 1.0e-10;
+        for (int guard = 0; guard < 100000; ++guard)
+        {
+            double next = std::numeric_limits<double>::infinity();
+            for (const auto& e : signatures)
+                if (std::isfinite (e.bars) && e.bars > cursor + epsilon) next = std::min (next, e.bars);
+            const double secondsPerBar = quarterNotesPerBarAt (cursor) * 60.0 / safeBpm;
+            if (! std::isfinite (next)) return cursor + remaining / secondsPerBar;
+            const double spanSeconds = (next - cursor) * secondsPerBar;
+            if (remaining < spanSeconds - epsilon) return cursor + remaining / secondsPerBar;
+            remaining = std::max (0.0, remaining - spanSeconds);
+            cursor = next;
+            if (remaining <= epsilon) return cursor;
+        }
+        return cursor;
+    }
+
     double projectLengthBars() const
     {
         double len = std::max (84.0, loopEndBars + 8.0);
