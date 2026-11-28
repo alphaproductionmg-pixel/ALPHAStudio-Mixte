@@ -72,7 +72,7 @@
     punchIn: false, punchOut: false, autoScroll: true,
     playing: false, recording: false,
     /* ---- cycle 2 (C8/transport) : valeurs synchronisées depuis le moteur ---- */
-    tempo: 120, tempoMode: 'fixed', recMode: 'Remplacer',
+    tempo: 120, tempoMode: 'fixed', tempoEvents: [{ bars: 1, bpm: 120 }], signatures: [{ bars: 1, numerator: 4, denominator: 4 }], recMode: 'Remplacer',
     autoQ: false, autoQGrid: '1/16',
     /* ---- lot 5 : accrochage, règle, ligne d'info ---- */
     snapMode: 'Grille',
@@ -532,7 +532,7 @@
           '<div class="tl-inner"><div class="tl-line1" style="padding-left:2px">' +
           '<svg class="tl-spec-ico" style="color:#dfe4e8"><use href="#i-tempo"/></svg>' +
           '<span class="tl-name">TEMPO</span><span class="tl-sys">TRACK</span>' +
-          '<span style="font-size:8px;color:#6a685f;margin-left:auto">120,000</span>' +
+          '<span style="font-size:8px;color:#6a685f;margin-left:auto">' + Number(state.tempo || 120).toFixed(3).replace('.', ',') + '</span>' +
           '</div></div>' + grab + '</div>';
       }
       if (t.kind === 'ruler') {
@@ -722,11 +722,26 @@
           '<div class="mk' + (m[2] === 'cycle' ? ' cycle' : '') + '" data-mk="' + m[0] + '" style="left:' + (barToPx(m[0]) + 3) + 'px">' +
           '<div class="flag"></div><span class="lab">' + esc(m[1]) + '</span></div>').join('');
       } else if (t.kind === 'tempo') {
-        /* courbe de tempo : une ligne horizontale + un point par événement */
-        inner = '<svg class="tempo-lane" viewBox="0 0 ' + barToPx(state.bars + 1) + ' ' + t.h + '" preserveAspectRatio="none">' +
-          '<path d="M0 ' + (t.h / 2) + 'H' + barToPx(state.bars + 1) + '" stroke="#e8e2ae" stroke-width="1" fill="none"/>' +
-          '<circle cx="4" cy="' + (t.h / 2) + '" r="3" fill="#f2e6a0" stroke="#6b6a2f"/>' +
-          '<text x="10" y="' + (t.h / 2 + 3) + '" fill="#f2e6a0" font-size="8">120,000</text></svg>';
+        // Courbe en escalier calculée depuis les événements réellement publiés par le moteur.
+        const map = (Array.isArray(state.tempoEvents) && state.tempoEvents.length
+          ? state.tempoEvents : [{ bars: 1, bpm: Number(state.tempo) || 120 }])
+          .map((e) => ({ bars: Math.max(1, Number(e.bars) || 1), bpm: Math.max(20, Math.min(300, Number(e.bpm) || 120)) }))
+          .sort((a, b) => a.bars - b.bars);
+        const width = Math.max(1, barToPx(state.bars + 1));
+        const yFor = (bpm) => t.h - 7 - ((bpm - 20) / 280) * Math.max(1, t.h - 14);
+        let d = 'M0 ' + yFor(map[0].bpm);
+        const marks = [];
+        map.forEach((e, k) => {
+          const x = Math.max(0, barToPx(e.bars));
+          const y = yFor(e.bpm);
+          if (k > 0) d += 'H' + x + 'V' + y;
+          d += 'H' + (k + 1 < map.length ? Math.max(x, barToPx(map[k + 1].bars)) : width);
+          marks.push('<circle cx="' + x + '" cy="' + y + '" r="3" fill="#f2e6a0" stroke="#6b6a2f"/>' +
+            '<text x="' + (x + 5) + '" y="' + Math.max(9, y - 4) + '" fill="#f2e6a0" font-size="8">' +
+            e.bpm.toFixed(1).replace('.', ',') + '</text>');
+        });
+        inner = '<svg class="tempo-lane" viewBox="0 0 ' + width + ' ' + t.h + '" preserveAspectRatio="none">' +
+          '<path d="' + d + '" stroke="#e8e2ae" stroke-width="1.4" fill="none"/>' + marks.join('') + '</svg>';
       } else if (t.kind === 'ruler') {
         inner = '<div class="ruler-lane"></div>';
       } else if (t.kind === 'arrange') {
@@ -4673,6 +4688,15 @@
      compris après chargement d'un projet ou Undo/Redo. */
   function applyEngineTransport(sn) {
     if (!sn) return;
+    const previousTempoMap = JSON.stringify(state.tempoEvents || []);
+    const previousSignatures = JSON.stringify(state.signatures || []);
+    state.tempo = Number(sn.bpm || sn.fixedTempo || state.tempo || 120);
+    if (Array.isArray(sn.tempoEvents)) state.tempoEvents = sn.tempoEvents.map((e) => ({
+      bars: Number(e.bars) || 1, bpm: Number(e.bpm) || state.tempo
+    }));
+    if (Array.isArray(sn.signatures)) state.signatures = sn.signatures.map((e) => ({
+      bars: Number(e.bars) || 1, numerator: Number(e.numerator) || 4, denominator: Number(e.denominator) || 4
+    }));
     state.autoR = !!sn.autoRead;
     state.autoW = !!sn.autoWrite;
     state.keepVis = !!sn.keepVisible;
@@ -4695,6 +4719,11 @@
       tm.classList.toggle('on', state.tempoMode === 'track');
     }
     updateStatus();   // LEDs AutoR / AutoW / Punch In / Punch Out
+    if (previousTempoMap !== JSON.stringify(state.tempoEvents || []) ||
+        previousSignatures !== JSON.stringify(state.signatures || [])) {
+      renderTracks();
+      renderLanes();
+    }
   }
 
   /* ------------------------------------------------------- API publique */
