@@ -58,6 +58,9 @@ CXX="${CXX:-g++}"
 COMMON=(-std=c++17 -Wall -Wextra -Werror -fsyntax-only
         -I"$STUB" -I"$JUCE_MODULES_DIR/modules" -I"$PWD")
 "$CXX" "${COMMON[@]}" "$STUB/engine-syntax.cpp"
+# Compile également le banc comportemental du moteur pour éviter qu'un test
+# ajouté ne reste non compilé/non vérifié par la CI.
+"$CXX" "${COMMON[@]}" tests/engine-behaviour.test.cpp
 "$CXX" "${COMMON[@]}" Source/Main.cpp
 "$CXX" "${COMMON[@]}" -IEngines/ALPHA-Studio/Source -IEngines/ALPHA-Studio/ReferenceApp \
   Engines/ALPHA-Studio/ReferenceApp/Main.cpp
