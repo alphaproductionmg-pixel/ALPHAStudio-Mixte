@@ -104,9 +104,9 @@
 | Clips audio, durées/décalages, punch, prises, boucles, seek et espaces de travail | Convertis via la carte tempo/signature du projet | Syntaxe C++/JUCE + build Windows PASS |
 | Automation temps réel | `currentBar` fractionnaire exact mis à jour avant chaque bloc audio ; découpage aux changements de tempo | Test C++ exécutable de la position fractionnaire ; validation complète du graphe/hardware restante |
 | Métronome : frontière de chaque temps calculée depuis la carte, accent de mesure et enveloppe conservée entre blocs | Implémenté dans le moteur | Test C++ exécutable des frontières de temps ; rendu audio matériel restant |
-| Boucles en mode TRACK/FIX | Positions recalculées selon la carte et le taux d'échantillonnage ; blocs découpés aux frontières tempo | Test de transport et compilation Windows en cours |
+| Boucles en mode TRACK/FIX | Positions recalculées selon la carte et le taux d'échantillonnage ; découpage temps réel aux frontières tempo | Test de transport et compilation Windows en cours |
 | Affichage de la carte de tempo | Courbe réelle depuis snapshot moteur | J1 : 71/71 tests PASS |
 | Timecode depuis le curseur | Conversion via `secondsAtBar`, respectant tempo et métrique | Test de contrat JavaScript PASS |
-| Édition UI des événements tempo/signature | Éditeur ajouté ; signatures limitées aux mesures entières ; courbe plate en mode fixe | Tests JavaScript : 78/78 PASS |
+| Édition UI des événements tempo/signature | Éditeur ajouté ; signatures limitées aux mesures entières ; courbe plate en mode fixe | Tests JavaScript : 80/80 PASS |
 | Tests matériels audio Windows | Non exécutés | À effectuer sur la machine utilisateur avant validation finale |
 
