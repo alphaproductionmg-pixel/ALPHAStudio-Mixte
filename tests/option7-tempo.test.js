@@ -12,7 +12,7 @@ const windows = read('UI/AlphaStudio/src/windows.js');
 test('la carte tempo est publiée sans lire ProjectState depuis le thread audio', () => {
   assert.match(engine, /publishTempoMap\s*\(/);
   assert.match(engine, /alpha::buildTempoSegments/);
-  assert.match(tempoMap, /buildTempoSegments\\s*\\(const ProjectState& state/);
+  assert.match(tempoMap, /buildTempoSegments\s*\(const ProjectState& state/);
   assert.match(engine, /refreshAudioTempoMap\s*\(/);
   assert.match(engine, /tempoMapRevision/);
   assert.match(engine, /nextTempoBoundaryAfter\s*\(/);
