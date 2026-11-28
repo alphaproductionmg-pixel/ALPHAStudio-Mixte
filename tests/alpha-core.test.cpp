@@ -1402,6 +1402,603 @@ static void testPoint1FinalStableRouting()
                  "  suppressions, migration anciens projets, round-trip, plafond 8 départs : PASS\n";
 }
 
+// ===========================================================================
+// CORRECTIONS COMPLÉMENTAIRES DU POINT 1 — architecture des pistes et des
+// canaux (hors MIDI) : hiérarchie de dossiers, intégrité des identifiants et
+// des références, routage structurel, les 12 types, bus à identité stable,
+// instantanés et fusion d'interface. Chaque comportement est exercé par les
+// commandes RÉELLES du noyau puis vérifié sur l'état résultant : aucune
+// assertion sur la présence de code, aucun succès supposé.
+// ===========================================================================
+static std::string referencesDump (const alpha::ProjectCore& core)
+{
+    std::string out;
+    for (const auto& t : core.state.tracks)
+    {
+        out += t.id + "|" + t.name + "|" + t.channelType + "|p=" + t.parent + "|o=" + t.outputTrackId
+             + "|b=" + std::to_string (t.bus) + "/" + t.busId + "|s=" + std::to_string (t.sends.size());
+        for (const auto& sd : t.sends)
+            out += "{" + sd.targetId + "," + sd.busId + "," + std::to_string (sd.targetTrack) + "," + std::to_string (sd.bus) + "}";
+        out += ";";
+    }
+    for (const auto& b : core.state.buses)
+        out += "B:" + b.id + "/" + b.name + "/" + std::to_string (b.sends.size()) + ";";
+    return out;
+}
+static bool anyParentCycle (const alpha::ProjectState& s)
+{
+    for (size_t i = 0; i < s.tracks.size(); ++i)
+        if (s.parentChainCycles (static_cast<int> (i))) return true;
+    return false;
+}
+static int parentLinks (const alpha::ProjectState& s)
+{
+    int n = 0;
+    for (const auto& t : s.tracks) if (! t.parent.empty()) ++n;
+    return n;
+}
+static std::string idsOf (const alpha::ProjectState& s)
+{
+    std::string out;
+    for (const auto& t : s.tracks) out += t.id + ",";
+    return out;
+}
+
+static void testPoint1ComplementaryArchitecture()
+{
+    using namespace alpha;
+
+    // ------------------------------------------------------------------ 12.1
+    // Cycles de hiérarchie de dossiers : validation AVANT la modification,
+    // refus explicite SANS effet (état et historique inchangés).
+    {
+        ProjectCore core;
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("DA") }, { "channelType", JsonValue ("folder") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("DB") }, { "channelType", JsonValue ("folder") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("DC") }, { "channelType", JsonValue ("folder") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Piste") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Repères") }, { "channelType", JsonValue ("marker") } })));
+        const std::string a = core.state.tracks[0].id, b = core.state.tracks[1].id, c = core.state.tracks[2].id;
+
+        // --- auto-appartenance refusée
+        assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "parent", JsonValue (a) } })));
+        assert (core.state.tracks[0].parent.empty());
+        assert (core.lastError.find ("propre dossier") != std::string::npos);
+
+        // --- cycle direct : A dans B accepté, puis B dans A REFUSÉ
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "parent", JsonValue (b) } })));
+        assert (core.state.tracks[0].parent == b);
+        const std::string avant = referencesDump (core);
+        const size_t historique = core.history.size();
+        assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (1) }, { "parent", JsonValue (a) } })));
+        assert (core.lastError.find ("cycle") != std::string::npos);
+        assert (referencesDump (core) == avant);                 // refus sans AUCUN effet
+        assert (core.history.size() == historique);              // aucun faux niveau d'historique
+        assert (! anyParentCycle (core.state));
+
+        // --- cycle indirect A→B→C→A : la chaîne est acceptée, sa fermeture refusée
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (1) }, { "parent", JsonValue (c) } })));
+        assert (core.state.tracks[0].parent == b && core.state.tracks[1].parent == c);
+        assert (! anyParentCycle (core.state));
+        const std::string avant2 = referencesDump (core);
+        assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (2) }, { "parent", JsonValue (a) } })));
+        assert (core.lastError.find ("descendant") != std::string::npos);
+        assert (referencesDump (core) == avant2);
+        assert (! anyParentCycle (core.state));
+
+        // --- déplacement (moveTrack) d'un dossier dans son propre descendant : refusé
+        assert (! core.command ("moveTrack", commandPayload ({ { "index", JsonValue (2) }, { "toIndex", JsonValue (0) }, { "parent", JsonValue (a) } })));
+        assert (core.state.tracks[2].parent.empty());
+        assert (! anyParentCycle (core.state));
+
+        // --- une voie de timeline ne se range pas dans un dossier
+        assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (4) }, { "parent", JsonValue (b) } })));
+        assert (core.lastError.find ("ne se range pas") != std::string::npos);
+        assert (core.state.tracks[4].parent.empty());
+        // une piste réelle, si
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (3) }, { "parent", JsonValue (b) } })));
+        assert (core.state.tracks[3].parent == b);
+
+        // --- dossier introuvable, puis parent qui n'est pas un dossier
+        assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (3) }, { "parent", JsonValue ("native_999") } })));
+        assert (core.state.tracks[3].parent == b);               // inchangé
+        assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (3) }, { "parent", JsonValue (core.state.tracks[4].id) } })));
+        assert (core.lastError.find ("n'est pas un dossier") != std::string::npos);
+        assert (core.state.tracks[3].parent == b);
+
+        // --- création directement dans un dossier : validée, refusée si dossier invalide
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Dans B") }, { "parent", JsonValue (b) } })));
+        assert (core.state.tracks.back().parent == b);
+        const size_t nb = core.state.tracks.size();
+        assert (! core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Fantôme") }, { "parent", JsonValue ("native_404") } })));
+        assert (core.state.tracks.size() == nb);                 // aucune piste fantôme créée
+        assert (core.lastError.find ("dossier introuvable") != std::string::npos);
+        std::cout << "  12.1 cycles de dossiers (direct, indirect, descendant, voie, création) : OK\n";
+    }
+
+    // ------------------------------------------------------------------ 12.2
+    // Chargement d'un ANCIEN projet cyclique : réparation réelle, sans boucle
+    // infinie, sans perte de piste et en préservant le maximum de liens.
+    {
+        ProjectState cyc;
+        TrackState a; a.id = "native_0"; a.name = "A"; a.channelType = "folder"; a.parent = "native_1";
+        TrackState b; b.id = "native_1"; b.name = "B"; b.channelType = "folder"; b.parent = "native_2";
+        TrackState c; c.id = "native_2"; c.name = "C"; c.channelType = "folder"; c.parent = "native_0";
+        TrackState d; d.id = "native_3"; d.name = "D"; d.channelType = "audio";  d.parent = "native_1";
+        TrackState e; e.id = "native_4"; e.name = "E"; e.channelType = "audio";  e.parent = "native_0";
+        cyc.tracks = { a, b, c, d, e };
+        // références cassées du même document ancien : destination disparue et
+        // départ vers une piste qui n'est pas un FX/Groupe.
+        cyc.tracks[3].outputTrackId = "native_77";
+        SendState snd; snd.targetId = "native_2"; snd.db = -6.0; snd.bus = 1;
+        cyc.tracks[4].sends.push_back (snd);
+        ProjectCore loaded;
+        assert (loaded.load (stateToJson (cyc).dump()));
+        assert (loaded.state.tracks.size() == 5);                // aucune piste perdue
+        assert (! anyParentCycle (loaded.state));                // aucun cycle ne subsiste
+        assert (parentLinks (loaded.state) == 4);                // UN seul lien coupé (préservation maximale)
+        assert (loaded.state.trackById ("native_3")->parent == "native_1");   // liens valides conservés
+        assert (loaded.state.trackById ("native_4")->parent == "native_0");
+        assert (loaded.state.trackById ("native_2")->parent.empty());         // le maillon qui fermait la boucle
+        assert (loaded.state.tracks[3].outputTrackId.empty());   // destination inexistante retirée
+        assert (loaded.state.tracks[4].sends.size() == 1);       // départ conservé…
+        assert (loaded.state.tracks[4].sends[0].targetId.empty());// …sans cible incompatible
+        assert (loaded.state.tracks[4].sends[0].targetTrack == -1);
+        bool signale = false;
+        for (const auto& n : loaded.state.structureNotes)
+            if (n.find ("cycle de dossiers") != std::string::npos) signale = true;
+        assert (signale);                                        // réparation signalée, jamais silencieuse
+        // l'état est stable : une mutation suivante ne change plus la hiérarchie
+        const int liens = parentLinks (loaded.state);
+        assert (loaded.command ("setTrack", commandPayload ({ { "index", JsonValue (0) }, { "field", JsonValue ("mute") }, { "value", JsonValue (true) } })));
+        assert (parentLinks (loaded.state) == liens);
+        assert (! anyParentCycle (loaded.state));
+        // auto-cycle trivial (un dossier dans lui-même) : réparé aussi
+        ProjectState selfcyc;
+        TrackState s1; s1.id = "native_0"; s1.name = "S"; s1.channelType = "folder"; s1.parent = "native_0";
+        selfcyc.tracks = { s1 };
+        ProjectCore selfLoaded;
+        assert (selfLoaded.load (stateToJson (selfcyc).dump()));
+        assert (selfLoaded.state.tracks.size() == 1 && selfLoaded.state.tracks[0].parent.empty());
+        assert (! anyParentCycle (selfLoaded.state));
+        std::cout << "  12.2 ancien projet cyclique réparé (A→B→C→A, auto-cycle) sans boucle infinie : OK\n";
+    }
+
+    // ------------------------------------------------------------------ 12.3
+    // Suppression d'un DOSSIER parent à plusieurs niveaux : les enfants
+    // remontent dans le dossier du dessus, aucune référence orpheline.
+    {
+        ProjectCore core;
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Racine") }, { "channelType", JsonValue ("folder") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Sous") }, { "channelType", JsonValue ("folder") }, { "parent", JsonValue (core.state.tracks[0].id) } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Groupe") }, { "channelType", JsonValue ("group") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Audio") } })));
+        const std::string root = core.state.tracks[0].id, sub = core.state.tracks[1].id;
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (2) }, { "parent", JsonValue (sub) } })));
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (3) }, { "parent", JsonValue (sub) } })));
+        assert (core.state.tracks[2].parent == sub && core.state.tracks[3].parent == sub);
+        // suppression du dossier intermédiaire : ses deux enfants remontent dans « Racine »
+        assert (core.command ("removeTrack", commandPayload ({ { "index", JsonValue (1) } })));
+        assert (core.state.tracks.size() == 3);
+        assert (core.state.trackIndexById (sub) < 0);
+        for (const auto& t : core.state.tracks)
+        {
+            assert (t.parent != sub);                            // aucun orphelin
+            const TrackState* par = core.state.trackById (t.parent);
+            assert (par == nullptr || par->channelType == "folder");
+        }
+        int remontes = 0;
+        for (const auto& t : core.state.tracks) if (t.parent == root) ++remontes;
+        assert (remontes == 2);                                  // Groupe + Audio dans « Racine »
+        assert (! anyParentCycle (core.state));
+        // suppression du dossier racine : tout redevient plat, aucune référence
+        assert (core.command ("removeTrack", commandPayload ({ { "index", JsonValue (core.state.trackIndexById (root)) } })));
+        assert (parentLinks (core.state) == 0);
+        assert (core.state.tracks.size() == 2);
+        std::cout << "  12.3 suppression de dossier multi-niveaux : enfants réaffectés, aucun orphelin : OK\n";
+    }
+
+    // ------------------------------------------------------------------ 12.4
+    // Identifiants stables et uniques : créations, duplications, renommage,
+    // déplacement, rechargement — aucune référence ne casse.
+    {
+        ProjectCore core;
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("A") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("G") }, { "channelType", JsonValue ("group") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("F") }, { "channelType", JsonValue ("fx") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("D") }, { "channelType", JsonValue ("folder") } })));
+        const std::string idA = core.state.tracks[0].id, idG = core.state.tracks[1].id;
+        const std::string idF = core.state.tracks[2].id, idD = core.state.tracks[3].id;
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "outputTrackId", JsonValue (idG) }, { "parent", JsonValue (idD) } })));
+        assert (core.command ("addSend", commandPayload ({ { "index", JsonValue (0) }, { "targetId", JsonValue (idF) }, { "db", JsonValue (-8.0) } })));
+
+        // renommage des trois canaux référencés : AUCUNE référence ne bouge
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (1) }, { "field", JsonValue ("name") }, { "value", JsonValue ("Groupe renommé") } })));
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (2) }, { "field", JsonValue ("name") }, { "value", JsonValue ("FX renommé") } })));
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (3) }, { "field", JsonValue ("name") }, { "value", JsonValue ("Dossier renommé") } })));
+        assert (core.state.tracks[0].outputTrackId == idG);
+        assert (core.state.tracks[0].parent == idD);
+        assert (core.state.tracks[0].sends[0].targetId == idF);
+        assert (core.state.tracks[1].name == "Groupe renommé");
+
+        // duplications répétées : ids uniques, aucune référence interne de l'original
+        for (int k = 0; k < 3; ++k)
+            assert (core.command ("duplicateTrack", commandPayload ({ { "index", JsonValue (0) } })));
+        assert (core.command ("duplicateTrack", commandPayload ({ { "index", JsonValue (core.state.trackIndexById (idD)) } })));
+        assert (core.command ("duplicateTrack", commandPayload ({ { "index", JsonValue (core.state.trackIndexById (idG)) } })));
+        {
+            std::vector<std::string> ids;
+            for (const auto& t : core.state.tracks)
+            {
+                assert (! t.id.empty());
+                assert (std::find (ids.begin(), ids.end(), t.id) == ids.end());   // unicité réelle
+                ids.push_back (t.id);
+            }
+            std::vector<std::string> clips;
+            for (const auto& t : core.state.tracks)
+                for (const auto& cl : t.clips)
+                {
+                    if (cl.id.empty()) continue;
+                    assert (std::find (clips.begin(), clips.end(), cl.id) == clips.end());
+                    clips.push_back (cl.id);
+                }
+        }
+        // la copie d'un dossier ne reprend pas les enfants de l'original
+        const size_t copieD = static_cast<size_t> (core.state.trackIndexById (idD) + 1);
+        assert (core.state.tracks[copieD].channelType == "folder");
+        int enfantsCopie = 0;
+        for (const auto& t : core.state.tracks) if (t.parent == core.state.tracks[copieD].id) ++enfantsCopie;
+        assert (enfantsCopie == 0);
+        assert (core.state.tracks[0].outputTrackId == idG && core.state.tracks[0].parent == idD);
+
+        // déplacement réel : position changée, sous-arbre et références intacts
+        const int idxD = core.state.trackIndexById (idD);
+        assert (core.command ("moveTrack", commandPayload ({ { "index", JsonValue (idxD) }, { "toIndex", JsonValue (0) } })));
+        assert (core.state.tracks[0].id == idD);                 // dossier en tête
+        assert (core.state.trackIndexById (idA) > 0);
+        assert (core.state.tracks[static_cast<size_t> (core.state.trackIndexById (idA))].parent == idD);
+        assert (core.state.tracks[static_cast<size_t> (core.state.trackIndexById (idA))].outputTrackId == idG);
+        assert (! anyParentCycle (core.state));
+        // déplacement AVEC changement de dossier parent (sous-dossier)
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("D2") }, { "channelType", JsonValue ("folder") } })));
+        const std::string idD2 = core.state.tracks.back().id;
+        assert (core.command ("moveTrack", commandPayload ({ { "index", JsonValue (0) }, { "toIndex", JsonValue (0) }, { "parent", JsonValue (idD2) } })));
+        assert (core.state.tracks[0].id == idD && core.state.tracks[0].parent == idD2);
+        assert (core.state.tracks[static_cast<size_t> (core.state.trackIndexById (idA))].parent == idD);   // le sous-arbre a suivi
+        assert (! anyParentCycle (core.state));
+        assert (core.command ("removeTrack", commandPayload ({ { "index", JsonValue (core.state.trackIndexById (idD2)) } })));
+        assert (core.state.tracks[static_cast<size_t> (core.state.trackIndexById (idD))].parent.empty());
+
+        // sauvegarde/rechargement : identité et relations restaurées exactement
+        {
+            ProjectCore reload;
+            assert (reload.load (core.serialize()));
+            assert (idsOf (reload.state) == idsOf (core.state));
+            assert (reload.state.tracks[static_cast<size_t> (reload.state.trackIndexById (idA))].parent == idD);
+            assert (reload.state.tracks[static_cast<size_t> (reload.state.trackIndexById (idA))].outputTrackId == idG);
+            bool depart = false;
+            for (const auto& sd : reload.state.tracks[static_cast<size_t> (reload.state.trackIndexById (idA))].sends)
+                if (sd.targetId == idF) depart = true;
+            assert (depart);
+            assert (! anyParentCycle (reload.state));
+        }
+        std::cout << "  12.4 ids stables/uniques (créations, duplications, renommage, déplacement, reload) : OK\n";
+    }
+
+    // ------------------------------------------------------------------ 12.5
+    // Suppression d'une piste multi-référencée et d'un bus référencé.
+    {
+        ProjectCore core;
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("A") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("B") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("G") }, { "channelType", JsonValue ("group") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("F") }, { "channelType", JsonValue ("fx") } })));
+        const std::string idG = core.state.tracks[2].id, idF = core.state.tracks[3].id;
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "outputTrackId", JsonValue (idG) } })));
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (1) }, { "outputTrackId", JsonValue (idG) } })));
+        assert (core.command ("addSend", commandPayload ({ { "index", JsonValue (0) }, { "targetId", JsonValue (idF) }, { "db", JsonValue (-4.0) } })));
+        assert (core.command ("addSend", commandPayload ({ { "index", JsonValue (1) }, { "targetId", JsonValue (idF) }, { "db", JsonValue (-9.0) } })));
+        // A et B sommés dans G, départs vers F : suppression de G (multi-référencée)
+        assert (core.command ("removeTrack", commandPayload ({ { "index", JsonValue (core.state.trackIndexById (idG)) } })));
+        for (const auto& t : core.state.tracks)
+        {
+            assert (t.outputTrackId != idG);                     // plus aucune destination disparue
+            assert (t.outputTrackId.empty() || core.state.trackById (t.outputTrackId) != nullptr);
+            for (const auto& sd : t.sends)
+                assert (sd.targetId.empty() || core.state.trackById (sd.targetId) != nullptr);
+        }
+        assert (core.state.tracks[0].sends.size() == 1);         // départ conservé…
+        assert (core.state.tracks[0].sends[0].targetId == idF);  // …sa cible FX existe toujours
+        // suppression de F : les départs retombent explicitement sur leur bus
+        assert (core.command ("removeTrack", commandPayload ({ { "index", JsonValue (core.state.trackIndexById (idF)) } })));
+        assert (core.state.tracks[0].sends.size() == 1);
+        assert (core.state.tracks[0].sends[0].targetId.empty() && core.state.tracks[0].sends[0].targetTrack == -1);
+        assert (core.state.tracks[0].sends[0].busId == core.state.buses[static_cast<size_t> (core.state.tracks[0].sends[0].bus)].id);
+
+        // ---- bus : identité stable, création, refus, suppression réaffectée
+        assert (core.command ("addBus", commandPayload ({ { "name", JsonValue ("Bus E") } })));
+        assert (core.state.buses.size() == 5);
+        const std::string idBusE = core.state.buses[4].id;
+        assert (! idBusE.empty());
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "busId", JsonValue (idBusE) } })));
+        assert (core.state.tracks[0].bus == 4 && core.state.tracks[0].busId == idBusE);
+        assert (core.command ("addSend", commandPayload ({ { "index", JsonValue (1) }, { "busId", JsonValue (idBusE) }, { "db", JsonValue (-3.0) } })));
+        assert (core.state.tracks[1].sends.back().busId == idBusE);
+        assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "busId", JsonValue ("bus_999") } })));
+        assert (core.state.tracks[0].busId == idBusE);           // refus sans effet
+        assert (core.command ("removeBus", commandPayload ({ { "id", JsonValue (idBusE) } })));
+        assert (core.state.buses.size() == 4);
+        assert (core.state.busIndexById (idBusE) < 0);
+        for (const auto& t : core.state.tracks)
+        {
+            assert (t.busId != idBusE);
+            assert (t.bus >= 0 && t.bus < static_cast<int> (core.state.buses.size()));
+            assert (t.busId == core.state.buses[static_cast<size_t> (t.bus)].id);   // indice et identité cohérents
+            for (const auto& sd : t.sends)
+            {
+                assert (sd.busId != idBusE);
+                assert (sd.bus >= 0 && sd.bus < static_cast<int> (core.state.buses.size()));
+                assert (sd.busId == core.state.buses[static_cast<size_t> (sd.bus)].id);
+            }
+        }
+        bool noteBus = false;
+        for (const auto& n : core.state.structureNotes)
+            if (n.find ("supprimé") != std::string::npos) noteBus = true;
+        assert (noteBus);                                        // réaffectation signalée
+        // plus aucun retrait quand il ne reste qu'un bus
+        while (core.state.buses.size() > 1)
+            assert (core.command ("removeBus", commandPayload ({ { "index", JsonValue (0) } })));
+        assert (! core.command ("removeBus", commandPayload ({ { "index", JsonValue (0) } })));
+        assert (core.state.buses.size() == 1);
+        assert (core.state.tracks[0].bus == 0 && core.state.tracks[0].busId == core.state.buses[0].id);
+        // nom de bus : unique et non vide (le nom est le libellé de sortie)
+        assert (core.command ("addBus", commandPayload ({ { "name", JsonValue ("Bus X") } })));
+        assert (! core.command ("addBus", commandPayload ({ { "name", JsonValue ("Bus X") } })));
+        assert (! core.command ("setBus", commandPayload ({ { "index", JsonValue (0) }, { "field", JsonValue ("name") }, { "value", JsonValue ("Bus X") } })));   // nom déjà porté
+        assert (core.state.buses[1].name == "Bus X");
+        assert (! core.command ("setBus", commandPayload ({ { "index", JsonValue (1) }, { "field", JsonValue ("name") }, { "value", JsonValue ("") } })));       // nom vide
+        assert (core.state.buses[1].name == "Bus X");
+        assert (core.command ("setBus", commandPayload ({ { "index", JsonValue (1) }, { "field", JsonValue ("name") }, { "value", JsonValue ("Bus Y") } })));    // renommage réel…
+        assert (core.state.buses[1].name == "Bus Y" && ! core.state.buses[1].id.empty());                                                // …identité stable inchangée
+        // type de bus vérifié : un bus est un Groupe ou un FX, rien d'autre
+        assert (! core.command ("setBusRouting", commandPayload ({ { "index", JsonValue (0) }, { "channelType", JsonValue ("audio") } })));
+        assert (core.command ("setBusRouting", commandPayload ({ { "index", JsonValue (0) }, { "channelType", JsonValue ("fx") } })));
+        assert (core.state.buses[0].channelType == "fx");
+        // ciblage d'un bus par identité stable
+        assert (! core.command ("setBusRouting", commandPayload ({ { "id", JsonValue ("bus_4242") }, { "solo", JsonValue (true) } })));
+        assert (core.command ("setBusRouting", commandPayload ({ { "id", JsonValue (core.state.buses[0].id) }, { "solo", JsonValue (true) } })));
+        assert (core.state.buses[0].solo);
+        std::cout << "  12.5 suppressions multi-référencées (piste, bus) : nettoyage et réaffectation réels : OK\n";
+    }
+
+    // ------------------------------------------------------------------ 12.6
+    // Les 12 types vérifiés un par un : création, identité, refus, reload,
+    // compatibilité dossiers, conséquences des conversions.
+    {
+        const char* types[12] = { "audio", "instrument", "midi", "group", "fx", "folder",
+                                  "marker", "tempo", "arrange", "ruler", "video", "automation" };
+        ProjectCore core;
+        for (int i = 0; i < 12; ++i)
+        {
+            assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue (std::string ("T_") + types[i]) },
+                                                               { "channelType", JsonValue (std::string (types[i])) } })));
+            assert (core.state.tracks.back().channelType == types[i]);   // type réel conservé
+            assert (! core.state.tracks.back().id.empty());
+        }
+        assert (core.state.tracks.size() == 12);
+        // type inconnu : refusé explicitement (avant : accepté puis réécrit en silence)
+        assert (! core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Illégale") }, { "channelType", JsonValue ("sampler") } })));
+        assert (core.lastError.find ("type de canal inconnu") != std::string::npos);
+        assert (core.state.tracks.size() == 12);
+        assert (! core.command ("setChannelType", commandPayload ({ { "index", JsonValue (0) }, { "type", JsonValue ("aux") } })));
+        assert (core.state.tracks[0].channelType == "audio");
+        // les 12 types survivent à un enregistrement/rechargement
+        {
+            ProjectCore reload;
+            assert (reload.load (core.serialize()));
+            assert (reload.state.tracks.size() == 12);
+            for (int i = 0; i < 12; ++i)
+            {
+                assert (reload.state.tracks[static_cast<size_t> (i)].channelType == types[i]);
+                assert (reload.state.tracks[static_cast<size_t> (i)].id == core.state.tracks[static_cast<size_t> (i)].id);
+            }
+        }
+        // compatibilité dossiers : seules les voies de timeline sont refusées
+        const std::string folder = core.state.tracks[5].id;
+        for (int i = 0; i < 12; ++i)
+        {
+            if (i == 5) continue;
+            const bool lane = (i >= 6);
+            const bool ok = core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (i) }, { "parent", JsonValue (folder) } }));
+            assert (ok == (! lane));
+            assert (core.state.tracks[static_cast<size_t> (i)].parent == (lane ? std::string() : folder));
+        }
+        assert (! anyParentCycle (core.state));
+        // conversion d'un dossier qui contient des pistes : enfants réaffectés
+        {
+            ProjectCore conv;
+            assert (conv.command ("addTrack", commandPayload ({ { "name", JsonValue ("Racine") }, { "channelType", JsonValue ("folder") } })));
+            assert (conv.command ("addTrack", commandPayload ({ { "name", JsonValue ("D") }, { "channelType", JsonValue ("folder") }, { "parent", JsonValue (conv.state.tracks[0].id) } })));
+            assert (conv.command ("addTrack", commandPayload ({ { "name", JsonValue ("Enfant") }, { "parent", JsonValue (conv.state.tracks[1].id) } })));
+            const std::string root = conv.state.tracks[0].id, sub = conv.state.tracks[1].id;
+            assert (conv.state.tracks[2].parent == sub);
+            assert (conv.command ("setChannelType", commandPayload ({ { "index", JsonValue (1) }, { "type", JsonValue ("audio") } })));
+            assert (conv.state.tracks[1].channelType == "audio");
+            assert (conv.state.tracks[2].parent == root);        // remonté dans « Racine », pas orphelin
+            assert (conv.state.trackById (conv.state.tracks[2].parent)->channelType == "folder");
+            assert (! anyParentCycle (conv.state));
+            // conversion en voie de timeline : appartenance retirée
+            assert (conv.command ("setChannelType", commandPayload ({ { "index", JsonValue (2) }, { "type", JsonValue ("marker") } })));
+            assert (conv.state.tracks[2].channelType == "marker");
+            assert (conv.state.tracks[2].parent.empty());
+        }
+        // conversion d'un Groupe/FX référencé : les connexions incompatibles tombent
+        {
+            ProjectCore conv;
+            assert (conv.command ("addTrack", commandPayload ({ { "name", JsonValue ("A") } })));
+            assert (conv.command ("addTrack", commandPayload ({ { "name", JsonValue ("G") }, { "channelType", JsonValue ("group") } })));
+            const std::string idGconv = conv.state.tracks[1].id;
+            assert (conv.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "outputTrackId", JsonValue (idGconv) } })));
+            assert (conv.command ("addSend", commandPayload ({ { "index", JsonValue (0) }, { "targetId", JsonValue (idGconv) } })));
+            assert (conv.command ("setChannelType", commandPayload ({ { "index", JsonValue (1) }, { "type", JsonValue ("audio") } })));
+            assert (conv.state.tracks[0].outputTrackId.empty());           // destination retirée
+            assert (conv.state.tracks[0].sends.size() == 1);
+            assert (conv.state.tracks[0].sends[0].targetId.empty());       // cible retirée, départ conservé
+            assert (conv.state.tracks[0].sends[0].targetTrack == -1);
+            // reconvertie en Groupe, la piste peut à nouveau être une destination
+            assert (conv.command ("setChannelType", commandPayload ({ { "index", JsonValue (1) }, { "type", JsonValue ("group") } })));
+            assert (conv.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "outputTrackId", JsonValue (idGconv) } })));
+            assert (conv.state.tracks[0].outputTrackId == idGconv);
+        }
+        std::cout << "  12.6 les 12 types (création, refus, reload, dossiers, conversions) : OK\n";
+    }
+
+    // ------------------------------------------------------------------ 12.7
+    // Identifiants dupliqués ou absents (document corrompu) : détectés et
+    // réparés ; les références conservées visent le premier porteur de l'id.
+    {
+        ProjectState broken;
+        TrackState a; a.id = "dup"; a.name = "A"; a.channelType = "audio"; a.outputTrackId = "g";
+        TrackState b; b.id = "dup"; b.name = "B"; b.channelType = "audio"; b.parent = "fd";
+        TrackState c; c.id = "";    c.name = "C"; c.channelType = "audio";
+        TrackState g; g.id = "g";   g.name = "G"; g.channelType = "group";
+        TrackState fd; fd.id = "fd"; fd.name = "D"; fd.channelType = "folder";
+        broken.tracks = { a, b, c, g, fd };
+        ProjectCore loaded;
+        assert (loaded.load (stateToJson (broken).dump()));
+        assert (loaded.state.tracks.size() == 5);
+        std::vector<std::string> ids;
+        for (const auto& t : loaded.state.tracks)
+        {
+            assert (! t.id.empty());
+            assert (std::find (ids.begin(), ids.end(), t.id) == ids.end());
+            ids.push_back (t.id);
+        }
+        assert (loaded.state.tracks[0].id == "dup");                       // le premier porteur conserve l'id
+        assert (loaded.state.tracks[0].outputTrackId == "g");              // référence intacte
+        assert (loaded.state.tracks[1].parent == "fd");                    // appartenance intacte
+        assert (loaded.state.trackById ("g") != nullptr);
+        bool noteId = false;
+        for (const auto& n : loaded.state.structureNotes)
+            if (n.find ("dupliqué") != std::string::npos || n.find ("absent") != std::string::npos) noteId = true;
+        assert (noteId);
+        // bus d'un ancien projet : identité stable attribuée au chargement
+        assert (! loaded.state.buses.empty());
+        for (const auto& bus : loaded.state.buses) assert (! bus.id.empty());
+        for (const auto& t : loaded.state.tracks) assert (! t.busId.empty());
+        std::cout << "  12.7 ids dupliqués/absents et bus anciens : détectés et réparés : OK\n";
+    }
+
+    // ------------------------------------------------------------------ 12.8
+    // Instantanés de mixage : appariement par IDENTITÉ STABLE (un rappel après
+    // suppression ne verse plus le mixage d'une piste sur une autre).
+    {
+        ProjectCore core;
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("P1") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("P2") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("P3") } })));
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (0) }, { "field", JsonValue ("volumeDb") }, { "value", JsonValue (-1.0) } })));
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (1) }, { "field", JsonValue ("volumeDb") }, { "value", JsonValue (-2.0) } })));
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (2) }, { "field", JsonValue ("volumeDb") }, { "value", JsonValue (-3.0) } })));
+        assert (core.command ("storeSnapshot", commandPayload ({ { "name", JsonValue ("Mix") } })));
+        assert (core.command ("removeTrack", commandPayload ({ { "index", JsonValue (0) } })));      // P1 supprimée
+        assert (core.command ("setTrack", commandPayload ({ { "index", JsonValue (0) }, { "field", JsonValue ("volumeDb") }, { "value", JsonValue (-40.0) } })));
+        assert (core.command ("recallSnapshot", commandPayload ({ { "name", JsonValue ("Mix") } })));
+        assert (core.state.tracks.size() == 2);
+        assert (core.state.tracks[0].name == "P2");
+        assert (std::abs (core.state.tracks[0].volumeDb + 2.0) < 1e-9);    // SON niveau, pas celui de P1
+        assert (std::abs (core.state.tracks[1].volumeDb + 3.0) < 1e-9);
+        // l'instantané survit à un enregistrement/rechargement, avec l'identité
+        // des pistes et des bus, et le rappel reste apparié par id
+        {
+            ProjectCore reload;
+            assert (reload.load (core.serialize()));
+            assert (reload.state.snapshots.size() == 1);
+            assert (reload.state.snapshots[0].tracks.size() == 3);         // prise de vue complète
+            assert (reload.state.snapshots[0].tracks[1].id == core.state.tracks[0].id);
+            assert (! reload.state.snapshots[0].buses.empty());
+            assert (! reload.state.snapshots[0].buses[0].id.empty());
+            assert (reload.command ("setTrack", commandPayload ({ { "index", JsonValue (0) }, { "field", JsonValue ("volumeDb") }, { "value", JsonValue (-50.0) } })));
+            assert (reload.command ("recallSnapshot", commandPayload ({ { "name", JsonValue ("Mix") } })));
+            assert (std::abs (reload.state.tracks[0].volumeDb + 2.0) < 1e-9);   // rappel par id après rechargement
+        }
+        std::cout << "  12.8 instantanés appariés par id stable (suppression, rechargement) : OK\n";
+    }
+
+    // ------------------------------------------------------------------ 12.9
+    // Fusion d'interface partielle : les références stables (dossier,
+    // destination, bus) ne sont plus réinitialisées à chaque commit.
+    {
+        ProjectCore core;
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("D") }, { "channelType", JsonValue ("folder") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("G") }, { "channelType", JsonValue ("group") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("A") } })));
+        const std::string idD = core.state.tracks[0].id, idG = core.state.tracks[1].id;
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (2) }, { "outputTrackId", JsonValue (idG) }, { "parent", JsonValue (idD) }, { "bus", JsonValue (2) } })));
+        const std::string busId = core.state.tracks[2].busId;
+        assert (! busId.empty());
+        JsonValue st (JsonValue::Type::Object);
+        st["format"] = JsonValue ("ALPHAPROJ");
+        JsonValue tr (JsonValue::Type::Array);
+        for (int i = 0; i < 3; ++i)
+        {
+            JsonValue t (JsonValue::Type::Object);
+            t["name"] = JsonValue (core.state.tracks[static_cast<size_t> (i)].name);
+            t["volumeDb"] = JsonValue (-5.0);      // payload partiel : ni parent, ni outputTrackId, ni busId
+            tr.array.push_back (t);
+        }
+        st["tracks"] = tr;
+        JsonValue partial (JsonValue::Type::Object);
+        partial["state"] = st;
+        assert (core.command ("replaceState", partial));
+        assert (std::abs (core.state.tracks[2].volumeDb + 5.0) < 1e-9);    // l'édition UI est appliquée
+        assert (core.state.tracks[2].parent == idD);                       // hiérarchie conservée
+        assert (core.state.tracks[2].outputTrackId == idG);                // routage conservé
+        assert (core.state.tracks[2].busId == busId && core.state.tracks[2].bus == 2);
+        std::cout << "  12.9 commit d'interface partiel : hiérarchie, routage et bus conservés : OK\n";
+    }
+
+    // ------------------------------------------------------------------ 12.10
+    // Routage structurel : destination inexistante refusée, aucune boucle,
+    // connexions conformes à la structure réelle après rechargement.
+    {
+        ProjectCore core;
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("A") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("G1") }, { "channelType", JsonValue ("group") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("G2") }, { "channelType", JsonValue ("group") } })));
+        const std::string idA = core.state.tracks[0].id;
+        const std::string idG1 = core.state.tracks[1].id, idG2 = core.state.tracks[2].id;
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (1) }, { "outputTrackId", JsonValue (idG2) } })));
+        assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (2) }, { "outputTrackId", JsonValue (idG1) } })));   // boucle
+        assert (core.state.tracks[2].outputTrackId.empty());
+        assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "outputTrackId", JsonValue (idA) } })));      // soi-même
+        assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "outputTrackId", JsonValue ("native_123") } })));
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "outputTrackId", JsonValue (idG1) } })));
+        assert (core.state.tracks[0].outputTrackId == idG1);
+        {
+            ProjectCore reload;
+            assert (reload.load (core.serialize()));
+            assert (reload.state.tracks[0].outputTrackId == idG1);
+            assert (reload.state.tracks[1].outputTrackId == idG2);
+            assert (reload.state.tracks[2].outputTrackId.empty());
+            for (size_t i = 0; i < reload.state.tracks.size(); ++i)
+            {
+                const auto& t = reload.state.tracks[i];
+                if (t.outputTrackId.empty()) continue;
+                const TrackState* dst = reload.state.trackById (t.outputTrackId);
+                assert (dst != nullptr);
+                assert (TrackState::isSummingChannelType (dst->channelType));      // structure réelle
+                assert (! reload.state.outputChainCycles (t.id));
+            }
+        }
+        std::cout << "  12.10 routage structurel (boucles, destinations, reload exact) : OK\n";
+    }
+
+    std::cout << "corrections complémentaires du point 1 (architecture pistes/dossiers/références) :\n"
+                 "  cycles de dossiers refusés et réparés, ids stables et uniques, suppressions\n"
+                 "  nettoyées, bus à identité stable, 12 types vérifiés, instantanés et fusion : PASS\n";
+}
+
 int main()
 {
     testJ2JsonAndProject();
@@ -1416,6 +2013,8 @@ int main()
     testCycle2C4C8Transport();
     testPoint1TracksAndChannels();
     testPoint1FinalStableRouting();
-    std::cout << "OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 + point 1 (pistes/canaux) : 11 groupes de tests PASS.\n";
+    testPoint1ComplementaryArchitecture();
+    std::cout << "OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 + point 1 (pistes/canaux)\n"
+                 "  + corrections complémentaires du point 1 (architecture pistes/dossiers/références) : 12 groupes de tests PASS.\n";
     return 0;
 }

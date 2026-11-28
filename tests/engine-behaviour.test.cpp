@@ -1,5 +1,6 @@
 /* ============================================================================
-   POINT 1 (finalisation) — TESTS COMPORTEMENTAUX DU MOTEUR (§Q)
+   POINT 1 (finalisation) + CORRECTIONS COMPLÉMENTAIRES — TESTS COMPORTEMENTAUX
+   DU MOTEUR (§Q, T12 architecture pistes/dossiers/bus)
    Résultats MESURÉS sur le moteur réel AlphaEngine (aucune regex, aucune
    déclaration basée sur la présence de code) : rendu hors ligne lu et
    mesuré, niveaux de fader lus sur les atomiques du processeur, connexions
@@ -342,11 +343,161 @@ static void testProcessorMaths()
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// T12 — CORRECTIONS COMPLÉMENTAIRES DU POINT 1 : architecture réelle des
+//       pistes et des dossiers dans le MOTEUR (pas seulement dans le modèle).
+//       Hiérarchie validée avant modification (cycles refusés avec erreur
+//       transmise), déplacement réel d'un dossier avec son sous-arbre et
+//       recâblage du graphe, bus créés/supprimés avec identité stable et
+//       références réaffectées, réparations publiées à l'interface, et
+//       persistance .alpha de la hiérarchie ET des bus.
+static void testTrackArchitecture (AlphaEngine& e)
+{
+    // ---- création : dossier, sous-dossier, piste, groupe, voie de timeline
+    CHECK (cmd (e, "addTrack", "{\"name\":\"Dossier\",\"channelType\":\"folder\"}").isEmpty(), "T12 dossier créé");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"Sous-dossier\",\"channelType\":\"folder\"}").isEmpty(), "T12 sous-dossier créé");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"A\",\"channelType\":\"audio\"}").isEmpty(), "T12 piste A créée");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"G\",\"channelType\":\"group\"}").isEmpty(), "T12 groupe G créé");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"Repères\",\"channelType\":\"marker\"}").isEmpty(), "T12 voie de marqueurs créée");
+    CHECK ((int) e.tracks.size() == 5, "T12 cinq canaux côté moteur");
+    const String idD = e.tracks[0]->id, idS = e.tracks[1]->id, idA = e.tracks[2]->id, idG = e.tracks[3]->id;
+
+    // ---- appartenance appliquée au modèle ET au moteur
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":1,\"parent\":\"" + idD + "\"}").isEmpty(), "T12 sous-dossier rangé dans le dossier");
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":2,\"parent\":\"" + idS + "\"}").isEmpty(), "T12 piste A rangée dans le sous-dossier");
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":3,\"parent\":\"" + idS + "\"}").isEmpty(), "T12 groupe G rangé dans le sous-dossier");
+    CHECK (e.tracks[2]->parent == idS && e.tracks[3]->parent == idS, "T12 appartenance appliquée au moteur");
+    CHECK (e.core.state.tracks[2].parent == idS.toStdString(), "T12 appartenance dans le modèle");
+    CHECK (e.tracks[1]->parent == idD, "T12 dossiers imbriqués");
+
+    // ---- cycles REFUSÉS par le moteur, erreur transmise, aucun effet
+    CHECK (e.command ("setTrackRouting", "{\"index\":0,\"parent\":\"" + idS + "\"}").isNotEmpty(),
+           "T12 dossier dans son propre descendant : REFUSÉ");
+    CHECK (e.tracks[0]->parent.isEmpty(), "T12 refus sans effet sur le moteur");
+    CHECK (e.core.state.tracks[0].parent.empty(), "T12 refus sans effet sur le modèle");
+    CHECK (e.command ("setTrackRouting", "{\"index\":0,\"parent\":\"" + idD + "\"}").isNotEmpty(),
+           "T12 auto-appartenance refusée");
+    CHECK (e.command ("setTrackRouting", "{\"index\":4,\"parent\":\"" + idD + "\"}").isNotEmpty(),
+           "T12 voie de timeline dans un dossier : refusée");
+    CHECK (e.tracks[4]->parent.isEmpty(), "T12 voie de timeline sans appartenance");
+    CHECK (e.command ("setTrackRouting", "{\"index\":2,\"parent\":\"native_4242\"}").isNotEmpty(),
+           "T12 dossier inexistant refusé");
+    CHECK (e.tracks[2]->parent == idS, "T12 appartenance intacte après refus");
+
+    // ---- type de canal inconnu : refusé à la création (aucune piste fantôme)
+    CHECK (e.command ("addTrack", "{\"name\":\"X\",\"channelType\":\"sampler\"}").isNotEmpty(),
+           "T12 type de canal inconnu refusé");
+    CHECK (e.command ("setChannelType", "{\"index\":2,\"type\":\"aux\"}").isNotEmpty(),
+           "T12 conversion vers un type inconnu refusée");
+    CHECK (e.tracks[2]->channelType == "audio", "T12 type réel conservé après refus");
+    CHECK ((int) e.tracks.size() == 5, "T12 aucune piste créée par une commande refusée");
+
+    // ---- routage A→G puis déplacement RÉEL : le sous-arbre suit, le graphe suit
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":2,\"outputTrackId\":\"" + idG + "\"}").isEmpty(), "T12 routage A→G");
+    CHECK (countConn (e.graph, e.tracks[2]->faderId, e.tracks[3]->tapId) == 2, "T12 A.fader → G.tap câblé (2 canaux)");
+    CHECK (cmd (e, "moveTrack", "{\"index\":2,\"toIndex\":0}").isEmpty(), "T12 déplacement de A en tête");
+    CHECK (e.tracks[0]->id == idA, "T12 A réellement en position 0");
+    CHECK (e.tracks[0]->parent == idS, "T12 appartenance conservée par le déplacement");
+    const int nG = idxById (e, idG);
+    CHECK (countConn (e.graph, e.tracks[0]->faderId, e.tracks[(size_t) nG]->tapId) == 2,
+           "T12 routage A→G recâblé après déplacement");
+    CHECK (cmd (e, "moveTrack", "{\"index\":" + String (idxById (e, idD)) + ",\"toIndex\":4}").isEmpty(),
+           "T12 déplacement du dossier en fin de liste");
+    CHECK (e.tracks[1]->id == idD && e.tracks[2]->id == idS, "T12 dossier d'abord, puis son sous-dossier");
+    CHECK (e.tracks[3]->id == idA && e.tracks[4]->id == idG, "T12 sous-arbre déplacé avec le dossier");
+    CHECK (e.tracks[0]->channelType == "marker", "T12 voie de timeline laissée en place");
+    CHECK (e.tracks[3]->parent == idS && e.tracks[2]->parent == idD, "T12 hiérarchie intacte après déplacement");
+    CHECK (countConn (e.graph, e.tracks[3]->faderId, e.tracks[4]->tapId) == 2,
+           "T12 routage A→G toujours câblé après déplacement du dossier");
+    CHECK (e.command ("moveTrack", "{\"index\":" + String (idxById (e, idD)) + ",\"toIndex\":0,\"parent\":\"" + idS + "\"}").isNotEmpty(),
+           "T12 déplacement d'un dossier dans son descendant : refusé");
+
+    // ---- bus réels : création, affectation par identité stable, câblage mesuré
+    const int busAvant = (int) e.buses.size();
+    CHECK (cmd (e, "addBus", "{\"name\":\"Bus E\"}").isEmpty(), "T12 bus créé");
+    CHECK ((int) e.buses.size() == busAvant + 1, "T12 nœud de bus réel créé dans le graphe");
+    CHECK ((int) e.core.state.buses.size() == busAvant + 1, "T12 bus créé dans le modèle");
+    const String idBusE = e.buses[(size_t) e.buses.size() - 1]->busId;
+    CHECK (idBusE.isNotEmpty(), "T12 identité stable du nouveau bus");
+    CHECK (cmd (e, "addTrack", "{\"name\":\"B\",\"channelType\":\"audio\"}").isEmpty(), "T12 piste B créée");
+    const int iB = idxById (e, e.tracks.back()->id);
+    CHECK (cmd (e, "setTrackRouting", "{\"index\":" + String (iB) + ",\"busId\":\"" + idBusE + "\"}").isEmpty(),
+           "T12 piste B affectée au bus par identité stable");
+    CHECK (e.tracks[(size_t) iB]->busId == idBusE, "T12 identité du bus appliquée au moteur");
+    CHECK (countConn (e.graph, e.tracks[(size_t) iB]->faderId, e.busHeadOf (e.buses.back().get())) == 2,
+           "T12 B.fader → Bus E réellement câblé (2 canaux)");
+    CHECK (e.command ("setTrackRouting", "{\"index\":" + String (iB) + ",\"busId\":\"bus_9999\"}").isNotEmpty(),
+           "T12 bus inexistant refusé");
+    CHECK (e.tracks[(size_t) iB]->busId == idBusE, "T12 refus de bus sans effet");
+    CHECK (e.command ("addBus", "{\"name\":\"Bus E\"}").isNotEmpty(), "T12 nom de bus en doublon refusé");
+    CHECK (e.command ("setBusRouting", "{\"index\":0,\"channelType\":\"audio\"}").isNotEmpty(),
+           "T12 type de bus invalide refusé");
+
+    // ---- suppression du bus référencé : réaffectation réelle + recâblage + signalement
+    const String idBus0 = e.buses[0]->busId;
+    CHECK (cmd (e, "removeBus", "{\"id\":\"" + idBusE + "\"}").isEmpty(), "T12 bus supprimé par identité stable");
+    CHECK ((int) e.buses.size() == busAvant, "T12 nœud de bus retiré du graphe");
+    const int iB2 = idxById (e, e.tracks[(size_t) iB]->id);
+    CHECK (e.tracks[(size_t) iB2]->busId == idBus0, "T12 piste réaffectée à un bus existant");
+    CHECK (countConn (e.graph, e.tracks[(size_t) iB2]->faderId, e.busHeadOf (e.buses[0].get())) == 2,
+           "T12 B recâblée sur le bus restant (2 canaux)");
+    {
+        std::string errParse;
+        const auto sj = alpha::JsonValue::parse (e.stateJson(), errParse);
+        CHECK (errParse.empty(), "T12 état natif analysable");
+        bool note = false;
+        for (const auto& n : sj.get ("structureIssues").array)
+            if (n.string.find ("supprimé") != std::string::npos) note = true;
+        CHECK (note, "T12 réaffectation de bus publiée à l'interface (structureIssues)");
+        bool idsPublies = ! sj.get ("buses").array.empty() && sj.get ("buses").array[0].has ("id");
+        CHECK (idsPublies, "T12 identité des bus publiée à l'interface");
+    }
+
+    // ---- persistance .alpha : hiérarchie ET bus restaurés exactement
+    {
+        const String idB = e.tracks[(size_t) iB2]->id;
+        const String parentA = e.tracks[(size_t) idxById (e, idA)]->parent;
+        const String busB = e.tracks[(size_t) idxById (e, idB)]->busId;
+        const int nbBus = (int) e.buses.size();
+        const String nomBus0 = e.buses[0]->name;
+        const File f = File::getSpecialLocation (File::tempDirectory).getChildFile ("alpha-t12-architecture.alpha");
+        f.deleteFile();
+        CHECK (e.saveProject (f), "T12 projet .alpha enregistré");
+        CHECK (f.existsAsFile(), "T12 fichier .alpha réellement écrit");
+        // divergence volontaire avant rechargement
+        CHECK (cmd (e, "addTrack", "{\"name\":\"Après sauvegarde\"}").isEmpty(), "T12 piste ajoutée après sauvegarde");
+        CHECK (cmd (e, "setBus", "{\"index\":0,\"field\":\"name\",\"value\":\"Bus modifié\"}").isEmpty(), "T12 bus renommé après sauvegarde");
+        CHECK (cmd (e, "setTrackRouting", "{\"index\":" + String (idxById (e, idA)) + ",\"parent\":\"\"}").isEmpty(), "T12 appartenance retirée après sauvegarde");
+        const String manque = e.loadProject (f);
+        CHECK (manque.isEmpty(), "T12 projet .alpha rechargé sans média manquant");
+        CHECK ((int) e.buses.size() == nbBus, "T12 nombre de bus restauré du .alpha");
+        CHECK (e.buses[0]->name == nomBus0, "T12 nom du bus restauré du .alpha");
+        CHECK (e.buses[0]->busId.isNotEmpty(), "T12 identité du bus restaurée du .alpha");
+        CHECK ((int) e.tracks.size() == 6, "T12 pistes restaurées du .alpha (sans celle d'après sauvegarde)");
+        const int nA2 = idxById (e, idA);
+        CHECK (nA2 >= 0 && e.tracks[(size_t) nA2]->parent == parentA, "T12 appartenance au dossier restaurée du .alpha");
+        const int nB2 = idxById (e, idB);
+        CHECK (nB2 >= 0 && e.tracks[(size_t) nB2]->busId == busB, "T12 bus de la piste restauré par identité stable");
+        const int nA3 = idxById (e, idA), nG3 = idxById (e, idG);
+        CHECK (nA3 >= 0 && nG3 >= 0 && countConn (e.graph, e.tracks[(size_t) nA3]->faderId, e.tracks[(size_t) nG3]->tapId) == 2,
+               "T12 routage A→G restauré et recâblé après rechargement");
+        bool cycleApres = false;
+        for (size_t i = 0; i < e.core.state.tracks.size(); ++i)
+            if (e.core.state.parentChainCycles ((int) i)) cycleApres = true;
+        CHECK (! cycleApres, "T12 aucune boucle de dossiers après rechargement");
+        f.deleteFile();
+    }
+    std::printf ("  T12 architecture pistes/dossiers/bus (moteur réel) : PASS\n");
+}
+
+
 int main()
 {
     MessageManager::getInstance();
     {
         { AlphaEngine e; testStructure (e); }
+        { AlphaEngine e; testTrackArchitecture (e); }
         { AlphaEngine e; testAudioRealtime (e); }
         { AlphaEngine e; testMultiRecording (e); }
         { AlphaEngine e; testOutputsAndRender (e); }

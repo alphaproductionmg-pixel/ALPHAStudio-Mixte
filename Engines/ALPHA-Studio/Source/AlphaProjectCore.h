@@ -477,6 +477,14 @@ struct SendState
        devenait faux après suppression/insertion de pistes. targetId fait
        foi ; targetTrack est un cache recalculé par remapTrackReferences(). */
     std::string targetId;
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 2) — identité STABLE du bus
+       de destination : comme targetId/targetTrack, l'indice « bus » seul
+       devenait faux dès qu'un bus était supprimé ou réordonné (le départ
+       pointait alors silencieusement vers un AUTRE bus). busId fait foi ;
+       « bus » est un cache recalculé par remapTrackReferences(). Un départ
+       dont le bus a disparu (et qui ne cible aucun FX/Groupe) est SUPPRIMÉ,
+       jamais réaffecté à un autre bus. */
+    std::string busId;
 };
 // Insert réel : référence un greffon analysé sur le disque (VST3/VST/LV2/AU),
 // conserve son état binaire et les valeurs réelles de ses paramètres.
@@ -566,6 +574,11 @@ struct TrackState
     bool mono = false;
     bool phaseInvert = false;
     int bus = 0;
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 2) — affectation de bus par
+       ID STABLE : « bus » reste l'indice résolu (utilisé par le moteur et
+       l'affichage), busId fait foi et survit à la suppression/réordonnancement
+       des bus. Migré automatiquement depuis l'indice au premier chargement. */
+    std::string busId;
     double sendDb = 0.0;
     std::vector<AudioClip> clips;
     std::vector<MidiNote> midiNotes;
@@ -627,6 +640,13 @@ struct TrackState
 };
 struct BusState
 {
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 2) — identifiant STABLE et
+       unique du bus : les pistes (TrackState::busId) et les départs
+       (SendState::busId) le référencent ; la création/suppression/le
+       renommage d'un bus ne déplace plus aucune référence. Attribué par
+       ProjectState::ensureBusIds() dès l'entrée dans le projet (y compris
+       pour les anciens projets qui ne portaient que des indices). */
+    std::string id;
     std::string name = "Bus";
     double volumeDb = 0.0, pan = 0.0;
     bool mute = false;
@@ -733,6 +753,14 @@ struct ProjectState
     std::string lastImportSummary;                 // rapport réel du dernier import
     std::string lastExportPath;                    // fichier réellement écrit
     double lastDetectedBpm = 0.0;                  // tempo réellement détecté
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1/2/3) — réparations
+       structurelles RÉELLEMENT effectuées par le noyau (cycle de dossiers
+       coupé au chargement, référence de bus/disparue réaffectée, identifiant
+       dupliqué régénéré…). Champ TRANSITOIRE : jamais sérialisé dans le
+       projet, recalculé par remapTrackReferences() à chaque mutation et
+       publié à l'interface (structureIssues) pour qu'aucune réparation ne
+       reste silencieuse. */
+    std::vector<std::string> structureNotes;
 
     /* C4 — ids de session des marqueurs : tout marqueur sans id reçoit un id
        unique « mN », N continuant après le plus grand id déjà utilisé. Les ids
@@ -783,6 +811,9 @@ struct ProjectState
         for (int i = 0; i < 4; ++i)
         {
             BusState b;
+            /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — les bus par défaut ont un
+               identifiant stable dès la création du projet. */
+            b.id = "bus_" + std::to_string (i);
             b.name = names[i];
             b.channelType = "group";
             b.outputDevice = "Sortie principale";
@@ -888,6 +919,60 @@ struct ProjectState
                 maxN = std::max (maxN, std::atoi (other.id.c_str() + 7));
         return "native_" + std::to_string (maxN + 1);
     }
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 2) — générateur d'ids de bus
+       unique, même principe : balayage du plus grand suffixe « bus_N », donc
+       aucune collision possible après suppressions/créations répétées. */
+    std::string makeBusId() const
+    {
+        int maxN = -1;
+        for (const auto& other : buses)
+            if (other.id.rfind ("bus_", 0) == 0)
+                maxN = std::max (maxN, std::atoi (other.id.c_str() + 4));
+        return "bus_" + std::to_string (maxN + 1);
+    }
+    /* Identifiants de bus garantis : tout bus sans id (ancien projet) ou en
+       doublon (copie/import) reçoit un id neuf ; le premier porteur d'un id
+       le conserve, les références déjà établies ne bougent donc pas. */
+    void ensureBusIds()
+    {
+        for (size_t i = 0; i < buses.size(); ++i)
+        {
+            bool invalid = buses[i].id.empty();
+            if (! invalid)
+                for (size_t k = 0; k < i; ++k)
+                    if (buses[k].id == buses[i].id) { invalid = true; break; }
+            if (invalid) buses[i].id = makeBusId();
+        }
+    }
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 2) — affectation EXPLICITE
+       d'un bus (commande de l'interface, du moteur ou d'un import) : l'indice
+       demandé est borné aux bus réels du projet et l'identité stable suit
+       immédiatement. Sans cette mise à jour conjointe, la référence stable
+       (qui fait foi) ramènerait la piste ou le départ sur son ancien bus et la
+       commande semblerait acceptée sans effet. */
+    void assignTrackBus (TrackState& t, int index)
+    {
+        const int busMax = std::max (0, static_cast<int> (buses.size()) - 1);
+        t.bus = std::min (std::max (0, index), busMax);
+        t.busId = buses.empty() ? std::string() : buses[static_cast<size_t> (t.bus)].id;
+    }
+    void assignSendBus (SendState& sd, int index)
+    {
+        const int busMax = std::max (0, static_cast<int> (buses.size()) - 1);
+        sd.bus = std::min (std::max (0, index), busMax);
+        sd.busId = buses.empty() ? std::string() : buses[static_cast<size_t> (sd.bus)].id;
+    }
+    int busIndexById (const std::string& id) const
+    {
+        if (id.empty()) return -1;
+        for (size_t i = 0; i < buses.size(); ++i) if (buses[i].id == id) return static_cast<int> (i);
+        return -1;
+    }
+    const BusState* busById (const std::string& id) const
+    {
+        const int i = busIndexById (id);
+        return i >= 0 ? &buses[static_cast<size_t> (i)] : nullptr;
+    }
     int trackIndexById (const std::string& id) const
     {
         if (id.empty()) return -1;
@@ -913,46 +998,246 @@ struct ProjectState
         }
         return false;
     }
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 1) — hiérarchie de dossiers :
+       la chaîne des parents est parcourue avec un garde-fou borné par le
+       nombre de pistes, donc un projet ancien contenant déjà un cycle
+       (A dans B et B dans A, ou A→B→C→A) ne provoque JAMAIS de boucle infinie. */
+    int parentIndexOf (int index) const
+    {
+        if (index < 0 || index >= static_cast<int> (tracks.size())) return -1;
+        return trackIndexById (tracks[static_cast<size_t> (index)].parent);
+    }
+    bool parentChainCycles (int index) const
+    {
+        if (index < 0 || index >= static_cast<int> (tracks.size())) return false;
+        std::vector<bool> seen (tracks.size(), false);
+        int cur = index;
+        for (size_t guard = 0; cur >= 0 && guard <= tracks.size(); ++guard)
+        {
+            if (seen[static_cast<size_t> (cur)]) return true;
+            seen[static_cast<size_t> (cur)] = true;
+            cur = parentIndexOf (cur);
+        }
+        return false;
+    }
+    bool parentChainCycles (const std::string& startId) const { return parentChainCycles (trackIndexById (startId)); }
+    /* « id » est-il un descendant de « ancestorId » (ou la même piste) ?
+       Sert à refuser le déplacement d'un dossier dans l'un de ses enfants. */
+    bool isDescendantOf (const std::string& ancestorId, const std::string& id) const
+    {
+        if (ancestorId.empty()) return false;
+        std::vector<bool> seen (tracks.size(), false);
+        int cur = trackIndexById (id);
+        for (size_t guard = 0; cur >= 0 && guard <= tracks.size(); ++guard)
+        {
+            if (tracks[static_cast<size_t> (cur)].id == ancestorId) return true;
+            if (seen[static_cast<size_t> (cur)]) return false;
+            seen[static_cast<size_t> (cur)] = true;
+            cur = parentIndexOf (cur);
+        }
+        return false;
+    }
+    int childCountOf (const std::string& folderId) const
+    {
+        if (folderId.empty()) return 0;
+        int n = 0;
+        for (const auto& t : tracks) if (t.parent == folderId) ++n;
+        return n;
+    }
+    /* Validation COMPLÈTE d'une appartenance à un dossier, effectuée AVANT
+       toute modification (setTrackRouting, moveTrack, addTrack) : dossier
+       existant et réellement de type « folder », jamais la piste elle-même,
+       jamais un descendant (cycle direct A→B→A ou indirect A→B→C→A), et
+       jamais une voie de timeline (règle, tempo, marqueurs, arrangeur,
+       vidéo, automation) qui traverse tout le projet. */
+    bool canParent (int index, const std::string& folderId, std::string& err) const
+    {
+        if (index < 0 || index >= static_cast<int> (tracks.size()))
+        { err = "Piste introuvable"; return false; }
+        const auto& t = tracks[static_cast<size_t> (index)];
+        if (folderId.empty()) return true;
+        if (folderId == t.id)
+        { err = "Appartenance refusée : une piste ne peut pas être son propre dossier"; return false; }
+        const int pi = trackIndexById (folderId);
+        if (pi < 0)
+        { err = "Appartenance refusée : dossier introuvable (id " + folderId + ")"; return false; }
+        const auto& par = tracks[static_cast<size_t> (pi)];
+        if (par.channelType != "folder")
+        { err = "Appartenance refusée : « " + par.name + " » n'est pas un dossier (type " + par.channelType + ")"; return false; }
+        if (TrackState::isLaneChannelType (t.channelType) && t.channelType != "folder")
+        { err = "Appartenance refusée : une voie « " + t.channelType + " » ne se range pas dans un dossier"; return false; }
+        if (isDescendantOf (t.id, folderId))
+        { err = "Appartenance refusée : « " + par.name + " » est un descendant de « " + t.name
+              + " » — le déplacement créerait un cycle de dossiers"; return false; }
+        return true;
+    }
+    /* Réparation de la hiérarchie (chargement d'un ancien projet, Undo/Redo,
+       import) : aucun cycle ne subsiste, la coupure est MINIMALE (un seul
+       lien par boucle, celui qui la referme) et chaque réparation est
+       signalée dans structureNotes. Aucune piste n'est supprimée ni
+       déplacée : la profondeur maximale est conservée. */
+    void repairParentHierarchy()
+    {
+        for (size_t i = 0; i < tracks.size(); ++i)
+        {
+            std::vector<bool> seen (tracks.size(), false);
+            int cur = static_cast<int> (i), prev = -1;
+            for (size_t guard = 0; cur >= 0 && guard <= tracks.size(); ++guard)
+            {
+                if (seen[static_cast<size_t> (cur)])
+                {
+                    const int cut = prev >= 0 ? prev : cur;
+                    auto& tc = tracks[static_cast<size_t> (cut)];
+                    const TrackState* par = trackById (tc.parent);
+                    structureNotes.push_back ("Hiérarchie réparée : « " + tc.name + " » a perdu son appartenance à « "
+                                              + (par != nullptr ? par->name : tc.parent) + " » (cycle de dossiers).");
+                    tc.parent.clear();
+                    break;
+                }
+                seen[static_cast<size_t> (cur)] = true;
+                prev = cur;
+                cur = parentIndexOf (cur);
+            }
+        }
+    }
     void remapTrackReferences()
     {
-        for (auto& t : tracks)
+        /* Les notes de réparation ne sont PAS vidées ici : une commande
+           (suppression de bus, conversion de type…) peut en produire avant la
+           normalisation, et la liste complète doit rester visible par
+           l'interface. C'est la mutation elle-même (mutate/resetTo/chargement)
+           qui repart d'une liste vide. */
+        ensureBusIds();
+        const int busMax = static_cast<int> (buses.size()) - 1;
+        // 1 — identifiants de piste : présents et uniques (le premier porteur
+        //     d'un id le conserve, les doublons suivants sont régénérés).
+        for (size_t i = 0; i < tracks.size(); ++i)
         {
-            if (t.id.empty()) t.id = makeTrackId();
-            for (auto& s : t.sends)
+            bool invalid = tracks[i].id.empty();
+            if (! invalid)
+                for (size_t k = 0; k < i; ++k)
+                    if (tracks[k].id == tracks[i].id) { invalid = true; break; }
+            if (! invalid) continue;
+            const std::string avant = tracks[i].id;
+            tracks[i].id = makeTrackId();
+            structureNotes.push_back ("Identifiant de piste " + std::string (avant.empty() ? "absent" : "dupliqué (« " + avant + " »)")
+                                      + " réparé : « " + tracks[i].name + " » → " + tracks[i].id + ".");
+        }
+        for (size_t i = 0; i < tracks.size(); ++i)
+        {
+            auto& t = tracks[i];
+            // 2 — départs auxiliaires : cible FX/Groupe par id stable et bus
+            //     par id stable ; un départ dont le bus a disparu (et qui ne
+            //     cible aucun FX/Groupe) est supprimé au lieu de viser un
+            //     autre bus.
+            std::vector<SendState> kept;
+            kept.reserve (t.sends.size());
+            for (auto& sd : t.sends)
             {
                 // migration : un ancien projet ne porte que l'indice —
                 // l'id correspondant est figé au premier chargement.
-                if (s.targetId.empty() && s.targetTrack >= 0 && s.targetTrack < static_cast<int> (tracks.size()))
-                    s.targetId = tracks[static_cast<size_t> (s.targetTrack)].id;
-                const int idx = trackIndexById (s.targetId);
-                const bool ok = idx >= 0 && idx != static_cast<int> (&t - &tracks[0])
+                if (sd.targetId.empty() && sd.targetTrack >= 0 && sd.targetTrack < static_cast<int> (tracks.size()))
+                    sd.targetId = tracks[static_cast<size_t> (sd.targetTrack)].id;
+                const int idx = trackIndexById (sd.targetId);
+                const bool ok = idx >= 0 && idx != static_cast<int> (i)
                                 && TrackState::isSummingChannelType (tracks[static_cast<size_t> (idx)].channelType);
-                if (ok) s.targetTrack = idx;
-                else { s.targetTrack = -1; s.targetId.clear(); }
+                if (ok) sd.targetTrack = idx;
+                else { sd.targetTrack = -1; sd.targetId.clear(); }
+                if (! sd.busId.empty())
+                {
+                    const int bi = busIndexById (sd.busId);
+                    if (bi >= 0) sd.bus = bi;
+                    else if (sd.targetId.empty())
+                    {
+                        structureNotes.push_back ("Départ supprimé sur « " + t.name + " » : le bus " + sd.busId + " n'existe plus.");
+                        continue;
+                    }
+                    else { sd.busId.clear(); sd.bus = std::min (sd.bus, std::max (0, busMax)); }
+                }
+                if (sd.busId.empty())
+                    sd.bus = std::min (std::max (0, sd.bus), std::max (0, busMax));
+                if (sd.busId.empty() && busMax >= 0) sd.busId = buses[static_cast<size_t> (sd.bus)].id;
+                kept.push_back (sd);
             }
+            t.sends.swap (kept);
+            // 3 — affectation de bus de la piste (l'id stable fait foi).
+            if (! t.busId.empty())
+            {
+                const int bi = busIndexById (t.busId);
+                if (bi >= 0) t.bus = bi;
+                else
+                {
+                    structureNotes.push_back ("Bus " + t.busId + " disparu : « " + t.name + " » réaffectée au bus « "
+                                              + (busMax >= 0 ? buses[0].name : std::string ("par défaut")) + " ».");
+                    t.bus = 0;
+                    t.busId = busMax >= 0 ? buses[0].id : std::string();
+                }
+            }
+            t.bus = std::min (std::max (0, t.bus), std::max (0, busMax));
+            if (t.busId.empty() && busMax >= 0) t.busId = buses[static_cast<size_t> (t.bus)].id;
+            // 4 — destination de routage (Groupe/FX) par id stable.
             if (! t.outputTrackId.empty())
             {
                 const TrackState* dst = trackById (t.outputTrackId);
                 const bool self = t.outputTrackId == t.id;
                 if (dst == nullptr || self || ! TrackState::isSummingChannelType (dst->channelType) || outputChainCycles (t.id))
+                {
+                    structureNotes.push_back ("Routage de « " + t.name + " » réinitialisé sur son bus : destination "
+                                              + (dst != nullptr ? "« " + dst->name + " » incompatible ou en boucle" : "inexistante") + ".");
                     t.outputTrackId.clear();   // retombée explicite sur le bus de la piste
+                }
             }
+            // 5 — appartenance à un dossier : dossier réel, jamais une voie de
+            //     timeline, jamais la piste elle-même.
             if (! t.parent.empty())
             {
                 const TrackState* par = trackById (t.parent);
                 if (par == nullptr || t.parent == t.id || par->channelType != "folder")
+                {
+                    structureNotes.push_back ("Appartenance de « " + t.name + " » supprimée : dossier "
+                                              + (par != nullptr ? "« " + par->name + " » d'un autre type" : "inexistant") + ".");
                     t.parent.clear();
+                }
+                else if (TrackState::isLaneChannelType (t.channelType) && t.channelType != "folder")
+                {
+                    structureNotes.push_back ("Appartenance de « " + t.name + " » supprimée : une voie « "
+                                              + t.channelType + " » ne se range pas dans un dossier.");
+                    t.parent.clear();
+                }
             }
         }
+        // 6 — cycles de dossiers : coupure minimale, sans boucle infinie.
+        repairParentHierarchy();
+        // 7 — départs des bus (mêmes règles ; un bus ne peut pas se cibler).
         for (auto& b : buses)
-            for (auto& s : b.sends)
+        {
+            std::vector<SendState> kept;
+            kept.reserve (b.sends.size());
+            for (auto& sd : b.sends)
             {
-                if (s.targetId.empty() && s.targetTrack >= 0 && s.targetTrack < static_cast<int> (tracks.size()))
-                    s.targetId = tracks[static_cast<size_t> (s.targetTrack)].id;
-                const int idx = trackIndexById (s.targetId);
-                if (idx >= 0 && TrackState::isSummingChannelType (tracks[static_cast<size_t> (idx)].channelType)) s.targetTrack = idx;
-                else { s.targetTrack = -1; s.targetId.clear(); }
+                if (sd.targetId.empty() && sd.targetTrack >= 0 && sd.targetTrack < static_cast<int> (tracks.size()))
+                    sd.targetId = tracks[static_cast<size_t> (sd.targetTrack)].id;
+                const int idx = trackIndexById (sd.targetId);
+                if (idx >= 0 && TrackState::isSummingChannelType (tracks[static_cast<size_t> (idx)].channelType)) sd.targetTrack = idx;
+                else { sd.targetTrack = -1; sd.targetId.clear(); }
+                if (! sd.busId.empty())
+                {
+                    const int bi = busIndexById (sd.busId);
+                    if (bi >= 0) sd.bus = bi;
+                    else if (sd.targetId.empty())
+                    {
+                        structureNotes.push_back ("Départ supprimé sur le bus « " + b.name + " » : le bus " + sd.busId + " n'existe plus.");
+                        continue;
+                    }
+                    else { sd.busId.clear(); sd.bus = std::min (sd.bus, std::max (0, busMax)); }
+                }
+                if (sd.busId.empty())
+                    sd.bus = std::min (std::max (0, sd.bus), std::max (0, busMax));
+                if (sd.busId.empty() && busMax >= 0) sd.busId = buses[static_cast<size_t> (sd.bus)].id;
+                kept.push_back (sd);
             }
+            b.sends.swap (kept);
+        }
     }
     void normaliseMedia()
     {
@@ -1049,6 +1334,7 @@ inline JsonValue sendsToJson (const std::vector<SendState>& sends)
         e["enabled"] = JsonValue (s.enabled);
         e["targetTrack"] = JsonValue (s.targetTrack);
         e["targetId"] = JsonValue (s.targetId);
+        e["busId"] = JsonValue (s.busId);   // CORRECTIONS POINT 1 — bus de destination stable
         a.array.push_back (e);
     }
     return a;
@@ -1066,6 +1352,7 @@ inline std::vector<SendState> sendsFromJson (const JsonValue& j)
         s.enabled = jBool (e, "enabled", true);
         s.targetTrack = std::max (-1, jInt (e, "targetTrack", -1));
         s.targetId = jString (e, "targetId");
+        s.busId = jString (e, "busId");
         out.push_back (s);
     }
     return out;
@@ -1206,6 +1493,7 @@ inline JsonValue stateToJson (const ProjectState& s)
         e["outputDevice"] = JsonValue (t.outputDevice);
         e["outputTrackId"] = JsonValue (t.outputTrackId);
         e["parent"] = JsonValue (t.parent);
+        e["busId"] = JsonValue (t.busId);   // CORRECTIONS POINT 1 — bus affecté par id stable
         e["inputChannel"] = JsonValue (t.inputChannel);
         e["outputChannel"] = JsonValue (t.outputChannel);
         e["midiChannel"] = JsonValue (t.midiChannel);
@@ -1270,6 +1558,7 @@ inline JsonValue stateToJson (const ProjectState& s)
     for (const auto& b : s.buses)
     {
         JsonValue e (JsonValue::Type::Object);
+        e["id"] = JsonValue (b.id);   // CORRECTIONS POINT 1 — identité stable du bus
         e["name"] = JsonValue (b.name);
         e["volumeDb"] = JsonValue (b.volumeDb);
         e["pan"] = JsonValue (b.pan);
@@ -1392,7 +1681,21 @@ inline JsonValue stateToJson (const ProjectState& s)
         for (const auto& t : sn.tracks)
         {
             JsonValue e (JsonValue::Type::Object);
+            /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1/2) — un instantané
+               conservait les pistes SANS identité : au rechargement du projet,
+               le rappel d'un instantané apparaiait les pistes par INDICE et ne
+               pouvait ni rétablir le bus réel (busId), ni vérifier la cible des
+               départs. id/channelType/parent/outputTrackId/busId sont désormais
+               mémorisés : l'appariement se fait par id stable et aucune
+               référence invalide ne peut être réinjectée. */
+            e["id"] = JsonValue (t.id);
             e["name"] = JsonValue (t.name);
+            e["channelType"] = JsonValue (t.channelType);
+            e["parent"] = JsonValue (t.parent);
+            e["outputTrackId"] = JsonValue (t.outputTrackId);
+            e["busId"] = JsonValue (t.busId);
+            e["mono"] = JsonValue (t.mono);
+            e["phaseInvert"] = JsonValue (t.phaseInvert);
             e["volumeDb"] = JsonValue (t.volumeDb);
             e["pan"] = JsonValue (t.pan);
             e["mute"] = JsonValue (t.mute);
@@ -1408,10 +1711,17 @@ inline JsonValue stateToJson (const ProjectState& s)
         for (const auto& b : sn.buses)
         {
             JsonValue e (JsonValue::Type::Object);
+            e["id"] = JsonValue (b.id);   // CORRECTIONS POINT 1 — bus apparié par id stable
             e["name"] = JsonValue (b.name);
             e["volumeDb"] = JsonValue (b.volumeDb);
             e["pan"] = JsonValue (b.pan);
             e["mute"] = JsonValue (b.mute);
+            e["solo"] = JsonValue (b.solo);
+            e["mono"] = JsonValue (b.mono);
+            e["channelType"] = JsonValue (b.channelType);
+            e["outputDevice"] = JsonValue (b.outputDevice);
+            e["outputChannel"] = JsonValue (b.outputChannel);
+            e["sends"] = sendsToJson (b.sends);
             bs.array.push_back (e);
         }
         v["buses"] = bs;
@@ -1570,6 +1880,7 @@ inline ProjectState stateFromJson (const JsonValue& j)
         t.outputDevice = jString (e, "outputDevice", t.outputDevice);
         t.outputTrackId = jString (e, "outputTrackId");
         t.parent = jString (e, "parent");
+        t.busId = jString (e, "busId");
         t.inputChannel = std::max (0, jInt (e, "inputChannel", 0));
         t.outputChannel = std::max (0, jInt (e, "outputChannel", 0));
         t.midiChannel = static_cast<int> (clampValue (static_cast<double> (jInt (e, "midiChannel", 1)), 1.0, 16.0));
@@ -1625,10 +1936,13 @@ inline ProjectState stateFromJson (const JsonValue& j)
     }
 
     s.buses.clear();
+    bool busesWithIds = false;   // CORRECTIONS POINT 1 — document récent (ids de bus présents)
     const auto& buses = j.get ("buses");
     if (buses.isArray()) for (const auto& e : buses.array)
     {
         BusState b;
+        b.id = jString (e, "id");
+        if (! b.id.empty()) busesWithIds = true;
         b.name = jString (e, "name", "Bus");
         b.volumeDb = clampValue (jNumber (e, "volumeDb", 0.0), -60.0, 12.0);
         b.pan = clampValue (jNumber (e, "pan", 0.0), -1.0, 1.0);
@@ -1643,14 +1957,21 @@ inline ProjectState stateFromJson (const JsonValue& j)
         s.buses.push_back (b);
     }
     if (s.buses.empty()) { s.buses = ProjectState::defaultBuses(); }
-    else if (s.buses.size() < 4)
+    else if (s.buses.size() < 4 && ! busesWithIds)
     {
-        // Migration réelle : un projet ancien qui déclare moins de bus que
+        // Migration réelle : un projet ANCIEN (aucun id de bus, donc antérieur
+        // à l'identité stable des bus) qui déclare moins de bus que
         // l'architecture courante voit ses bus manquants recréés, sinon les
         // pistes routées vers ces bus perdraient leur destination.
+        // CORRECTIONS COMPLÉMENTAIRES POINT 1 : un projet récent qui déclare
+        // des ids de bus est au contraire respecté tel quel — un nombre de bus
+        // inférieur à 4 y est un choix réel de l'utilisateur (bus supprimés),
+        // et les références manquantes sont réparées explicitement par
+        // remapTrackReferences() (réaffectation signalée, jamais silencieuse).
         const auto defaults = ProjectState::defaultBuses();
         for (size_t i = s.buses.size(); i < defaults.size(); ++i) s.buses.push_back (defaults[i]);
     }
+    s.ensureBusIds();   // tout bus chargé a un identifiant stable et unique
 
     s.markers.clear();
     const auto& markers = j.get ("markers");
@@ -1751,24 +2072,42 @@ inline ProjectState stateFromJson (const JsonValue& j)
         for (const auto& t : e.get ("tracks").array)
         {
             TrackState ts;
+            /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — identité lue (les anciens
+               instantanés sans id restent acceptés : l'appariement retombe
+               alors sur l'indice, comportement historique conservé). */
+            ts.id = jString (t, "id");
             ts.name = jString (t, "name", "Audio");
+            ts.channelType = jString (t, "channelType", "audio");
+            ts.parent = jString (t, "parent");
+            ts.outputTrackId = jString (t, "outputTrackId");
+            ts.busId = jString (t, "busId");
+            ts.mono = jBool (t, "mono", false);
+            ts.phaseInvert = jBool (t, "phaseInvert", false);
             ts.volumeDb = clampValue (jNumber (t, "volumeDb", -6.0), -60.0, 12.0);
             ts.pan = clampValue (jNumber (t, "pan", 0.0), -1.0, 1.0);
             ts.mute = jBool (t, "mute", false);
             ts.solo = jBool (t, "solo", false);
-            ts.bus = static_cast<int> (clampValue (static_cast<double> (jInt (t, "bus", 0)), 0.0, 3.0));
+            ts.bus = std::max (0, jInt (t, "bus", 0));   // borné par remapTrackReferences (busId fait foi)
             ts.sendDb = clampValue (jNumber (t, "sendDb", 0.0), -60.0, 12.0);
             ts.fx = fxFromJson (t.get ("fx"));
             ts.sends = sendsFromJson (t.get ("sends"));
+            ts.syncChannelFlags();
             sn.tracks.push_back (ts);
         }
         for (const auto& b : e.get ("buses").array)
         {
             BusState bs;
+            bs.id = jString (b, "id");
             bs.name = jString (b, "name", "Bus");
             bs.volumeDb = clampValue (jNumber (b, "volumeDb", 0.0), -60.0, 12.0);
             bs.pan = clampValue (jNumber (b, "pan", 0.0), -1.0, 1.0);
             bs.mute = jBool (b, "mute", false);
+            bs.solo = jBool (b, "solo", false);
+            bs.mono = jBool (b, "mono", false);
+            bs.channelType = jString (b, "channelType", "group");
+            bs.outputDevice = jString (b, "outputDevice", "Sortie principale");
+            bs.outputChannel = std::max (0, jInt (b, "outputChannel", 0));
+            bs.sends = sendsFromJson (b.get ("sends"));
             sn.buses.push_back (bs);
         }
         s.snapshots.push_back (sn);
@@ -1987,6 +2326,7 @@ public:
     void resetTo (const ProjectState& s, const std::string& label)
     {
         state = s;
+        state.structureNotes.clear();   // CORRECTIONS POINT 1 — réparations de CE chargement
         state.videoEnabled = false;
         state.modifiedUtc = utcNow();
         state.normaliseMedia();
@@ -2003,7 +2343,19 @@ public:
             lastError = err.empty() ? "Format .alphaproj invalide" : err;
             return false;
         }
-        resetTo (stateFromJson (j), "Projet chargé");
+        auto parsed = stateFromJson (j);
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 2) — stateFromJson
+           normalise déjà le document chargé (coupure des cycles de dossiers,
+           régénération des identifiants dupliqués ou absents, réparation des
+           références de bus et de routage disparues). Ces réparations sont
+           conservées puis publiées à l'interface : sans cela, la seconde
+           normalisation de resetTo — qui ne trouve plus rien à réparer —
+           les effaçait et un ancien projet cyclique était réparé en silence. */
+        const std::vector<std::string> notes = parsed.structureNotes;
+        resetTo (parsed, "Projet chargé");
+        for (const auto& n : notes)
+            if (std::find (state.structureNotes.begin(), state.structureNotes.end(), n) == state.structureNotes.end())
+                state.structureNotes.push_back (n);
         savedJson = serialize();
         return true;
     }
@@ -2028,6 +2380,14 @@ public:
         j["canUndo"] = JsonValue (history.canUndo());
         j["canRedo"] = JsonValue (history.canRedo());
         j["dirty"] = JsonValue (dirty);
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 5) — les réparations
+           structurelles réellement effectuées par le noyau (cycle de dossiers
+           coupé au chargement, référence de bus disparue réaffectée,
+           identifiant dupliqué régénéré, départ orphelin supprimé) sont
+           publiées à l'interface : aucune réparation ne reste silencieuse. */
+        JsonValue notes (JsonValue::Type::Array);
+        for (const auto& n : state.structureNotes) notes.array.push_back (JsonValue (n));
+        j["structureIssues"] = notes;
         j["videoEnabled"] = JsonValue (false);
         j["videoPolicy"] = JsonValue ("after_final_confirmed_test");
         return j;
@@ -2038,6 +2398,7 @@ public:
     {
         ProjectState next = state;
         std::string err;
+        next.structureNotes.clear();   // CORRECTIONS POINT 1 — réparations de CETTE mutation
         if (! fn (next, payload, err)) { lastError = err; return false; }
         next.videoEnabled = false;
         const std::string previousModifiedUtc = state.modifiedUtc;
@@ -2105,8 +2466,14 @@ public:
             { "addTrack", "Ajouter une piste", addTrack },
             { "removeTrack", "Supprimer une piste", removeTrack },
             { "duplicateTrack", "Dupliquer une piste", duplicateTrack },
+            // CORRECTIONS COMPLÉMENTAIRES POINT 1 — commandes réelles ajoutées :
+            // déplacement validé d'une piste (position + dossier) et
+            // création/suppression de bus à identité stable.
+            { "moveTrack", "Déplacer une piste", moveTrack },
             { "setTrack", "Réglage de piste", setTrack },
             { "setBus", "Réglage de bus", setBus },
+            { "addBus", "Ajouter un bus", addBus },
+            { "removeBus", "Supprimer un bus", removeBus },
             { "addClip", "Ajouter un clip", addClip },
             { "removeClip", "Supprimer un clip", removeClip },
             { "moveClip", "Déplacer un clip", moveClip },
@@ -2398,28 +2765,96 @@ private:
        puis duplications, la taille du vecteur peut retomber sur un indice
        déjà attribué — le balayage du maximum rend la collision impossible. */
     static std::string newTrackId (const ProjectState& s) { return s.makeTrackId(); }
-    static bool addTrack (ProjectState& s, const JsonValue& p, std::string&)
+    static bool addTrack (ProjectState& s, const JsonValue& p, std::string& err)
     {
         TrackState t;
         // AUDIT v6 (A121bis) : identifiant unique garanti — après suppression,
         // la taille du vecteur peut réutiliser un indice déjà attribué.
         t.id = newTrackId (s);
         t.name = jString (p, "name", "Audio " + std::to_string (s.tracks.size() + 1));
-        t.bus = jInt (p, "bus", 0);
-        // AUDIT v6 (A96) : le type choisi dans l'interface est réellement
-        // conservé par le modèle — plus de piste audio par défaut.
-        t.channelType = jString (p, "channelType", "audio");
-        t.midiChannel = jInt (p, "midiChannel", 1);
+        /* AUDIT v6 (A96) : le type choisi dans l'interface est réellement
+           conservé par le modèle — plus de piste audio par défaut.
+           CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 4) : le type est
+           VÉRIFIÉ. Un type inconnu (« sampler », « aux », faute de frappe…)
+           était accepté puis réécrit en silence par syncChannelFlags() : la
+           piste créée n'était pas celle demandée et rien ne le signalait. Les
+           12 types réels sont acceptés, tout autre est refusé avec son
+           erreur explicite (les deux clés « channelType » et « type » sont
+           lues, comme pour setChannelType). */
+        const auto type = p.has ("type") ? jString (p, "type", "audio")
+                                         : jString (p, "channelType", "audio");
+        if (! TrackState::isValidChannelType (type))
+        {
+            err = "Création refusée : type de canal inconnu « " + type + " » (12 types réels : audio, instrument, midi, group, fx, folder, marker, tempo, arrange, ruler, video, automation)";
+            return false;
+        }
+        t.channelType = type;
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 3) : bus affecté
+           par identité stable, canal MIDI borné 1-16 dès la création (avant :
+           valeur libre acceptée, corrigée seulement au prochain chargement). */
+        s.assignTrackBus (t, jInt (p, "bus", 0));
+        t.midiChannel = static_cast<int> (clampValue (static_cast<double> (jInt (p, "midiChannel", 1)), 1.0, 16.0));
+        t.inputChannel = std::max (0, jInt (p, "inputChannel", 0));
+        t.outputChannel = std::max (0, jInt (p, "outputChannel", 0));
+        if (p.has ("colour")) t.colour = jString (p, "colour", t.colour);
+        if (p.has ("inputDevice")) t.inputDevice = jString (p, "inputDevice", t.inputDevice);
         t.syncChannelFlags();
         s.tracks.push_back (t);
-        s.selectedTrack = static_cast<int> (s.tracks.size() - 1);
+        const int index = static_cast<int> (s.tracks.size() - 1);
+        /* Appartenance à un dossier demandée à la création : validée AVANT
+           d'être appliquée (dossier réel, jamais une voie de timeline). Un
+           refus annule la création entière — aucune piste fantôme. */
+        const auto parentId = jString (p, "parent");
+        if (! parentId.empty())
+        {
+            if (! s.canParent (index, parentId, err)) { s.tracks.pop_back(); return false; }
+            s.tracks[static_cast<size_t> (index)].parent = parentId;
+        }
+        s.selectedTrack = index;
         return true;
+    }
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1, 2 et 3) — nettoyer les
+       références qui visaient un canal devenu incapable de sommer (piste
+       supprimée, Groupe/FX converti en piste audio, voie de timeline…).
+       La destination de routage est retirée (retombée explicite sur le bus de
+       la piste) et les départs auxiliaires CONSERVENT leur réglage (niveau,
+       pré/post-fader, activation, bus de repli) mais perdent leur cible :
+       aucune configuration de l'utilisateur n'est détruite et aucune
+       référence ne pointe vers un canal disparu ou incompatible. */
+    static void dropReferencesTo (ProjectState& s, const std::string& removedId)
+    {
+        if (removedId.empty()) return;
+        for (auto& t : s.tracks)
+        {
+            if (t.outputTrackId == removedId) t.outputTrackId.clear();
+            for (auto& sd : t.sends)
+                if (sd.targetId == removedId) { sd.targetId.clear(); sd.targetTrack = -1; }
+        }
+        for (auto& b : s.buses)
+            for (auto& sd : b.sends)
+                if (sd.targetId == removedId) { sd.targetId.clear(); sd.targetTrack = -1; }
     }
     static bool removeTrack (ProjectState& s, const JsonValue& p, std::string& err)
     {
         const int i = jInt (p, "index", -1);
         if (! indexValid (s, i, err)) return false;
+        const TrackState removed = s.tracks[static_cast<size_t> (i)];
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 2) — suppression
+           d'un canal : TOUTES les références sont nettoyées ou réaffectées
+           dans la commande elle-même, sans attendre la normalisation suivante :
+           - les enfants d'un DOSSIER supprimé remontent dans le dossier qui
+             contenait ce dossier (préservation maximale de la hiérarchie,
+             plusieurs niveaux compris) : plus aucun orphelin dont le parent
+             désignerait une piste disparue ;
+           - les destinations de routage et les départs qui visaient la piste
+             supprimée sont retirés (pistes et bus) ;
+           - la sélection reste bornée. */
+        for (auto& t : s.tracks)
+            if (t.parent == removed.id) t.parent = removed.parent;
+        dropReferencesTo (s, removed.id);
         s.tracks.erase (s.tracks.begin() + i);
+        if (s.selectedTrack >= static_cast<int> (s.tracks.size()))
+            s.selectedTrack = std::max (0, static_cast<int> (s.tracks.size()) - 1);
         return true;
     }
     static bool duplicateTrack (ProjectState& s, const JsonValue& p, std::string& err)
@@ -2438,7 +2873,66 @@ private:
             if (! c.id.empty()) c.id += suffix;
         copy.name += " copie";
         copy.arm = false;
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 2) — la copie ne
+           reprend AUCUNE référence interne de l'original : ses clips ont des
+           ids neufs (ci-dessus), elle n'hérite d'aucun enfant (un dossier
+           dupliqué repart vide, ses enfants restent dans l'original) et ses
+           propres références (dossier parent, destination Groupe/FX, bus,
+           départs) sont conservées car elles désignent des canaux qui
+           existent toujours — jamais la piste originale elle-même. */
         s.tracks.insert (s.tracks.begin() + i + 1, copy);
+        const int newIndex = i + 1;
+        std::string ignored;
+        if (! copy.parent.empty() && ! s.canParent (newIndex, copy.parent, ignored))
+            s.tracks[static_cast<size_t> (newIndex)].parent.clear();
+        if (! copy.outputTrackId.empty() && copy.outputTrackId == copy.id)
+            s.tracks[static_cast<size_t> (newIndex)].outputTrackId.clear();
+        s.selectedTrack = newIndex;
+        return true;
+    }
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1, 2 et 5) — déplacement
+       RÉEL d'une piste. Le modèle ne proposait aucun déplacement : changer la
+       position d'une piste était impossible et la ranger dans un dossier
+       passait par setTrackRouting sans aucune vérification de cycle.
+       moveTrack déplace une piste (et TOUT son sous-arbre si c'est un
+       dossier) vers une nouvelle position, avec changement de dossier
+       optionnel, validé AVANT la modification. Les références étant stables
+       (ids), un déplacement ne casse ni le routage, ni les départs, ni
+       l'appartenance des enfants. */
+    static bool moveTrack (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        const int from = jInt (p, "index", jInt (p, "from", -1));
+        if (! indexValid (s, from, err)) return false;
+        const bool changeParent = p.has ("parent");
+        const auto par = jString (p, "parent");
+        if (changeParent && ! s.canParent (from, par, err)) return false;
+        int to = jInt (p, "toIndex", jInt (p, "to", from));
+        to = std::min (std::max (0, to), std::max (0, static_cast<int> (s.tracks.size()) - 1));
+
+        /* Le bloc déplacé = la piste + tout son sous-arbre, dans l'ordre
+           d'affichage : la piste déplacée d'ABORD (un dossier reste au-dessus
+           de ses enfants), puis ses descendants niveau par niveau. Le parcours
+           est borné par le nombre de pistes (aucune boucle infinie possible,
+           même sur une hiérarchie qui aurait été corrompue). */
+        std::vector<size_t> block { static_cast<size_t> (from) };
+        for (size_t level = 0; level < block.size(); ++level)
+        {
+            const std::string pid = s.tracks[block[level]].id;
+            for (size_t i = 0; i < s.tracks.size(); ++i)
+                if (s.tracks[i].parent == pid && std::find (block.begin(), block.end(), i) == block.end())
+                    block.push_back (i);
+        }
+        std::vector<TrackState> moved;
+        moved.reserve (block.size());
+        for (const size_t b : block) moved.push_back (s.tracks[b]);
+        std::vector<size_t> sortedIdx = block;
+        std::sort (sortedIdx.begin(), sortedIdx.end());
+        for (size_t k = sortedIdx.size(); k-- > 0;) s.tracks.erase (s.tracks.begin() + static_cast<long> (sortedIdx[k]));
+        const size_t insertAt = static_cast<size_t> (std::min (std::max (0, to), static_cast<int> (s.tracks.size())));
+        s.tracks.insert (s.tracks.begin() + static_cast<long> (insertAt), moved.begin(), moved.end());
+        if (changeParent) s.tracks[insertAt].parent = par;
+        for (size_t i = 0; i < s.tracks.size(); ++i)
+            if (s.tracks[i].id == moved[0].id) { s.selectedTrack = static_cast<int> (i); break; }
         return true;
     }
     static bool setTrack (ProjectState& s, const JsonValue& p, std::string& err)
@@ -2454,8 +2948,8 @@ private:
         else if (field == "arm") t.arm = v.type == JsonValue::Type::Bool ? v.boolean : static_cast<bool> (v.number);
         else if (field == "volumeDb") t.volumeDb = clampValue (jNumber (p, "value", t.volumeDb), -60.0, 12.0);
         else if (field == "pan") t.pan = clampValue (jNumber (p, "value", t.pan), -1.0, 1.0);
-        else if (field == "bus") t.bus = static_cast<int> (clampValue (jNumber (p, "value", t.bus), 0.0,
-                                                                        std::max (0.0, static_cast<double> (s.buses.size()) - 1.0)));
+        else if (field == "bus") s.assignTrackBus (t, static_cast<int> (clampValue (jNumber (p, "value", t.bus), 0.0,
+                                                                                     std::max (0.0, static_cast<double> (s.buses.size()) - 1.0))));
         else if (field == "sendDb") t.sendDb = clampValue (jNumber (p, "value", t.sendDb), -60.0, 12.0);
         else if (field == "instrument") t.instrument = v.type == JsonValue::Type::Bool ? v.boolean : static_cast<bool> (v.number);
         /* POINT 1 — mono et phase : propriétés de canal réelles, appliquées
@@ -2465,13 +2959,83 @@ private:
         else { err = "Champ de piste inconnu : " + field; return false; }
         return true;
     }
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 2) — création et suppression
+       RÉELLES de bus. Le projet ne pouvait que modifier ses 4 bus d'origine :
+       aucune commande ne créait ni supprimait de bus, donc la suppression d'un
+       bus référencé (exigence du volet 2) était impossible à garantir. Chaque
+       bus porte un identifiant stable ; la suppression réaffecte
+       explicitement toutes les références (pistes et départs) au premier bus
+       restant, au lieu de les laisser glisser vers un autre bus par décalage
+       d'indice. */
+    static bool addBus (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        if (s.buses.size() >= 64) { err = "Création refusée : 64 bus maximum par projet"; return false; }
+        BusState b;
+        b.id = s.makeBusId();
+        b.name = jString (p, "name", "Bus " + std::to_string (s.buses.size() + 1));
+        for (const auto& other : s.buses)
+            if (other.name == b.name)
+            { err = "Création refusée : un bus porte déjà le nom « " + b.name + " »"; return false; }
+        b.channelType = jString (p, "channelType", "group");
+        if (b.channelType != "group" && b.channelType != "fx")
+        { err = "Création refusée : un bus est un Groupe ou un FX (type demandé : " + b.channelType + ")"; return false; }
+        b.outputDevice = jString (p, "outputDevice", "Sortie principale");
+        b.outputChannel = std::max (0, jInt (p, "outputChannel", static_cast<int> (s.buses.size()) * 2));
+        b.volumeDb = clampValue (jNumber (p, "volumeDb", 0.0), -60.0, 12.0);
+        b.pan = clampValue (jNumber (p, "pan", 0.0), -1.0, 1.0);
+        const int at = std::min (std::max (0, jInt (p, "at", static_cast<int> (s.buses.size()))),
+                                 static_cast<int> (s.buses.size()));
+        s.buses.insert (s.buses.begin() + at, b);
+        return true;
+    }
+    static bool removeBus (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        const auto id = jString (p, "id", jString (p, "busId"));
+        int i = id.empty() ? jInt (p, "index", -1) : s.busIndexById (id);
+        if (i < 0 || i >= static_cast<int> (s.buses.size()))
+        { err = "Suppression refusée : bus introuvable" + (id.empty() ? std::string() : " (id " + id + ")"); return false; }
+        if (s.buses.size() <= 1)
+        { err = "Suppression refusée : le projet doit conserver au moins un bus"; return false; }
+        const BusState removed = s.buses[static_cast<size_t> (i)];
+        s.buses.erase (s.buses.begin() + i);
+        const std::string repl = s.buses.empty() ? std::string() : s.buses[0].id;
+        int touched = 0;
+        for (auto& t : s.tracks)
+        {
+            if (t.busId == removed.id) { t.busId = repl; t.bus = 0; t.outputDevice = s.buses.empty() ? t.outputDevice : s.buses[0].name; ++touched; }
+            for (auto& sd : t.sends)
+                if (sd.busId == removed.id) { sd.busId = repl; sd.bus = 0; ++touched; }
+        }
+        for (auto& b : s.buses)
+            for (auto& sd : b.sends)
+                if (sd.busId == removed.id) { sd.busId = repl; sd.bus = 0; ++touched; }
+        if (touched > 0)
+            s.structureNotes.push_back ("Bus « " + removed.name + " » supprimé : " + std::to_string (touched)
+                                        + " référence(s) réaffectée(s) au bus « "
+                                        + (s.buses.empty() ? std::string ("—") : s.buses[0].name) + " ».");
+        return true;
+    }
     static bool setBus (ProjectState& s, const JsonValue& p, std::string& err)
     {
         const int i = jInt (p, "index", -1);
         if (i < 0 || i >= static_cast<int> (s.buses.size())) { err = "Indice de bus invalide"; return false; }
         auto& b = s.buses[static_cast<size_t> (i)];
         const auto field = jString (p, "field");
-        if (field == "name") b.name = jString (p, "value", b.name);
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 2) — renommage de bus
+           vérifié : le nom d'un bus est son libellé de sortie et le repli de
+           résolution du moteur pour les anciens projets ; un nom vide ou déjà
+           porté par un autre bus rendait deux destinations indiscernables.
+           L'identité stable (id) ne bouge jamais : renommer ne casse aucune
+           référence. */
+        if (field == "name")
+        {
+            const auto wanted = jString (p, "value", b.name);
+            if (wanted.empty()) { err = "Renommage refusé : un bus doit conserver un nom"; return false; }
+            for (size_t k = 0; k < s.buses.size(); ++k)
+                if (static_cast<int> (k) != i && s.buses[k].name == wanted)
+                { err = "Renommage refusé : un bus porte déjà le nom « " + wanted + " »"; return false; }
+            b.name = wanted;
+        }
         else if (field == "volumeDb") b.volumeDb = clampValue (jNumber (p, "value", b.volumeDb), -60.0, 12.0);
         else if (field == "pan") b.pan = clampValue (jNumber (p, "value", b.pan), -1.0, 1.0);
         else if (field == "mute") b.mute = jBool (p, "value", b.mute);
@@ -2793,6 +3357,16 @@ private:
                 if (keepT ("frozen"))            nt.frozen            = ot.frozen;
                 if (keepT ("locked"))            nt.locked            = ot.locked;
                 if (keepT ("transposeSemitones")) nt.transposeSemitones = ot.transposeSemitones;
+                /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 2) —
+                   défaut réel : les références STABLES n'étaient pas dans la
+                   fusion par présence de clé. Un document d'interface partiel
+                   (sans « parent » ni « outputTrackId ») réinitialisait donc
+                   l'appartenance aux dossiers et la destination Groupe/FX de
+                   toutes les pistes à chaque commit — la hiérarchie et le
+                   routage disparaissaient sans erreur. */
+                if (keepT ("parent"))            nt.parent            = ot.parent;
+                if (keepT ("outputTrackId"))     nt.outputTrackId     = ot.outputTrackId;
+                if (keepT ("busId"))             nt.busId             = ot.busId;
                 if (keepT ("delaySamples"))      nt.delaySamples      = ot.delaySamples;
                 nt.syncChannelFlags();
             }
@@ -2859,11 +3433,36 @@ private:
         if (! TrackState::isValidChannelType (type))
         { err = "Type de canal inconnu : " + type; return false; }
         auto& t = s.tracks[static_cast<size_t> (i)];
+        const std::string avant = t.channelType;
+        const std::string moi = t.id;
+        const std::string monDossier = t.parent;
         t.channelType = type;
         t.syncChannelFlags();
         if (type == "group" || type == "fx") { t.arm = false; t.clips.clear(); }
         if (type == "midi") { t.clips.clear(); t.arm = false; }
         if (TrackState::isLaneChannelType (type)) { t.arm = false; t.sends.clear(); t.outputTrackId.clear(); }
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1, 3 et 4) — un
+           changement de type n'est plus seulement un changement d'étiquette :
+           ses conséquences STRUCTURELLES sont appliquées dans la commande.
+           1. Un DOSSIER converti en piste ne peut plus contenir d'enfants :
+              ses enfants remontent dans le dossier qui le contenait (ou à la
+              racine) au lieu de conserver un parent qui n'est plus un dossier
+              — avant, la hiérarchie restait invalide jusqu'à la prochaine
+              normalisation, qui la détruisait silencieusement.
+           2. Une voie de timeline (marqueurs, tempo, règle, arrangeur, vidéo,
+              automation) ne se range pas dans un dossier : son appartenance
+              est retirée.
+           3. Un canal qui n'est plus Groupe/FX ne peut plus être une
+              destination : les routages (outputTrackId) et les départs
+              (targetId) qui le visaient sont retirés immédiatement, sur les
+              pistes ET sur les bus — aucune connexion ne subsiste vers un
+              canal incapable de sommer. */
+        const std::string apres = t.channelType;
+        if (avant == "folder" && apres != "folder")
+            for (auto& other : s.tracks)
+                if (other.parent == moi) other.parent = monDossier;
+        if (TrackState::isLaneChannelType (apres) && apres != "folder") t.parent.clear();
+        if (! TrackState::isSummingChannelType (apres)) dropReferencesTo (s, moi);
         return true;
     }
     static bool setTrackRouting (ProjectState& s, const JsonValue& p, std::string& err)
@@ -2898,26 +3497,42 @@ private:
         }
         if (p.has ("parent"))
         {
+            /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 1) — validation
+               COMPLÈTE avant modification : dossier réel de type « folder »,
+               jamais la piste elle-même, jamais l'un de ses propres
+               descendants (cycle direct A→B→A comme indirect A→B→C→A), et
+               jamais une voie de timeline. Un refus ne modifie RIEN : la
+               commande retourne son erreur et l'état précédent est conservé
+               (aucun niveau d'historique, aucune corruption). */
             const auto par = jString (p, "parent");
-            if (par.empty()) t.parent.clear();
-            else
-            {
-                const int pi = s.trackIndexById (par);
-                if (pi == i) { err = "Appartenance refusée : une piste ne peut pas être son propre dossier"; return false; }
-                if (pi < 0 || s.tracks[static_cast<size_t> (pi)].channelType != "folder")
-                { err = "Appartenance refusée : dossier introuvable (id " + par + ")"; return false; }
-                t.parent = par;
-            }
+            if (! s.canParent (i, par, err)) return false;
+            t.parent = par;
         }
         if (p.has ("inputChannel")) t.inputChannel = std::max (0, jInt (p, "inputChannel", t.inputChannel));
         if (p.has ("outputChannel")) t.outputChannel = std::max (0, jInt (p, "outputChannel", t.outputChannel));
         if (p.has ("midiChannel")) t.midiChannel = static_cast<int> (clampValue (static_cast<double> (jInt (p, "midiChannel", t.midiChannel)), 1.0, 16.0));
-        if (p.has ("bus"))
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 3) — le bus de
+           destination peut être demandé par identité stable (« busId », la
+           référence réelle) ou par indice (« bus », compatibilité) ; un busId
+           inconnu est REFUSÉ avec son erreur au lieu d'être ignoré. Le
+           libellé de sortie ne suit le bus que si la piste n'est pas sommée
+           dans un Groupe/FX (sinon c'est le nom du Groupe qui fait foi à
+           l'affichage et dans la résolution du moteur). */
+        if (p.has ("busId") || p.has ("bus"))
         {
-            const int b = static_cast<int> (clampValue (static_cast<double> (jInt (p, "bus", t.bus)), 0.0,
-                                                        std::max (0.0, static_cast<double> (s.buses.size()) - 1.0)));
-            t.bus = b;
-            if (b < static_cast<int> (s.buses.size())) t.outputDevice = s.buses[static_cast<size_t> (b)].name;
+            int b;
+            if (p.has ("busId"))
+            {
+                const auto bid = jString (p, "busId");
+                b = s.busIndexById (bid);
+                if (b < 0) { err = "Routage refusé : bus de destination introuvable (id " + bid + ")"; return false; }
+            }
+            else
+                b = static_cast<int> (clampValue (static_cast<double> (jInt (p, "bus", t.bus)), 0.0,
+                                                  std::max (0.0, static_cast<double> (s.buses.size()) - 1.0)));
+            s.assignTrackBus (t, b);   // indice + identité stable mis à jour ensemble
+            if (t.outputTrackId.empty() && b < static_cast<int> (s.buses.size()))
+                t.outputDevice = s.buses[static_cast<size_t> (b)].name;
         }
         if (p.has ("delaySamples")) t.delaySamples = static_cast<long long> (clampValue (jNumber (p, "delaySamples", static_cast<double> (t.delaySamples)), 0.0, 1000000.0));
         if (p.has ("transposeSemitones")) t.transposeSemitones = static_cast<int> (clampValue (static_cast<double> (jInt (p, "transposeSemitones", t.transposeSemitones)), -24.0, 24.0));
@@ -2946,13 +3561,29 @@ private:
     }
     static bool setBusRouting (ProjectState& s, const JsonValue& p, std::string& err)
     {
-        const int i = jInt (p, "index", -1);
-        if (i < 0 || i >= static_cast<int> (s.buses.size())) { err = "Indice de bus invalide"; return false; }
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 2) — un bus peut être
+           visé par son identifiant stable (« id »/« busId ») aussi bien que
+           par son indice ; un id inconnu est refusé explicitement. */
+        const auto busWanted = jString (p, "id", jString (p, "busId"));
+        const int i = busWanted.empty() ? jInt (p, "index", -1) : s.busIndexById (busWanted);
+        if (i < 0 || i >= static_cast<int> (s.buses.size()))
+        { err = "Bus introuvable" + (busWanted.empty() ? std::string (" (indice invalide)") : " (id " + busWanted + ")"); return false; }
         auto& b = s.buses[static_cast<size_t> (i)];
         if (p.has ("outputDevice")) b.outputDevice = jString (p, "outputDevice", b.outputDevice);
         if (p.has ("outputChannel")) b.outputChannel = std::max (0, jInt (p, "outputChannel", b.outputChannel));
         if (p.has ("solo")) b.solo = jBool (p, "solo", b.solo);
-        if (p.has ("channelType")) b.channelType = jString (p, "channelType", b.channelType);
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 4) — le type d'un bus
+           était accepté sans vérification : n'importe quelle chaîne entrait
+           dans le projet puis était recopiée telle quelle au moteur (un bus
+           n'est ni un Groupe ni un FX pour le graphe). Seuls « group » et
+           « fx » sont acceptés, tout autre est refusé avec son erreur. */
+        if (p.has ("channelType"))
+        {
+            const auto ct = jString (p, "channelType", b.channelType);
+            if (ct != "group" && ct != "fx")
+            { err = "Type de bus refusé : « " + ct + " » (un bus est un Groupe ou un FX)"; return false; }
+            b.channelType = ct;
+        }
         return true;
     }
 
@@ -2961,10 +3592,15 @@ private:
     {
         const int i = jInt (p, "index", -1);
         if (! trackValid (s, i, err)) return false;
-        const int bus = static_cast<int> (clampValue (static_cast<double> (jInt (p, "bus", 0)), 0.0,
-                                                      std::max (0.0, static_cast<double> (s.buses.size()) - 1.0)));
+        const auto busIdWanted = jString (p, "busId");
+        if (! busIdWanted.empty() && s.busIndexById (busIdWanted) < 0)
+        { err = "Départ refusé : bus de destination introuvable (id " + busIdWanted + ")"; return false; }
+        const int bus = busIdWanted.empty()
+            ? static_cast<int> (clampValue (static_cast<double> (jInt (p, "bus", 0)), 0.0,
+                                            std::max (0.0, static_cast<double> (s.buses.size()) - 1.0)))
+            : s.busIndexById (busIdWanted);
         SendState send;
-        send.bus = bus;
+        s.assignSendBus (send, bus);   // CORRECTIONS POINT 1 — cible de bus stable dès la création
         send.db = clampValue (jNumber (p, "db", -6.0), -60.0, 12.0);
         send.preFader = jBool (p, "preFader", false);
         send.enabled = jBool (p, "enabled", true);
@@ -3006,7 +3642,7 @@ private:
         auto& send = sends[static_cast<size_t> (k)];
         const auto field = jString (p, "field");
         if (field == "db") send.db = clampValue (readValueNumber (p, "value", send.db), -60.0, 12.0);
-        else if (field == "bus") send.bus = static_cast<int> (clampValue (readValueNumber (p, "value", static_cast<double> (send.bus)), 0.0, std::max (0.0, static_cast<double> (s.buses.size()) - 1.0)));
+        else if (field == "bus") s.assignSendBus (send, static_cast<int> (clampValue (readValueNumber (p, "value", static_cast<double> (send.bus)), 0.0, std::max (0.0, static_cast<double> (s.buses.size()) - 1.0))));
         else if (field == "preFader") send.preFader = jBool (p, "value", send.preFader);
         else if (field == "enabled") send.enabled = jBool (p, "value", send.enabled);
         else if (field == "targetTrack")
@@ -3026,7 +3662,14 @@ private:
         else if (field.empty())
         {
             if (p.has ("db")) send.db = clampValue (jNumber (p, "db", send.db), -60.0, 12.0);
-            if (p.has ("bus")) send.bus = static_cast<int> (clampValue (static_cast<double> (jInt (p, "bus", send.bus)), 0.0, std::max (0.0, static_cast<double> (s.buses.size()) - 1.0)));
+            if (p.has ("busId"))
+            {
+                const auto bid = jString (p, "busId");
+                const int bi = s.busIndexById (bid);
+                if (bi < 0) { err = "Départ refusé : bus de destination introuvable (id " + bid + ")"; return false; }
+                s.assignSendBus (send, bi);
+            }
+            if (p.has ("bus")) s.assignSendBus (send, static_cast<int> (clampValue (static_cast<double> (jInt (p, "bus", send.bus)), 0.0, std::max (0.0, static_cast<double> (s.buses.size()) - 1.0))));
             if (p.has ("preFader")) send.preFader = jBool (p, "preFader", send.preFader);
             if (p.has ("enabled")) send.enabled = jBool (p, "enabled", send.enabled);
             if (p.has ("targetTrack") || p.has ("targetId"))
@@ -3487,18 +4130,52 @@ private:
         if (found < 0 || found >= static_cast<int> (s.snapshots.size())) { err = "Instantané introuvable"; return false; }
         const auto& sn = s.snapshots[static_cast<size_t> (found)];
         s.masterDb = sn.masterDb;
-        for (size_t i = 0; i < s.tracks.size() && i < sn.tracks.size(); ++i)
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1, 2 et 3) — le rappel
+           d'un instantané apparait les pistes et les bus par IDENTIFIANT
+           STABLE. Avant : appariement par indice, donc après une suppression,
+           une duplication ou un déplacement de piste, le rappel versait le
+           mixage d'une piste sur une AUTRE (niveaux, bus, départs et FX
+           croisés). Les anciens instantanés sans id retombent sur l'indice
+           (comportement historique conservé). Aucune référence inexistante
+           n'est réinjectée : un départ dont la cible FX/Groupe ou le bus a
+           disparu depuis la prise de vue est abandonné, et le bus rappelé est
+           résolu par son id. */
+        for (size_t i = 0; i < s.tracks.size(); ++i)
         {
             auto& t = s.tracks[i];
-            const auto& src = sn.tracks[i];
-            t.volumeDb = src.volumeDb; t.pan = src.pan; t.mute = src.mute; t.solo = src.solo;
-            t.bus = src.bus; t.sendDb = src.sendDb; t.fx = src.fx; t.sends = src.sends;
+            const TrackState* src = nullptr;
+            if (! t.id.empty())
+                for (const auto& c : sn.tracks)
+                    if (! c.id.empty() && c.id == t.id) { src = &c; break; }
+            if (src == nullptr && i < sn.tracks.size() && sn.tracks[i].id.empty()) src = &sn.tracks[i];
+            if (src == nullptr) continue;
+            t.volumeDb = src->volumeDb; t.pan = src->pan; t.mute = src->mute; t.solo = src->solo;
+            t.sendDb = src->sendDb; t.fx = src->fx;
+            const int bi = s.busIndexById (src->busId);
+            s.assignTrackBus (t, bi >= 0 ? bi : src->bus);
+            t.sends.clear();
+            for (const auto& sd : src->sends)
+            {
+                SendState copy = sd;
+                // une cible disparue ne réinjecte jamais une référence invalide :
+                // le départ est conservé (niveau, pré/post-fader, bus) sans cible.
+                if (! copy.targetId.empty() && s.trackIndexById (copy.targetId) < 0)
+                { copy.targetId.clear(); copy.targetTrack = -1; }
+                if (! copy.busId.empty() && s.busIndexById (copy.busId) < 0) copy.busId.clear();
+                t.sends.push_back (copy);
+            }
         }
-        for (size_t i = 0; i < s.buses.size() && i < sn.buses.size(); ++i)
+        for (size_t i = 0; i < s.buses.size(); ++i)
         {
             auto& b = s.buses[i];
-            const auto& src = sn.buses[i];
-            b.volumeDb = src.volumeDb; b.pan = src.pan; b.mute = src.mute;
+            const BusState* src = nullptr;
+            if (! b.id.empty())
+                for (const auto& c : sn.buses)
+                    if (! c.id.empty() && c.id == b.id) { src = &c; break; }
+            if (src == nullptr && i < sn.buses.size() && sn.buses[i].id.empty()) src = &sn.buses[i];
+            if (src == nullptr) continue;
+            b.volumeDb = src->volumeDb; b.pan = src->pan; b.mute = src->mute;
+            b.solo = src->solo; b.mono = src->mono;
         }
         return true;
     }

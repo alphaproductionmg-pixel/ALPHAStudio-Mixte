@@ -1063,6 +1063,11 @@ public:
            nom ni position ; tapId = point de prise PRÉ-fader réel (nœud
            passe-through entre la chaîne et le fader). */
         String outputTrackId, parent;
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 2) — identité stable du
+           bus de destination : l'indice « bus » seul devenait faux dès qu'un
+           bus était supprimé ou réordonné (le canal se retrouvait câblé sur un
+           AUTRE bus, en silence). busId fait foi, « bus » est le cache. */
+        String busId;
         AudioProcessorGraph::NodeID tapId;
         bool mono = false, phaseInvert = false;
         int midiChannel = 1, inputChannel = 0;
@@ -1071,6 +1076,10 @@ public:
     };
     struct Bus
     {
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 2) — identifiant stable
+           du bus, synchronisé avec alpha::BusState::id : les références des
+           pistes et des départs suivent le bus, jamais sa position. */
+        String busId;
         String name = "Bus";
         FaderProcessor* fader = nullptr;
         AudioProcessorGraph::NodeID id;
@@ -1303,6 +1312,16 @@ public:
         auto f = std::make_unique<FaderProcessor> (&transport, false);
         auto bus = std::make_unique<Bus>();
         bus->name = name.isEmpty() ? "Bus " + String (char ('A' + (int) buses.size())) : name;
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — tout bus créé reçoit un
+           identifiant stable unique (applyCoreState le remplace par celui du
+           modèle lorsque le bus vient du projet). */
+        {
+            int maxN = -1;
+            for (const auto& other : buses)
+                if (other->busId.startsWith ("bus_"))
+                    maxN = jmax (maxN, other->busId.substring (4).getIntValue());
+            bus->busId = "bus_" + String (maxN + 1);
+        }
         bus->fader = f.get();
         bus->id = graph.addNode (std::move (f))->nodeID;
         auto btap = std::make_unique<SendProcessor>();       // prise pré-fader réelle du bus
@@ -1569,6 +1588,14 @@ public:
             if (tracks[i]->id == id) return (int) i;
         return -1;
     }
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 3) — indice d'un bus
+       par identité stable (-1 si le bus n'existe pas dans le moteur). */
+    int findBusIndexById (const String& id) const
+    {
+        if (id.isEmpty()) return -1;
+        for (size_t i = 0; i < buses.size(); ++i) if (buses[i]->busId == id) return (int) i;
+        return -1;
+    }
     int findGroupTrack (const String& name, const Track* exclude) const
     {
         // Repli compatibilité : anciens projets sans outputTrackId (nom).
@@ -1619,7 +1646,11 @@ public:
             for (auto& b : buses) if (b->name == want) return busHeadOf (b.get());
         }
         if (buses.empty()) return masterId;
-        const int bi = jlimit (0, (int) buses.size() - 1, t->bus);
+        /* Bus par identité STABLE d'abord, indice en repli (ancien projet) :
+           un bus supprimé/réordonné ne recâble plus le canal sur un autre bus. */
+        int bi = findBusIndexById (t->busId);
+        if (bi < 0) bi = t->bus;
+        bi = jlimit (0, (int) buses.size() - 1, bi);
         return busHeadOf (buses[(size_t) bi].get());
     }
     AudioProcessorGraph::NodeID resolveSendTarget (const alpha::SendState& snd, const Track* origin)
@@ -1637,7 +1668,11 @@ public:
                 routingIssues.add (TR ("Départ ignoré : la cible n'est plus un FX/Groupe — retombée sur le bus."));
         }
         if (buses.empty()) return AudioProcessorGraph::NodeID();
-        const int bi = jlimit (0, (int) buses.size() - 1, snd.bus);
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — même résolution stable pour le
+           bus d'un départ (busId fait foi, snd.bus est le cache). */
+        int bi = findBusIndexById (alphaString (snd.busId));
+        if (bi < 0) bi = snd.bus;
+        bi = jlimit (0, (int) buses.size() - 1, bi);
         return busHeadOf (buses[(size_t) bi].get());
     }
     AudioProcessorGraph::NodeID preFaderTap (Track* t) const
@@ -2181,7 +2216,7 @@ public:
             t->volDb = (float) cs.volumeDb;
             t->pan = (float) cs.pan;
             t->mute = cs.mute; t->solo = cs.solo; t->arm = cs.arm; t->instrument = cs.instrument;
-            t->bus = cs.bus; t->sendDb = (float) cs.sendDb;
+            t->bus = cs.bus; t->busId = alphaString (cs.busId); t->sendDb = (float) cs.sendDb;
             t->fx = cs.fx;
             t->automation = cs.automation;
             t->midiNotes = cs.midiNotes;
@@ -2205,6 +2240,7 @@ public:
         while (buses.size() > core.state.buses.size() && ! buses.empty()) removeBus (buses.back().get());
         for (size_t i = 0; i < buses.size() && i < core.state.buses.size(); ++i)
         {
+            buses[i]->busId = alphaString (core.state.buses[i].id);   // identité stable du modèle
             buses[i]->name = alphaString (core.state.buses[i].name);
             buses[i]->volDb = core.state.buses[i].volumeDb;
             buses[i]->pan = core.state.buses[i].pan;
@@ -2287,7 +2323,7 @@ public:
             ts.colour = alphaColourToHex (t->colour).toStdString();
             ts.volumeDb = t->volDb; ts.pan = t->pan;
             ts.mute = t->mute; ts.solo = t->solo; ts.arm = t->arm; ts.instrument = t->instrument;
-            ts.bus = t->bus; ts.sendDb = t->sendDb;
+            ts.bus = t->bus; ts.busId = t->busId.toStdString(); ts.sendDb = t->sendDb;
             ts.fx = t->fx; ts.automation = t->automation; ts.midiNotes = t->midiNotes;
             ts.channelType = t->channelType.toStdString();
             ts.mono = t->mono; ts.phaseInvert = t->phaseInvert;
@@ -2343,6 +2379,39 @@ public:
             }
             s.tracks.push_back (ts);
         }
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 5) — les bus RÉELS
+           du moteur sont restitués au modèle. Avant, syncCoreFromEngine ne
+           recopiait que les pistes : après l'ouverture d'un projet .alpha (qui
+           ne portait aucun bus) ou toute commande structurelle, le modèle
+           conservait ses bus précédents pendant que le graphe audio utilisait
+           ceux du moteur — divergence moteur/modèle sur les noms, sorties
+           physiques, mutes et départs de bus. L'appariement se fait par
+           identité stable (busId) quand elle existe, sinon par position. */
+        if (! buses.empty())
+        {
+            std::vector<alpha::BusState> synced;
+            synced.reserve (buses.size());
+            for (size_t bi = 0; bi < buses.size(); ++bi)
+            {
+                const auto* b = buses[bi].get();
+                alpha::BusState bs;
+                int match = -1;
+                for (size_t k = 0; k < s.buses.size(); ++k)
+                    if (b->busId.isNotEmpty() && alphaString (s.buses[k].id) == b->busId) { match = (int) k; break; }
+                if (match < 0 && bi < s.buses.size()) match = (int) bi;
+                if (match >= 0) bs = s.buses[(size_t) match];   // inserts de bus et champs non portés conservés
+                bs.id = b->busId.isNotEmpty() ? b->busId.toStdString() : bs.id;
+                bs.name = b->name.toStdString();
+                bs.volumeDb = b->volDb; bs.pan = b->pan;
+                bs.mute = b->mute; bs.solo = b->solo; bs.mono = b->mono;
+                bs.outputDevice = b->outputDevice.toStdString();
+                bs.outputChannel = b->outputChannel;
+                bs.sends = b->sends;
+                synced.push_back (bs);
+            }
+            s.buses = synced;
+        }
+        s.ensureBusIds();
         s.normaliseMedia();
         core.resetTo (s, label.toStdString());
     }
@@ -2820,6 +2889,10 @@ public:
             te->setAttribute ("parent", t->parent);
             te->setAttribute ("midich", t->midiChannel);
             te->setAttribute ("inch", t->inputChannel);
+            /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — affectation de bus par
+               identité stable (l'attribut « bus » reste écrit pour les
+               anciennes versions qui ne connaissent que l'indice). */
+            te->setAttribute ("busId", t->busId);
             for (const auto& snd : t->sends)
             {
                 auto* se = te->createNewChildElement ("SEND");
@@ -2829,6 +2902,7 @@ public:
                 se->setAttribute ("on", snd.enabled);
                 se->setAttribute ("tgt", snd.targetTrack);
                 se->setAttribute ("tgtId", alphaString (snd.targetId));   // cible stable
+                se->setAttribute ("busId", alphaString (snd.busId));      // bus stable (CORRECTIONS POINT 1)
             }
             for (auto& ins : t->inserts)
             {
@@ -2849,6 +2923,38 @@ public:
                 ce->setAttribute ("offset", (double) c.offset);
                 ce->setAttribute ("len", (double) c.len);
                 ce->setAttribute ("loop", c.loop);
+            }
+        }
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 5) — défaut réel :
+           le format .alpha n'écrivait AUCUN bus (seulement les pistes, le BPM
+           et le master). Un enregistrement/rechargement .alpha perdait donc
+           les bus du projet (noms, niveaux, mutes, solos, mono, sorties
+           physiques individuelles et départs de bus), alors que le format
+           JSON .alphaproj les conservait : deux formats, deux vérités. Les bus
+           sont désormais écrits avec leur identité stable, et les pistes
+           conservent leur bus affecté par id (attribut « busId »). */
+        for (const auto& b : buses)
+        {
+            auto* be = root.createNewChildElement ("BUS");
+            be->setAttribute ("id", b->busId);
+            be->setAttribute ("name", b->name);
+            be->setAttribute ("vol", b->volDb);
+            be->setAttribute ("pan", b->pan);
+            be->setAttribute ("mute", b->mute);
+            be->setAttribute ("solo", b->solo);
+            be->setAttribute ("mono", b->mono);
+            be->setAttribute ("outDev", b->outputDevice);
+            be->setAttribute ("outCh", b->outputChannel);
+            for (const auto& snd : b->sends)
+            {
+                auto* se = be->createNewChildElement ("SEND");
+                se->setAttribute ("bus", snd.bus);
+                se->setAttribute ("busId", alphaString (snd.busId));
+                se->setAttribute ("db", snd.db);
+                se->setAttribute ("pre", snd.preFader);
+                se->setAttribute ("on", snd.enabled);
+                se->setAttribute ("tgt", snd.targetTrack);
+                se->setAttribute ("tgtId", alphaString (snd.targetId));
             }
         }
         const bool ok = root.writeTo (f);
@@ -2891,6 +2997,7 @@ public:
             t->parent = te->getStringAttribute ("parent");
             t->midiChannel = jlimit (1, 16, te->getIntAttribute ("midich", 1));
             t->inputChannel = std::max (0, te->getIntAttribute ("inch", 0));
+            t->busId = te->getStringAttribute ("busId");
             t->sends.clear();
             for (auto* se : te->getChildWithTagNameIterator ("SEND"))
             {
@@ -2901,6 +3008,7 @@ public:
                 snd.enabled = se->getBoolAttribute ("on", true);
                 snd.targetTrack = std::max (-1, se->getIntAttribute ("tgt", -1));
                 snd.targetId = se->getStringAttribute ("tgtId").toStdString();
+                snd.busId = se->getStringAttribute ("busId").toStdString();
                 t->sends.push_back (snd);
             }
             for (auto* ce : te->getChildWithTagNameIterator ("CLIP"))
@@ -2941,6 +3049,46 @@ public:
                 }
             }
             restoreInserts (t, list, 0);
+        }
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 5) — bus du projet
+           relus du format .alpha (identité stable, niveaux, mutes, solos,
+           mono, sortie physique et départs). Un fichier .alpha plus ancien,
+           sans élément BUS, conserve les bus par défaut du nouveau projet :
+           aucun bus n'est inventé ni perdu. */
+        std::vector<XmlElement*> busElements;
+        for (auto* be : xml->getChildWithTagNameIterator ("BUS")) busElements.push_back (be);
+        if (! busElements.empty())
+        {
+            while (buses.size() > busElements.size() && ! buses.empty()) removeBus (buses.back().get());
+            while (buses.size() < busElements.size()) createBus();
+            for (size_t bi = 0; bi < buses.size() && bi < busElements.size(); ++bi)
+            {
+                auto* be = busElements[bi];
+                auto* b = buses[bi].get();
+                b->busId = be->getStringAttribute ("id", b->busId);
+                b->name = be->getStringAttribute ("name", b->name);
+                b->volDb = be->getDoubleAttribute ("vol", 0.0);
+                b->pan = be->getDoubleAttribute ("pan", 0.0);
+                b->mute = be->getBoolAttribute ("mute");
+                b->solo = be->getBoolAttribute ("solo");
+                b->mono = be->getBoolAttribute ("mono");
+                b->outputDevice = be->getStringAttribute ("outDev", b->outputDevice);
+                b->outputChannel = std::max (0, be->getIntAttribute ("outCh", 0));
+                b->sends.clear();
+                for (auto* se : be->getChildWithTagNameIterator ("SEND"))
+                {
+                    alpha::SendState snd;
+                    snd.bus = std::max (0, se->getIntAttribute ("bus", 0));
+                    snd.busId = se->getStringAttribute ("busId").toStdString();
+                    snd.db = jlimit (-60.0, 12.0, se->getDoubleAttribute ("db", -60.0));
+                    snd.preFader = se->getBoolAttribute ("pre");
+                    snd.enabled = se->getBoolAttribute ("on", true);
+                    snd.targetTrack = std::max (-1, se->getIntAttribute ("tgt", -1));
+                    snd.targetId = se->getStringAttribute ("tgtId").toStdString();
+                    b->sends.push_back (snd);
+                }
+                syncSendNodes (b->sendGains, b->sends);
+            }
         }
         syncCoreFromEngine ("Ouverture .alpha", &xmlInserts);
         projectFile = f;
