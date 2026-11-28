@@ -532,7 +532,9 @@
           '<div class="tl-inner"><div class="tl-line1" style="padding-left:2px">' +
           '<svg class="tl-spec-ico" style="color:#dfe4e8"><use href="#i-tempo"/></svg>' +
           '<span class="tl-name">TEMPO</span><span class="tl-sys">TRACK</span>' +
-          '<span style="font-size:8px;color:#6a685f;margin-left:auto">' + Number(state.tempo || 120).toFixed(3).replace('.', ',') + '</span>' +
+          '<span style="font-size:8px;color:#8a8068;margin-left:5px">' +
+            (function(){ const ss=(state.signatures||[]).filter((e)=>Number(e.bars||1)<=Number(state.pos||1)).sort((a,b)=>Number(a.bars)-Number(b.bars)); const s=ss.length?ss[ss.length-1]:{numerator:4,denominator:4}; return (Number(s.numerator)||4)+'/'+(Number(s.denominator)||4); })() +
+          '</span><span style="font-size:8px;color:#6a685f;margin-left:auto">' + Number(state.tempo || 120).toFixed(3).replace('.', ',') + '</span>' +
           '</div></div>' + grab + '</div>';
       }
       if (t.kind === 'ruler') {
@@ -740,8 +742,16 @@
             '<text x="' + (x + 5) + '" y="' + Math.max(9, y - 4) + '" fill="#f2e6a0" font-size="8">' +
             e.bpm.toFixed(1).replace('.', ',') + '</text>');
         });
+        const signatureMarks = (Array.isArray(state.signatures) ? state.signatures : [])
+          .filter((e) => Number(e.bars) >= 1 && Number(e.bars) <= state.bars + 1)
+          .map((e) => {
+            const x = Math.max(0, barToPx(Number(e.bars) || 1));
+            const sig = (Number(e.numerator) || 4) + '/' + (Number(e.denominator) || 4);
+            return '<path d="M' + x + ' 1V' + (t.h - 1) + '" stroke="#9aafc0" stroke-width=".7" stroke-dasharray="2 2"/>' +
+              '<text x="' + (x + 3) + '" y="' + (t.h - 3) + '" fill="#b9c7d2" font-size="7">' + sig + '</text>';
+          }).join('');
         inner = '<svg class="tempo-lane" viewBox="0 0 ' + width + ' ' + t.h + '" preserveAspectRatio="none">' +
-          '<path d="' + d + '" stroke="#e8e2ae" stroke-width="1.4" fill="none"/>' + marks.join('') + '</svg>';
+          signatureMarks + '<path d="' + d + '" stroke="#e8e2ae" stroke-width="1.4" fill="none"/>' + marks.join('') + '</svg>';
       } else if (t.kind === 'ruler') {
         inner = '<div class="ruler-lane"></div>';
       } else if (t.kind === 'arrange') {
