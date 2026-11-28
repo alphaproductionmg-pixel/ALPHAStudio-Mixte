@@ -547,7 +547,7 @@ public:
                     const double spb = jmax (1.0, clock->beatSamples.load());
                     const int64 barStart = clock->barStartSamples.load();
                     const int beatsInBar = jmax (1, clock->beatsPerBar.load());
-                    const int64 samplesPerBar = jmax<int64> (1, (int64) std::llround (spb * beatsInBar));
+                    const int64 samplesPerBar = std::max<int64> (1, (int64) std::llround (spb * beatsInBar));
                     for (int i = 0; i < n; ++i)
                     {
                         const int64 a = pos + i;
