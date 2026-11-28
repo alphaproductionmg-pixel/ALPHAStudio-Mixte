@@ -12,21 +12,8 @@ int main()
     project.tempoEvents = { { 1.0, 120.0 }, { 5.0, 60.0 }, { 5.5, 90.0 } };
     project.signatures = { { 1.0, 4, 4 }, { 4.0, 7, 8 } };
 
-    std::vector<double> boundaries { 1.0 };
-    for (const auto& event : project.tempoEvents) boundaries.push_back (event.bars);
-    for (const auto& event : project.signatures) boundaries.push_back (event.bars);
-    std::sort (boundaries.begin(), boundaries.end());
-    boundaries.erase (std::unique (boundaries.begin(), boundaries.end(),
-        [] (double a, double b) { return std::fabs (a - b) < 1.0e-9; }), boundaries.end());
-
-    std::vector<Transport::TempoSegment> segments;
-    for (const double bar : boundaries)
-    {
-        const auto sig = project.signatureAt (bar);
-        const double seconds = project.secondsAtBars (bar);
-        segments.push_back ({ (std::int64_t) std::ceil (seconds * rate - 1.0e-9), bar,
-                              project.bpmAt (bar), sig.numerator, sig.denominator });
-    }
+    const auto segments = alpha::buildTempoSegments (project, rate);
+    assert (segments.size() == 4);
 
     Transport transport;
     transport.sampleRate.store (rate);
