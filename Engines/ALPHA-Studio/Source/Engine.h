@@ -1739,6 +1739,10 @@ public:
         int64 written = 0;
         transport.pos.store (0);
         transport.playing.store (true);
+        /* POINT 1 — export hors ligne : les pistes MIDI ne doivent pas
+           arroser le périphérique physique pendant le rendu ; le MIDI
+           interne (vers les greffons instruments du graphe) reste réel. */
+        for (auto& t : tracks) if (t->source != nullptr) t->source->midiOutDevice.store (nullptr);
         bool ok = true;
         uint32_t ditherSeed = 0x12345678u;
         while (written < totalOut)
@@ -1761,7 +1765,8 @@ public:
         }
         transport.playing.store (false);
         w.reset();
-        if (onlyTrack >= 0) refreshMix();
+        // POINT 1 — réattache réelle des sorties MIDI physiques après export.
+        refreshMix();
         if (! ok) f.deleteFile();
         return ok;
     }
@@ -1853,6 +1858,11 @@ public:
             const SpinLock::ScopedLockType sl (source->lock);
             source->clips.clear();
             source->midiNotes = core.state.tracks[ti].midiNotes;
+            /* POINT 1 — les canaux sommants (Groupe/FX) sont silencieux par
+               architecture : leurs éventuels clips ne sont pas décodés, le
+               son arrive exclusivement par le routage réel (somme des
+               pistes membres / départs auxiliaires). */
+            if (tracks[ti]->channelType == "group" || tracks[ti]->channelType == "fx") continue;
             for (const auto& cc : core.state.tracks[ti].clips)
             {
                 const File f = resolveMedia (alphaString (cc.media), effectiveRoot());
