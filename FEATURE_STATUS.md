@@ -93,7 +93,7 @@
 | Mentions tierces (THIRD_PARTY_NOTICES) | ✅ | présentes, SDK Steinberg non redistribué |
 
 
-## Option 7 — tempo et signatures (branche isolée, tests internes verts, CI Windows en cours)
+## Option 7 — tempo et signatures (branche isolée, CI Windows 0.5.2 validée, test audio matériel restant)
 
 | Fonction | État du code | Vérification |
 |---|---|---|
@@ -106,7 +106,7 @@
 | Métronome : frontière de chaque temps calculée depuis la carte, accent de mesure et enveloppe conservée entre blocs | Implémenté dans le moteur | Test C++ exécutable des frontières de temps ; rendu audio matériel restant |
 | Boucles en mode TRACK/FIX | Positions recalculées selon la carte et le taux d'échantillonnage ; découpage temps réel et hors ligne aux frontières tempo/boucle | Test de transport et compilation Windows en cours |
 | Affichage de la carte de tempo | Courbe réelle depuis snapshot moteur | Suite JavaScript : 80/80 PASS |
-| Timecode depuis le curseur | Conversion via `secondsAtBar`, tempo/métrique réels et cadence projet ; frames normalisées | Test de contrat JavaScript PASS |
+| Timecode depuis le curseur | Conversion via `secondsAtBar`, tempo/métrique réels et cadence projet ; frames normalisées | Test de contrat JavaScript 80/80 PASS |
 | Édition UI des événements tempo/signature | Éditeur ajouté ; signatures limitées aux mesures entières ; courbe plate en mode fixe | Tests JavaScript : 80/80 PASS |
 | Tests matériels audio Windows | Non exécutés | À effectuer sur la machine utilisateur avant validation finale |
 
