@@ -97,13 +97,13 @@
 
 | Fonction | État du code | Vérification |
 |---|---|---|
-| Conversion mesure → secondes avec changements de signature | Implémentée | Tests 4/4 → 3/4 → 7/8 ajoutés |
-| Conversion secondes → mesure avec carte de tempo et métrique | Implémentée | Tests aller-retour sur positions fractionnaires ajoutés |
-| Mode FIX : tempo fixe + changements de signature | Implémenté | Tests dédiés ajoutés |
+| Conversion mesure → secondes avec changements de signature | Implémentée | Tests C++ noyau passés sur CI |
+| Conversion secondes → mesure avec carte de tempo et métrique | Implémentée | Tests aller-retour fractionnaires passés sur CI |
+| Mode FIX : tempo fixe + changements de signature | Implémenté | Tests dédiés passés sur CI |
 | Mode TRACK : suivi des événements de tempo à la position réelle | Implémenté | Test moteur du transport ajouté |
 | Métronome : durée du temps et accent selon la métrique | Implémenté dans le moteur | Compilation/test CI en cours |
 | Boucles en mode TRACK/FIX | Recalculées selon la conversion du mode | Compilation/test CI en cours |
-| Affichage de la carte de tempo | Courbe réelle depuis snapshot moteur | Test JS/CI |
-| Édition UI des événements tempo/signature | Éditeur ajouté : ajout/remplacement/suppression confirmés par le moteur | Tests JS/CI en cours |
+| Affichage de la carte de tempo | Courbe réelle depuis snapshot moteur | J1 : 71/71 tests PASS |
+| Édition UI des événements tempo/signature | Éditeur ajouté : ajout/remplacement/suppression confirmés par le moteur | Syntaxe JS + J1 : 71/71 PASS |
 | Tests matériels audio Windows | Non exécutés | Nécessitent la machine utilisateur |
 
