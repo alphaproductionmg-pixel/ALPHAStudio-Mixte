@@ -19,7 +19,7 @@ test('la carte tempo est publiée sans lire ProjectState depuis le thread audio'
   assert.match(engine, /transport\.refreshAudioTempoMap\(\);/);
 });
 
-test('la lecture et le rendu découpent les blocs aux changements de tempo', () => {
+test('la lecture temps réel découpe les blocs et le rendu actualise la position par bloc', () => {
   assert.match(engine, /nextTempoBoundaryAfter\s*\(pos\)/);
   assert.match(engine, /updateMusicalPosition\s*\(/);
   assert.ok(engine.includes('updateMusicalPosition (renderPos'));
