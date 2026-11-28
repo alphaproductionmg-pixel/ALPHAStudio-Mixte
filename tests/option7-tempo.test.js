@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const read = (path) => fs.readFileSync(path, 'utf8');
 const engine = read('Engines/ALPHA-Studio/Source/Engine.h');
 const core = read('Engines/ALPHA-Studio/Source/AlphaProjectCore.h');
+const tempoMap = read('Engines/ALPHA-Studio/Source/TempoTransport.h');
 const app = read('UI/AlphaStudio/src/app.js');
 const windows = read('UI/AlphaStudio/src/windows.js');
 
