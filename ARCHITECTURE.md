@@ -165,6 +165,21 @@ Chaîne de signal différenciée par type de canal, reconstruite par
   (`nativeIndex = -1` pour un id inconnu), et un document partiel ne supprime
   jamais un canal ni un bus en silence (conservation + note publiée dans
   `structureNotes` → `structureIssues`).
+- **Insertion et réconciliation par identité** (mission corrective finale
+  POINT 1) : insérer un canal ou un bus **en tête** ou **au milieu** d'une liste
+  réordonnée ne déplace plus aucune identité. Les objets du moteur portent leur
+  identité **définitive dès la création** (plus d'id provisoire `pending_…`),
+  les identités provisoires du moteur sont dans des espaces distincts du modèle
+  (`engine_track_N`/`engine_bus_N` contre `native_N`/`bus_N`), la remise en
+  ordre **déplace les `unique_ptr`** (aucun nœud `srcId`/`tapId`/`faderId`,
+  départ, insert ou voie de prise n'est recréé ni transféré), seuls les objets
+  réellement supprimés du modèle sont détruits, `applyCoreState` n'écrit **plus
+  aucune** propriété par position, la destination d'une piste est résolue par
+  **`busId` avant le libellé** (`outputDevice` n'est qu'un affichage), les
+  inserts de bus sont recopiés **par identité** (jamais effacés par indice) et
+  les commandes d'insert visant un bus (`"kind":"bus"`, `busId`) passent par le
+  modèle puis par le graphe. Garanties mesurées par le harnais comportemental
+  T17 → T22 (`POINT1-INTEGRAL.md` §10).
 - **Persistance `.alpha` complète** : le XML historique (attributs `TRACK`,
   `SEND`, `CLIP`, `INSERT`, `BUS`) reste écrit pour les versions antérieures,
   et l'état **intégral** du modèle est embarqué dans l'élément `<STATE>`

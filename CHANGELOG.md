@@ -24,6 +24,98 @@ indépendante ci-dessous) est livré sous la version **0.5.2** : les
 déclarations de version des sources, du livrable, de l'installateur et de la
 CI sont synchronisées (voir « Synchronisation de version » plus bas).
 
+### POINT 1 — mission corrective finale : insertion et réconciliation PAR IDENTITÉ (commit `4081b64`)
+
+Reprise du défaut signalé par la vérification indépendante : l'**insertion d'une
+piste ou d'un bus en début ou au milieu** d'une liste réordonnée ne conservait
+pas l'identité des objets moteur. Inspection étendue à **toute** dépendance
+positionnelle restante du périmètre POINT 1 (pistes, bus, routages, inserts,
+voies d'enregistrement, synchronisations). Détail complet, causes exactes,
+contre-preuves et résultats : `POINT1-INTEGRAL.md` §10 et `TEST_REPORT.md` §3.9.
+
+- **Moteur (`Engine.h`) — réconciliation par identité avec identité définitive
+  dès la création.** `reconcileTracksWithCore()` et `reconcileBusesWithCore()`
+  créaient l'objet neuf **en fin de liste** avec un identifiant provisoire
+  `pending_<id>` que la remise en ordre (qui cherchait l'identifiant
+  **définitif**) ne retrouvait **jamais** ; le filet
+  `while (size() > core.size()) remove*(back())` pouvait alors détruire un canal
+  légitime, et `applyCoreState()` ré-étiquetait **par indice** : nœuds
+  `srcId`/`tapId`/`faderId`, départs, inserts, taps pré-fader, routages et voies
+  de prise se retrouvaient **décalés d'un canal**. Désormais : un seul passage
+  dans l'ordre du modèle, chaque entrée **consomme** l'objet qui porte son
+  identifiant (une seule fois — un id dupliqué ne réaffecte jamais un canal
+  existant), sinon un objet neuf reçoit **immédiatement** l'identifiant
+  définitif ; seuls les objets **non consommés** sont détruits (avec leurs nœuds
+  et leurs voies de prise) ; la remise en ordre **déplace les `unique_ptr`** —
+  aucun nœud n'est recréé, transféré ni détruit inutilement.
+- **Moteur — identités provisoires non ambiguës.** `createTrack()` posait
+  `native_<n>` (même préfixe que le générateur du modèle) et `createBus()` un
+  `bus_<n>` pouvant entrer en collision avec les identifiants de bus du projet :
+  un objet du moteur pouvait provisoirement porter l'identité d'un canal du
+  projet et être résolu comme destination de routage à sa place. Remplacés par
+  `provisionalTrackId()` / `provisionalBusId()` (`engine_track_N`,
+  `engine_bus_N`), unicité vérifiée côté **moteur et modèle**.
+- **Moteur — `applyCoreState()` sans aucune écriture positionnelle.** Chaque
+  objet du moteur est apparié à l'entrée du modèle qui porte **son identifiant**
+  (pistes **et** bus), chaque entrée n'étant consommée qu'une fois ; un
+  identifiant de modèle vide n'écrase plus l'identité d'un objet du moteur ; un
+  objet non apparié ne reçoit aucun état.
+- **Moteur — destination de piste résolue par identité avant le libellé.**
+  `resolveTrackOutput()` comparait le libellé `outputDevice` aux **noms** des bus
+  et retournait **avant** la résolution par `busId` : un bus renommé, homonyme ou
+  réorganisé recâblait la piste sur **un autre bus** (audio sommé dans la
+  mauvaise destination, sortie physique erronée). `busId` passe en premier ; le
+  nom puis l'indice ne servent plus que de repli pour les anciens projets.
+- **Moteur — inserts de bus conservés.** `syncInsertsToCore()` **effaçait par
+  indice** les inserts de bus du modèle à chaque synchronisation, donc à chaque
+  publication d'état vers l'interface (`stateJson()`), à chaque opération
+  d'insert sur une **piste** et à la fin de l'analyse des greffons ; le modèle
+  étant la seule source des inserts de bus, la réconciliation suivante retirait
+  du graphe les greffons ainsi effacés. L'état réel des greffons de bus est
+  désormais recopié **par identité** (`busId`), une déclaration en cours
+  d'instanciation étant conservée.
+- **Moteur — commandes d'insert de bus réellement acheminées.** `addInsert`,
+  `removeInsert`, `moveInsert`, `setInsertBypass`, `setInsertParameter` et
+  `setInsertState` portant sur un bus (`"kind":"bus"`) étaient détournés vers le
+  chemin des inserts de **piste** (indice `index`, défaut `selectedTrack`) : le
+  bus restait inchangé et, sur une machine où le greffon est analysé, le greffon
+  aurait été ajouté à la piste. Ils passent maintenant par le modèle, qui les
+  instancie dans le graphe **par identité de bus**.
+- **Moteur — inserts pré-analysés appariés par identité.** Au chargement d'un
+  `.alpha` ancien, `buildStateFromEngine()` les lisait **par position** dans la
+  liste du moteur ; ils sont appariés par identité de piste, chaque entrée
+  consommée une fois (durcissement : aucun comportement observable différent dans
+  le chemin actuel, couvert par non-régression T16).
+- **Modèle (`AlphaProjectCore.h`) — cible d'insert de bus par identité stable.**
+  `insertBusIndex()` : `busId`/`id` accepté comme dans `setBus`, `setBusRouting`
+  et `removeBus`, `busIndex` conservé en compatibilité, **busId inconnu refusé
+  explicitement** (jamais replié sur un autre bus).
+- **Modèle — libellé de destination cohérent.** `setTrack {field:"bus"}` laissait
+  un libellé périmé (« Bus A ») sur une piste sommée dans un autre bus :
+  affichage faux **et** repli par nom du moteur sur le mauvais bus. Le libellé
+  suit désormais le bus réellement affecté (un canal sommé dans un Groupe/FX
+  conserve le nom du Groupe).
+- **Tests comportementaux (`tests/engine-behaviour.test.cpp`) — T17 → T22, 221
+  vérifications réelles** sur les identifiants de nœuds du graphe, les connexions
+  réelles, l'état publié et les fichiers de prise écrits : insertion d'une piste
+  **en première position** (T17), insertion **au milieu** + réorganisation
+  simultanée (T18), insertion et réorganisation des **bus** avec routages mesurés
+  sur les connexions du graphe (T19), suppressions + insertions + réorganisation
+  **combinées** (T20), **enregistrement réel** pendant une modification
+  structurelle (T21), **inserts de bus** : commandes réelles, identité et
+  conservation (T22). Les libellés de fin de test sont désormais honnêtes
+  (`rapport()` : `PASS` seulement si aucune vérification du test n'a échoué).
+  **Contre-preuve** : avec `Engine.h`/`AlphaProjectCore.h` du commit `0c19f29`,
+  ces tests échouent — **44 ECHEC** (T17 4, T18 3, T19 10, T20 1, T21 6, T22 20) ;
+  avec les seules réconciliations corrigées, T19 échoue encore **5 fois**
+  (routage par nom) ; avec le routage corrigé mais `syncInsertsToCore()`
+  inchangé, T22 échoue **20 fois**. Après corrections : **T1 → T22 PASS**.
+- **Non-régression** : aucun test existant supprimé, contourné, désactivé ni
+  affaibli ; noyau C++ **12 groupes PASS**, JS **83/83**, `tests/run.sh` **5/5**,
+  `git diff --check` propre. **Version 0.5.2 conservée** (corrections de défauts
+  à l'intérieur de la même livraison, aucune nouvelle fonctionnalité visible ni
+  rupture de format).
+
 ### POINT 1 — vérification indépendante : identité stable de bout en bout, version 0.5.2
 
 Reprise des défauts structurels constatés par la vérification indépendante du

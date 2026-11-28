@@ -555,3 +555,209 @@ l'interdiction explicite des formes anciennes.
 
 Le **POINT 2 n'a pas été commencé** : cette mission s'est limitée au périmètre
 POINT 1, conformément à la demande.
+
+## 10. RAPPORT FINAL UNIQUE — mission corrective finale POINT 1 : insertion et réconciliation PAR IDENTITÉ
+
+**Campagne** : suite directe du §9 (même branche, version **0.5.2** conservée).
+**Branche** : `arena/42ddc677-alphastudio-mixte` · **Commit des corrections** :
+`4081b64` (moteur + modèle + tests comportementaux), sur `0c19f29`.
+La documentation (présent fichier, `CHANGELOG.md`, `TEST_REPORT.md`,
+`FEATURE_STATUS.md`, `ISSUE_TRACKER.md`) est poussée dans le commit suivant de
+la même branche, et la **tête finale** est recompilée par la CI Windows.
+
+Périmètre strict : **POINT 1**. Le **POINT 2 n'a pas été commencé** et le
+périmètre des autres options n'a pas été modifié.
+
+### 10.1 Défaut principal signalé — cause technique exacte et correction
+
+**Symptôme visé** : insertion d'une piste ou d'un bus **en début** ou **au
+milieu** d'une liste réordonnée → mauvais objet moteur/piste, perte ou
+déplacement d'inserts, taps pré-fader mal raccordés, voies d'enregistrement mal
+associées, routage incorrect.
+
+**Cause technique exacte, vérifiée ligne à ligne dans `Engine.h` `0c19f29`** :
+
+1. `reconcileTracksWithCore()` créait l'objet neuf **en fin de liste** avec un
+   identifiant provisoire `"pending_" + id`, puis cherchait à le remettre en
+   ordre en comparant `tracks[k]->id` à **l'identifiant définitif** du modèle :
+   `"pending_x" != "x"`, donc **jamais apparié**. Toute insertion en tête ou au
+   milieu laissait le canal neuf en queue de liste.
+2. Le filet `while (tracks.size() > core.state.tracks.size()) removeTrack (tracks.back().get());`
+   détruisait alors **le dernier** objet — un canal légitime — dès que les
+   tailles divergeaient.
+3. `applyCoreState()` ré-étiquetait ensuite **PAR INDICE**
+   (`const auto& cs = core.state.tracks[i]; t->id = alphaString (cs.id);`) :
+   chaque objet du moteur recevait l'identité du canal à la même **position**,
+   donc `srcId`, `tapId`, `faderId`, nœuds de départ, inserts, taps pré-fader,
+   routages et voies de prise se retrouvaient **décalés d'un canal** — exactement
+   les conséquences listées dans la demande.
+4. Même mécanisme pour les bus (`reconcileBusesWithCore()` +
+   `buses[i]->busId = alphaString (core.state.buses[i].id)`), avec en plus
+   `while (buses.size() > core.state.buses.size() && ! buses.empty()) removeBus (buses.back().get());`.
+
+**Correction appliquée** (`Engine.h`) :
+
+- Réconciliation en **UN passage dans l'ordre du modèle** : chaque entrée du
+  modèle **consomme** l'objet moteur qui porte SON identifiant (suivi
+  `consommes`/`dejaPris` : un objet déjà consommé ne peut pas l'être deux fois,
+  donc un identifiant dupliqué côté modèle ne réaffecte jamais un canal
+  existant) ; sinon un objet **neuf** est créé et reçoit **IMMÉDIATEMENT**
+  l'identifiant définitif du modèle — plus aucun `pending_…`.
+- Les objets **non consommés** sont les seuls détruits (canal réellement supprimé
+  du modèle), avec leurs nœuds (`srcId`, `tapId`, `faderId`, nœuds de départ,
+  inserts) et leurs voies de prise (`detachRecordingLanesOf`).
+- La remise en ordre **déplace les `unique_ptr`** : les nœuds du graphe ne sont
+  ni recréés, ni transférés d'un canal à l'autre, ni détruits/reconstruits.
+- Une entrée du modèle **sans identifiant** (donnée ancienne) consomme un objet
+  provisoire du moteur (`engine_track_*` / `engine_bus_*`) à défaut d'en créer un.
+- Filet de sécurité : tout objet qui resterait non apparié est **détaché du
+  graphe avant destruction** (aucun nœud orphelin, aucune fuite de connexion).
+- `applyCoreState()` n'écrit plus par position : chaque objet du moteur est
+  apparié à l'entrée du modèle qui porte **son identifiant**, chaque entrée
+  n'étant consommée qu'**une fois** (`entreePrise` / `busPris`) ; un identifiant
+  de modèle vide n'écrase plus l'identité d'un objet du moteur ; un objet non
+  apparié ne reçoit **aucun** état.
+
+### 10.2 Défauts LIÉS découverts par l'inspection obligatoire (et corrigés)
+
+La demande imposait de ne pas s'arrêter au défaut d'insertion et d'inspecter
+toute dépendance positionnelle restante. Huit défauts réels supplémentaires ont
+été constatés dans le code, puis corrigés et testés.
+
+| # | Couche | Défaut constaté (code vérifié) | Cause technique exacte | Correction | Preuve |
+|---|---|---|---|---|---|
+| 1 | moteur | Identités provisoires **ambiguës** : un objet créé par le moteur pouvait porter provisoirement l'identité d'un canal du projet et être résolu comme destination de routage à sa place | `createTrack()` posait `"native_" + tracks.size()` — **le même préfixe que le générateur du modèle** (`makeTrackId()`) ; `createBus()` calculait un `maxN` sur les `bus_N` existants, schéma **identique aux ids de bus du modèle** | `provisionalTrackId()` / `provisionalBusId()` : préfixes moteur distincts (`engine_track_N`, `engine_bus_N`), unicité vérifiée côté **moteur ET modèle** | T17–T22 (aucune identité provisoire publiée : `stateJson()` ne contient plus `pending_`) |
+| 2 | moteur | Une piste était recâblée sur **un autre bus** que celui du modèle après renommage, homonymie ou réorganisation des bus | `resolveTrackOutput()` comparait le **libellé** `outputDevice` aux **noms** des bus et **retournait avant** la résolution par `busId` | `busId` (identité stable) résolu **AVANT** tout ; nom puis indice uniquement en **repli** pour les anciens projets sans identité | **T19** : contre-preuve ciblée — réconciliations corrigées mais `resolveTrackOutput()` inchangé → **5 ECHEC** (câblages piste→bus) |
+| 3 | modèle | `setTrack {field:"bus"}` laissait un **libellé de destination périmé** (« Bus A ») sur une piste sommée dans un autre bus : affichage faux **et** repli par nom du moteur sur le mauvais bus | `assignTrackBus()` pose indice + `busId` mais ne touche pas `outputDevice`, contrairement à `setTrackRouting` | le libellé suit le bus réellement affecté (un canal sommé dans un Groupe/FX conserve le nom du Groupe, sa destination réelle) | **T19** (routages mesurés sur les connexions du graphe) |
+| 4 | moteur | Les **inserts de bus** du modèle étaient **effacés PAR INDICE** à chaque synchronisation — donc à chaque publication d'état vers l'interface (`stateJson()`), à chaque opération d'insert sur une **piste** et à la fin de l'analyse des greffons ; la réconciliation suivante retirait alors du graphe les greffons ainsi effacés | `syncInsertsToCore()` se terminait par `for (i < buses.size() && i < core.state.buses.size()) core.state.buses[i].inserts.clear();` — le modèle est pourtant la **seule source** des inserts de bus (aucune commande ne les ajoute au graphe) | état réel des greffons de bus recopié **PAR IDENTITÉ** (`coreBusIndexOf(busId)`) ; une déclaration dont l'instanciation est encore en cours (liste du moteur vide) est **conservée** ; facteur commun `insertStateOf()` | **T22** : contre-preuve — `Engine.h`/`AlphaProjectCore.h` de `0c19f29` → **20 ECHEC** |
+| 5 | moteur | Les commandes d'insert portant sur un **bus** (`"kind":"bus"`) étaient **détournées vers le chemin des inserts de piste** : elles visaient la piste sélectionnée (`index`, défaut `selectedTrack`) et le bus restait inchangé — sur une machine où le greffon est analysé, le greffon aurait été ajouté **à la piste** | `if (cmd == "addInsert") { addInsertReal (jInt (p, "index", core.state.selectedTrack), …) }` sans examiner `kind` ; `removeInsert`, `moveInsert`, `setInsertBypass`, `setInsertParameter` idem | ces commandes, quand `kind == "bus"`, passent par le modèle (`dispatchCore(cmd, p, true)`) qui les instancie réellement dans le graphe **par identité de bus** (`reconcileBusInsertsWithCore`) | **T22** : pré-correction, `addInsert {kind:"bus"}` répondait `Greffon introuvable dans la liste analysée : VST3|Comp|Alpha|1001…` et `setInsertBypass {kind:"bus"}` répondait `Indice d'insert invalide` |
+| 6 | modèle | La cible d'un insert de bus ne pouvait être désignée que **PAR INDICE** (`busIndex`) : un bus réordonné/supprimé recevait les greffons d'un autre | `insertTarget()` et `commitInserts()` lisaient `jInt (p, "busIndex", …)` alors que `setBus`, `setBusRouting` et `removeBus` acceptent déjà l'identité stable | `insertBusIndex()` : `busId`/`id` accepté (identité stable), `busIndex` en compatibilité, **busId inconnu refusé explicitement** (jamais replié sur un autre bus) | **T22** (`busId` inconnu → commande refusée, rien n'est écrit) |
+| 7 | moteur | `buildStateFromEngine()` appareillait les inserts **pré-analysés** au chargement d'un `.alpha` ancien **PAR POSITION** dans la liste du moteur | `if (loadedInserts != nullptr && ti < loadedInserts->size()) ts.inserts = (*loadedInserts)[ti];` | `LoadedInserts = vector<pair<String, vector<InsertState>>>` : appariement **par identité de piste**, chaque entrée consommée une fois (`insertsUtilises`) | T16 (chargement/migration `.alpha`) non régressé ; durcissement sans changement observable dans le chemin actuel (l'ordre de création y est garanti identique) — déclaré comme tel |
+| 8 | moteur | Filets de destruction **positionnels** (`remove*(back())`) capables de détruire un canal légitime | voir §10.1 points 2 et 4 | supprimés : la destruction ne porte que sur les objets **non consommés** par l'appariement | T20 (suppressions + insertions + réorganisation simultanées) |
+
+### 10.3 Tests comportementaux ajoutés (`tests/engine-behaviour.test.cpp`)
+
+**221 vérifications réelles** ajoutées (T17 → T22), portant sur les
+**identifiants de nœuds du graphe audio** (`srcId`, `tapId`, `faderId`, nœuds de
+départ, nœuds d'insert), les **connexions réelles** du graphe
+(`countConn`/`countFrom`/`countTo`), l'**état publié** (`stateJson()`) et les
+**fichiers de prise réellement écrits** — jamais sur la présence d'une chaîne
+dans le code source. Le fichier passe de 345 à **566 vérifications**.
+
+| Test | Scénario | Ce qui est mesuré |
+|---|---|---|
+| **T17** | insertion d'une piste **EN PREMIÈRE position** (4 pistes + groupe + dossier préexistants) | signatures de nœuds mémorisées **avant** ; chaque ancienne piste conserve **exactement** ses nœuds (`srcId/tapId/faderId` + départs + inserts) ; ordre final du moteur = ordre du modèle ; routages et inserts restés sur leur propriétaire ; **aucun** nœud préexistant réaffecté à la piste neuve (comparaison de la liste complète des uid) ; aucune identité provisoire publiée ; graphe vivant après `pump()` |
+| **T18** | insertion **AU MILIEU** + **réorganisation simultanée** | identités et nœuds par piste ; inserts et départs restés au propriétaire initial ; appartenance (`parent`) et destination (`outputTrackId`) intactes ; niveaux restés sur leur canal ; types restés sur leur canal ; connexions réelles groupe→membres (2 canaux) |
+| **T19** | insertion et réorganisation des **BUS** (bus neuf en **1re** position, puis **au milieu**) | chaque bus conserve SES nœuds (`id`, `tapId`, départs, inserts) ; le bus neuf a ses propres nœuds ; noms et sortie physique restés sur leur bus ; **les pistes pointent toujours vers les bons bus** — mesuré sur les connexions réelles `faderId → busHeadOf(bus)` (2 canaux) ; affectations `busId` conservées par identité ; signatures des pistes inchangées |
+| **T20** | **suppression au milieu + insertion ailleurs + réorganisation simultanée** | survivants gardent leur identité **et** leurs nœuds ; aucun objet supprimé ne réapparaît (uid absents du graphe) ; voies de prise et fichiers conservés ; aucune identité provisoire publiée |
+| **T21** | **enregistrement réel** pendant une modification structurelle (3 pistes armées, prise démarrée dans le harnais, insertion + suppression pendant la prise) | voies de prise attachées aux **bons** objets et aux **bons fichiers** ; octets réellement écrits accessibles ; voie du canal supprimé **détachée** ; aucun pointeur invalide ni corruption (pompage audio réel pendant et après) ; aucune prise importée sur la piste ajoutée pendant l'enregistrement ; identités conservées jusqu'au bout de la prise |
+| **T22** | **inserts de bus** : commandes réelles, identité et conservation | un greffon différent déclaré sur chaque bus **par identité** (`busId`) ; chaque bus porte SON greffon (nom + uid réels) ; **aucune piste** ne reçoit de greffon (moteur et modèle) ; `busId` inconnu **refusé** sans effet ; inserts **conservés après publication d'état** (`stateJson()`) et après `syncInsertsToCore()` ; publiés à l'interface ; chaque greffon **suit son bus** lors d'une réorganisation ; survivants intacts après suppression d'un bus au milieu ; le greffon du bus supprimé ne réapparaît **sur aucun autre bus** ; publication honnête après suppression ; bypass inscrit sur le **bon** bus uniquement |
+
+Les libellés de fin de test sont désormais **honnêtes** : `rapport()` n'affiche
+`PASS` que si **aucune** vérification du test n'a échoué (`FAIL (n
+vérification(s) en échec)` sinon). Aucun test existant (T1 → T16) n'a été
+supprimé, contourné, désactivé ni affaibli ; les garanties T13 → T16 sont
+intégralement conservées et toujours vertes.
+
+### 10.4 Contre-preuves exécutées (le code corrigé est nécessaire)
+
+| État du code | Tests | Résultat réel |
+|---|---|---|
+| `Engine.h` + `AlphaProjectCore.h` du commit `0c19f29` (schéma `pending_`), tests T17 → T22 | harnais comportemental complet | **exit 1 — 44 ECHEC** : T17 **4**, T18 **3**, T19 **10**, T20 **1**, T21 **6**, T22 **20**. Libellés réels : nœuds non conservés après insertion en tête/au milieu (pistes **et** bus), câblages départs/faders perdus, voies de prise pointant sur les mauvais fichiers, voie non détachée après `removeTrack`, prise importée sur la mauvaise piste, inserts de bus effacés par la publication d'état, commandes d'insert de bus détournées |
+| réconciliations corrigées, `resolveTrackOutput()` **inchangé** | T19 | **5 ECHEC** — « A toujours câblée sur SON bus (2 canaux) », « B toujours câblée sur SON bus », « C … », « B toujours câblée sur le bus Effets », « A toujours câblée sur le bus Retours » : preuve que la résolution par **nom** du bus était un défaut **indépendant** |
+| réconciliations + routage corrigés, `syncInsertsToCore()`/commandes d'insert **inchangés** | T22 | **20 ECHEC** (voir §10.2 lignes 4, 5 et 6) |
+| code final `4081b64` | T1 → T22 | **exit 0 — `BEHAVIOUR_OK`**, 0 ECHEC |
+
+### 10.5 Fichiers modifiés (commit `4081b64`)
+
+| Fichier | Modifications |
+|---|---|
+| `Engines/ALPHA-Studio/Source/Engine.h` | `provisionalTrackId()`/`provisionalBusId()` (nouveaux) ; `createTrack()`/`createBus()` (identité provisoire non ambiguë, bloc `maxN` supprimé) ; `resolveTrackOutput()` (bus par identité avant le libellé) ; `reconcileTracksWithCore()`/`reconcileBusesWithCore()` (réécrits : appariement par identité, identité définitive dès la création, remise en ordre par déplacement de `unique_ptr`, filets de détachement) ; `applyCoreState()` (appariement par identité avec consommation unique, pistes **et** bus) ; `insertStateOf()` (nouveau) ; `syncInsertsToCore()` (inserts de bus par identité, plus d'effacement par indice) ; `buildStateFromEngine()`/`syncCoreFromEngine()`/`loadProject()` (`LoadedInserts` apparié par identité) ; routage vers le modèle des commandes d'insert `kind:"bus"` |
+| `Engines/ALPHA-Studio/Source/AlphaProjectCore.h` | `insertBusIndex()` (nouveau) ; `insertTarget()`/`commitInserts()` (bus visé par identité stable, busId inconnu refusé) ; `setTrack {field:"bus"}` (libellé de destination cohérent avec le bus réel) |
+| `tests/engine-behaviour.test.cpp` | T17, T18, T19, T20, T21, **T22** (221 vérifications) + helpers `trackSignature`, `busSignature`, `uidNodesCanaux`, `uidsPiste`, `jsonArray`, `docState`, `entreeId`, `entreeNeuve`, `insertBusNom`, `nbInsertsBus`, `insertBusUid`, `rapport` |
+
+Aucune modification d'`UI/AlphaStudio/src/*` ni de `native-bridge.js` : le
+livrable embarqué `alpha-studio.html` n'avait pas à être régénéré (vérifié :
+`git status` ne liste que les trois fichiers ci-dessus).
+
+### 10.6 Résultats réellement exécutés (sandbox Linux, JUCE 8)
+
+| Suite | Commande | Résultat |
+|---|---|---|
+| Noyau C++ (modèle) | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **exit 0 — 12 groupes de tests PASS** |
+| Comportementaux moteur | `g++ -std=c++17 -O1 -pthread … tests/engine-behaviour.test.cpp … && /tmp/alpha-engine-test/behaviour` | **exit 0 — `BEHAVIOUR_OK`, T1 → T22 PASS, 0 ECHEC** |
+| Tests JS (pont, UI, persistance, native) | `node --test tests/*.test.js` | **83 tests, 83 pass, 0 fail** |
+| Intégration complète | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` | **exit 0 — 5/5** (livrable régénéré, syntaxe JS, noyau C++, J1 + pont J2 → J6 + POINT 1 volet 5, syntaxe JUCE 8 + propreté + grep de contrôle) |
+| Propreté du diff | `git diff --check` | **exit 0** (aucune erreur de blanc) |
+
+### 10.7 Compilation Windows Release MSVC, WebView2 et installateur
+
+Le commit `4081b64` touche `Engines/ALPHA-Studio/Source/**` et `tests/**` : les
+filtres de chemins du workflow ont déclenché **automatiquement** au push
+
+- **run `46191787217`** (« Windows JUCE/WebView2 build ») → **success** en
+  4 min 05 s : job « Tests internes C++17, J1 et pont J2-J6 » **success**
+  (JUCE 8.0.4 cloné, `tests/run.sh` complet : 12 groupes C++, 83 tests JS,
+  syntaxe JUCE `-Werror`) et job « Compilation Windows / WebView2 » **success**
+  avec ses **15 étapes** vertes — paquet WebView2 pour JUCE 8.0.4, SDK ASIO
+  Steinberg, bootstrapper WebView2 Evergreen, configuration CMake **Visual
+  Studio 17 2022 / x64**, **`cmake --build build --config Release`** (MSVC
+  Release), copie de `WebView2Loader.dll`, préparation du dossier installable,
+  **construction de l'installateur Inno Setup 0.5.2**, publication des deux
+  artefacts et **test silencieux installation / désinstallation** ;
+- **run `46191787290`** (« J1 Web Audio regression », runner ubuntu) →
+  **success** en 25 s.
+
+Artefacts : **`ALPHAStudio-Setup-0.5.2-x64`** = **9 280 953 octets**,
+**`ALPHA-Studio-Windows`** = **12 202 297 octets**.
+
+Le commit de documentation qui suit (fichiers `.md` racine, hors filtres de
+chemins) ne déclenche rien : un run **`workflow_dispatch` est lancé sur cette
+tête finale** dès le push, pour que la compilation porte sur la tête de branche
+et non sur un commit intermédiaire. Son identifiant et ses résultats sont
+reportés dans le rapport final de mission (12 points) et en §10.9. Détail
+complet : `TEST_REPORT.md` §3.9.
+
+### 10.8 Limites réellement restantes (honnêtes)
+
+- **Aucun greffon VST3 réel** dans le harnais Linux : les inserts de bus sont
+  vérifiés au niveau du **modèle**, de l'**état publié** et de l'**identité des
+  bus** (T22) ; leur **instanciation** dans le graphe (`findPlugin` →
+  `createPluginInstanceAsync`) reste à valider sur une machine Windows avec des
+  greffons analysés (limite **C3/W-3**, inchangée).
+- **Aucune carte audio matérielle** : les mesures sont faites sur le graphe
+  JUCE en sandbox (limites C3/W-3).
+- **W-1/W-2** : installation sur une machine utilisateur non exécutée
+  (installation/désinstallation silencieuses sur le runner CI uniquement).
+- **N-2 → N-5** : audit visuel des 59 fenêtres dans un vrai navigateur jamais
+  effectué ; interface non essayée dans WebView2 réel avec le moteur natif en
+  ligne.
+- **V-1** : piste vidéo publiée et verrouillée, aucun décodage vidéo réel.
+- **D9** : compensation de latence des inserts jamais implémentée.
+- **Canaux FX mono/surround** : **non implémentés** et déclarés comme tels.
+- Le durcissement §10.2 ligne 7 (`LoadedInserts` par identité) n'a **pas** de
+  comportement observable différent dans le chemin de chargement actuel (l'ordre
+  de création y est garanti identique) : il est couvert par non-régression T16,
+  et non par un test qui échouerait avant correction. Déclaré comme tel.
+
+### 10.9 Version finale, commits et CI
+
+- **Version : 0.5.2 conservée** — aucune nouvelle version n'est justifiée par la
+  règle de versionnement du dépôt (`CHANGELOG.md`, en-tête) : il s'agit de
+  corrections de défauts du POINT 1 à l'intérieur de la même livraison, sans
+  nouvelle fonctionnalité visible ni rupture de format. Toutes les déclarations
+  (`CMakeLists.txt`, `installer/ALPHAStudio.iss`, `.github/workflows/windows-build.yml`,
+  `Engine.h`, `Source/Main.cpp`, `native-bridge.js`, livrable) restent à 0.5.2.
+- **Commit des corrections** : `4081b64` (code + tests) — documentation dans le
+  commit suivant de la même branche.
+- **CI Windows du commit de code** : run **`46191787217`** → **success**
+  (MSVC Release, installateur 0.5.2, installation/désinstallation silencieuses),
+  artefacts **`ALPHAStudio-Setup-0.5.2-x64`** (9 280 953 o) et
+  **`ALPHA-Studio-Windows`** (12 202 297 o) ; run **`46191787290`**
+  (« J1 Web Audio regression ») → **success**.
+- **CI de la TÊTE FINALE** : run `workflow_dispatch` déclenché sur le commit de
+  documentation (tête de branche) — identifiant et résultats dans le rapport
+  final de mission et `TEST_REPORT.md` §3.9.
+
+Le **POINT 2 n'a pas été commencé** ; ce rapport attend la **vérification
+indépendante** avant tout passage au POINT 2.

@@ -7,7 +7,9 @@ simulé : chaque ligne correspond à une commande exécutée dont le résultat e
 vérifiable. Ce qui n'a pas été testé est listé explicitement en section 4.
 Les sections 3 → 3.7 conservent les résultats **historiques** des livraisons
 0.5.1 et des pushes POINT 1 précédents (compteurs de l'époque inclus) ; les
-résultats de la tête de branche sont en section 2 et en section 3.8.
+résultats de la tête de branche sont en section 2 et en sections **3.8** et
+**3.9** (mission corrective finale POINT 1 : insertion et réconciliation PAR
+IDENTITÉ, commit `4081b64`).
 
 ## 1. Environnement de test
 
@@ -259,7 +261,7 @@ Toutes les commandes ci-dessous ont été réellement exécutées le 28 novembre
 | Syntaxe JUCE 8 | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/juce-syntax.sh` | OK (`-Werror`, Engine.h + hôte WebView2 + application de référence) |
 | Livrable | `python3 UI/AlphaStudio/build.py` | `alpha-studio.html` : **1 224 696 octets** |
 
-### Détail du harnais comportemental moteur (T1–T16, `tests/engine-behaviour.test.cpp`)
+### Détail du harnais comportemental moteur (T1–T16, `tests/engine-behaviour.test.cpp` ; T17–T22 en section 3.9)
 
 Ce harnais est **mesuré**, pas statique : il construit un `AlphaEngine` réel
 avec le graphe JUCE 8.0.4, le pompe bloc par bloc et vérifie les
@@ -500,6 +502,122 @@ sur `windows-2022`, les tests internes y sont rejoués verts et l'installateur
 0.5.2 est construit puis installé/désinstallé silencieusement. Ce qu'elle ne
 prouve pas : aucun son sur carte audio matérielle, aucun greffon VST3 réel,
 aucune installation sur une machine utilisateur (W-1/W-2/W-3, C3).
+
+### 3.9 Résultats — mission corrective finale POINT 1 : insertion et réconciliation PAR IDENTITÉ (commit `4081b64`, 28 novembre 2026)
+
+Périmètre : défaut d'**insertion en tête/au milieu** d'une liste réordonnée
+(pistes **et** bus) signalé par la vérification indépendante, plus l'inspection
+obligatoire de **toute dépendance positionnelle restante** (`applyCoreState`,
+`syncCoreFromEngine`, `syncInsertsToCore`, `syncClipsFromCore`,
+`reconcileTracksWithCore`, `reconcileBusesWithCore`,
+`reconcileInsertsWithCore`, `reconcileBusInsertsWithCore`, pistes armées, voies
+d'enregistrement, départs et destinations de routage). Détail des défauts, des
+causes exactes et des corrections : `POINT1-INTEGRAL.md` §10. Toutes les
+commandes ci-dessous ont été réellement exécutées ; aucune n'est simulée.
+
+| Vérification | Commande réelle | Résultat |
+|---|---|---|
+| Modèle C++ (12 groupes) | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS** (RC=0), 0 échec |
+| Moteur comportemental (**T1 → T22**, `AlphaEngine` réel pompé) | recette §3.3 → `stdbuf -o0 /tmp/alpha-engine-test/behaviour` | **RC=0 — `BEHAVIOUR_OK`**, 0 ECHEC ; T17, T18, T19, T20, T21, **T22** PASS ; T1 → T16 **sans régression** |
+| Tests JS (10 fichiers) | `node --test tests/*.test.js` | **83 tests, 83 pass, 0 fail** |
+| Suite complète | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` | **5/5 étapes vertes** (RC=0) |
+| Livrable regroupé | `python3 UI/AlphaStudio/build.py` (exécuté par `tests/run.sh`) | `UI/AlphaStudio/alpha-studio.html` : **1 253 084 octets**, **inchangé** (aucune édition d'`UI/AlphaStudio/src/*` ni de `native-bridge.js` dans cette mission) |
+| Hygiène | `git diff --check` | **propre** (RC=0) |
+| Périmètre des fichiers | `git status --porcelain` après commit | 3 fichiers : `Engines/ALPHA-Studio/Source/Engine.h`, `Engines/ALPHA-Studio/Source/AlphaProjectCore.h`, `tests/engine-behaviour.test.cpp` |
+
+#### Nouveaux tests comportementaux (T17 → T22, 221 vérifications réelles)
+
+Le harnais passe de 345 à **566 vérifications** (`CHECK`). Chaque vérification
+porte sur des **valeurs réelles** : identifiants de nœuds du graphe audio
+(`srcId`, `tapId`, `faderId`, nœuds de départ, nœuds d'insert — comparés par
+`uid`), connexions réelles du graphe (`countConn`/`countFrom`/`countTo`), état
+publié à l'interface (`stateJson()`) et fichiers de prise réellement écrits.
+Aucune assertion sur la présence d'un nom de fonction ou d'une chaîne dans le
+code source.
+
+- **T17 — insertion d'une piste EN PREMIÈRE position** (4 pistes + groupe +
+  dossier préexistants) : signatures de nœuds mémorisées **avant** ; chaque
+  ancienne piste conserve **exactement** ses nœuds ; ordre final du moteur =
+  ordre du modèle ; routages (`outputTrackId`, `parent`) et inserts restés sur
+  leur propriétaire ; **aucun** nœud préexistant réaffecté à la piste neuve
+  (comparaison de la liste complète des uid des canaux) ; aucune identité
+  provisoire publiée ; graphe vivant après pompage.
+- **T18 — insertion AU MILIEU + réorganisation simultanée** : identités et nœuds
+  par piste ; inserts et départs restés au propriétaire initial ; appartenance
+  et destination intactes ; niveaux et types restés sur leur canal ; connexions
+  réelles groupe → membres mesurées (`countConn == 2`).
+- **T19 — insertion et réorganisation des BUS** (bus neuf en **1re** position,
+  puis **au milieu**) : chaque bus conserve SES nœuds (`id`, `tapId`, départs,
+  inserts) ; le bus neuf a ses propres nœuds ; noms et sortie physique restés
+  sur leur bus ; **les pistes pointent toujours vers les bons bus**, mesuré sur
+  les connexions réelles `faderId → busHeadOf(bus)` (2 canaux) ; affectations
+  `busId` conservées par identité ; signatures des pistes inchangées.
+- **T20 — suppressions + insertions + réorganisation combinées** : les
+  survivants gardent leur identité **et** leurs nœuds ; aucun objet supprimé ne
+  réapparaît (uid absents du graphe) ; voies de prise et fichiers conservés ;
+  aucune identité provisoire publiée.
+- **T21 — enregistrement RÉEL pendant une modification structurelle** (3 pistes
+  armées, prise démarrée dans le harnais, insertion **et** suppression pendant
+  la prise) : voies de prise attachées aux **bons** objets et aux **bons
+  fichiers** ; octets réellement écrits accessibles ; voie du canal supprimé
+  **détachée** ; pompage audio réel pendant et après (aucun pointeur invalide ni
+  corruption) ; aucune prise importée sur la piste ajoutée pendant
+  l'enregistrement ; identités conservées jusqu'au bout de la prise.
+- **T22 — inserts de bus : commandes réelles, identité et conservation** (40
+  vérifications) : un greffon différent déclaré sur chaque bus **par identité**
+  (`busId`) ; chaque bus porte SON greffon (nom **et** uid réels) ; **aucune
+  piste** ne reçoit de greffon (moteur et modèle) ; `busId` inconnu **refusé**
+  sans effet ; inserts **conservés après publication d'état** (`stateJson()`) et
+  après `syncInsertsToCore()` ; réellement publiés à l'interface ; chaque
+  greffon **suit son bus** lors d'une réorganisation ; survivants intacts après
+  suppression d'un bus au milieu ; le greffon du bus supprimé ne réapparaît
+  **sur aucun autre bus** ; publication honnête après suppression ; bypass
+  inscrit sur le **bon** bus uniquement.
+
+Les libellés de fin de test sont désormais **honnêtes** : `rapport()` n'affiche
+`PASS` que si **aucune** vérification du test n'a échoué (`FAIL (n
+vérification(s) en échec)` sinon). Aucun test existant (T1 → T16) n'a été
+supprimé, contourné, désactivé ni affaibli.
+
+#### Contre-preuves exécutées (le code corrigé est nécessaire)
+
+| État du code | Résultat réel du harnais |
+|---|---|
+| `Engine.h` + `AlphaProjectCore.h` du commit `0c19f29` (schéma `pending_`), tests T17 → T22 présents | **RC=1 — 44 ECHEC** : T17 **4**, T18 **3**, T19 **10**, T20 **1**, T21 **6**, T22 **20**. Libellés réels : « A a conservé SES nœuds (src/tap/fader/départ) », « aucun nœud existant n'a été réaffecté à la nouvelle piste », « le bus 1/3/4 a conservé SES nœuds », « A/B/C toujours câblée sur SON bus », « tous les survivants ont conservé leurs nœuds », « chaque voie a conservé SON fichier après l'insertion », « la voie du canal supprimé est détachée », « aucune prise importée sur la piste ajoutée pendant l'enregistrement », « inserts de bus conservés après une publication d'état », « insert ajouté au bus 1 par identité », « bypass réellement inscrit sur le bus visé » |
+| réconciliations corrigées, `resolveTrackOutput()` **inchangé** | **5 ECHEC** (T19 uniquement) : câblages piste → bus perdus — preuve que la résolution du bus **par nom** était un défaut **indépendant** |
+| réconciliations + routage corrigés, `syncInsertsToCore()` et commandes d'insert **inchangés** | **20 ECHEC** (T22 uniquement) ; messages réels pré-correction : `addInsert {kind:"bus"}` → « Greffon introuvable dans la liste analysée : VST3\|Comp\|Alpha\|1001 — lancer « Périphériques ▸ Gestionnaire de greffons ▸ Analyser ». », `setInsertBypass {kind:"bus"}` → « Indice d'insert invalide » |
+| code final `4081b64` | **RC=0 — `BEHAVIOUR_OK`**, T1 → T22 PASS |
+
+#### CI du commit `4081b643301a11737f170415bc361bfc30f7c1bf`
+
+| Workflow | Run | Jobs | Résultat |
+|---|---|---|---|
+| Windows JUCE/WebView2 build | **46191787217** | « Tests internes C++17, J1 et pont J2-J6 » (JUCE 8.0.4 cloné, `tests/run.sh` complet : 12 groupes C++, **83 tests JS**, syntaxe JUCE `-Werror`) puis « Compilation Windows / WebView2 » (MSVC **Release** VS 2022, ASIO SDK, WebView2, Inno Setup, **installation/désinstallation silencieuses**) | **success** (4 min 05 s) — les deux jobs verts, **15 étapes** du job Windows en `success` dont « Compiler ALPHA Studio », « Construire l'installateur Inno Setup 0.5.2 » et « Test silencieux installation / désinstallation » |
+| J1 Web Audio regression | **46191787290** | `bash tests/run.sh` (runner ubuntu) | **success** (25 s) |
+
+Artefacts produits par la CI Windows : **`ALPHAStudio-Setup-0.5.2-x64`**
+(**9 280 953 octets** — installateur aux métadonnées 0.5.2) et
+**`ALPHA-Studio-Windows`** (**12 202 297 octets**).
+
+**Compilation de la TÊTE FINALE de la branche.** Le commit `4081b64` touche
+`Engines/ALPHA-Studio/Source/**` et `tests/**` : les filtres de chemins du
+workflow ont donc déclenché les deux runs ci-dessus **automatiquement** au push.
+Le commit de documentation qui les suit (présents fichiers `.md`, hors filtres)
+ne déclenche rien : un run `workflow_dispatch` est lancé **sur cette tête
+finale** dès le push, afin que la compilation MSVC Release, l'installateur et
+les tests d'installation/désinstallation silencieuses portent bien sur la tête
+de branche et non sur un commit intermédiaire. Son identifiant, ses jobs et ses
+artefacts sont reportés dans le **rapport final de mission** (12 points) rendu à
+l'utilisateur, et dans `POINT1-INTEGRAL.md` §10.9.
+
+Ce que la CI prouve : le modèle et le moteur corrigés **compilent en MSVC
+Release `-Werror`** sur `windows-2022`, les tests internes (12 groupes C++ +
+83 tests JS + syntaxe JUCE) y sont rejoués verts, l'installateur 0.5.2 est
+construit puis installé/désinstallé silencieusement. Ce qu'elle ne prouve pas :
+aucun son sur carte audio matérielle, aucun greffon VST3 réel chargé (donc
+**instanciation** des inserts de bus non prouvée — leur identité, leur
+conservation et leur publication le sont, T22), aucune installation sur une
+machine utilisateur (W-1/W-2/W-3, C3).
 
 ## 4. Ce qui N'A PAS été testé (limites honnêtes)
 
