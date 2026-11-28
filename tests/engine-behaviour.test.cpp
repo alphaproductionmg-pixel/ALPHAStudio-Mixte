@@ -12,7 +12,7 @@
      g++ -std=c++17 -O1 -pthread -ffunction-sections -fdata-sections \
        -I$X11STUB -I$JUCEBUILD -I$JUCE/modules \
        '-DJUCE_APP_CONFIG_HEADER="AppConfig.h"' -I<racine du dépôt> \
-       tests/engine-behaviour.test.cpp $JUCEBUILD/*.o \
+       tests/engine-behaviour.test.cpp et les objets JUCE compilés \
        -Wl,--gc-sections -o /tmp/alpha-behaviour -ldl
    Le TU définit juce_compilationDate/Time (normalement fournis par
    juce_core_CompilationTime.cpp).
