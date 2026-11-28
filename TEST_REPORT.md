@@ -697,12 +697,17 @@ syntaxe JUCE 8.0.4 (`Engine.h`, `AlphaWebMain.h`, `Main.cpp`), `git diff
 --check` propre.
 
 **CI du commit de code `b24e117`** (filtres `Engines/ALPHA-Studio/Source/**`
-et `tests/**` → déclenchement automatique au push) : runs `46197404765`
-(Windows JUCE/WebView2 build : MSVC Release, installateur 0.5.2,
-installation/désinstallation silencieuses) et `46197404766` (J1 Web Audio
-regression) — statuts et artefacts reportés dans `POINT1-INTEGRAL.md` §11.9 et
-le rapport final de mission. La tête finale (documentation) reçoit un run
-`workflow_dispatch` dédié.
+et `tests/**` → déclenchement automatique au push) : run **`46197404765`**
+(Windows JUCE/WebView2 build) → **success** — les deux jobs verts, dont la
+compilation **MSVC Release** du moteur corrigé, la construction de
+l'installateur Inno Setup 0.5.2 et le **test silencieux
+installation/désinstallation : success** ; run **`46197404766`** (J1 Web Audio
+regression) → **success**. La tête finale de documentation (`41adb6c`) a reçu
+le run `workflow_dispatch` **`46197635853`** → **success**, artefacts
+**`ALPHAStudio-Setup-0.5.2-x64`** (**9 284 749 octets** — l'installateur
+publié contient les corrections) et **`ALPHA-Studio-Windows`**
+(**12 210 864 octets**). Détail dans `POINT1-INTEGRAL.md` §11.9 et le rapport
+final de mission.
 
 Ce que ces résultats ne prouvent toujours pas : aucun greffon VST3 **réel**
 chargé (environnement sans modules), aucune carte audio matérielle, aucune

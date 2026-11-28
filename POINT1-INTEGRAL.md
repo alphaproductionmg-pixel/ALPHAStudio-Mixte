@@ -968,11 +968,19 @@ par le processeur », ratios RMS de T28 non conformes.
 ### 11.9 Version finale, commits et CI
 
 - **Version 0.5.2 conservée** (même livraison corrective).
-- **Commit de code** : `b24e117` — CI push : runs `46197404765`
-  (Windows JUCE/WebView2 build) et `46197404766` (J1 Web Audio regression).
-  Résultats détaillés : `TEST_REPORT.md` §3.10.
-- **Commit de documentation** : tête de branche (ce rapport), CI
-  `workflow_dispatch` déclenchée sur la tête finale.
+- **Commit de code** : `b24e117` — CI push : run **`46197404765`**
+  (Windows JUCE/WebView2 build) → **success** (les deux jobs : « Tests
+  internes C++17, J1 et pont J2-J6 » et « Compilation Windows / WebView2 »,
+  dont MSVC Release, installateur Inno Setup 0.5.2, **test silencieux
+  installation/désinstallation : success**) et run **`46197404766`**
+  (J1 Web Audio regression) → **success**.
+- **Commit de documentation** : `41adb6c` — CI `workflow_dispatch`
+  **`46197635853`** sur cette tête → **success** (mêmes jobs verts),
+  artefacts **`ALPHAStudio-Setup-0.5.2-x64`** (**9 284 749 octets**,
+  installateur contenant les corrections) et **`ALPHA-Studio-Windows`**
+  (**12 210 864 octets**). Le présent complément de résultats fait l'objet du
+  commit suivant (documentation seule, hors filtres de chemins de la CI).
+- Résultats détaillés : `TEST_REPORT.md` §3.10.
 
 Le **POINT 2 n'a pas été commencé** ; ce rapport attend la **vérification
 indépendante** avant tout passage au POINT 2.
