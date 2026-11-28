@@ -513,6 +513,7 @@ l'interdiction explicite des formes anciennes.
 | **Compilation Windows Release** | CI run **46187200706** sur `9c9f2d0eea9b96cc2fb068ddd04f0df061736d69` | **success** (4 min 23 s) — job « Tests internes C++17, J1 et pont J2-J6 » **success** (12 groupes C++, **83 tests JS**, syntaxe JUCE `-Werror`) et job « Compilation Windows / WebView2 » **success** (MSVC **Release**, ASIO SDK 2.3.4, WebView2 1.0.1901.177, Inno Setup, installation/désinstallation silencieuses) |
 | Artefacts CI | `gh api …/runs/46187200706/artifacts` | **`ALPHAStudio-Setup-0.5.2-x64`** (9 278 034 o) et `ALPHA-Studio-Windows` (12 199 128 o) |
 | CI J1 | run **46187200700** | **success** (35 s) |
+| **Compilation Windows Release de la tête de branche** (commit docs `3d4c73a`) | run **46188120868** déclenché par `workflow_dispatch` (les fichiers `.md` racine ne sont pas dans les filtres de chemins du push) | **success** — les deux jobs verts ; artefact **`ALPHAStudio-Setup-0.5.2-x64`** (9 279 297 o) et `ALPHA-Studio-Windows` (12 199 127 o) |
 
 ### 9.5 Contre-preuves (le code corrigé est nécessaire)
 

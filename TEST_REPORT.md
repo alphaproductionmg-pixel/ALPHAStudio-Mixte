@@ -488,7 +488,13 @@ CI du commit `9c9f2d0eea9b96cc2fb068ddd04f0df061736d69` :
 
 Artefacts produits par la CI Windows : **`ALPHAStudio-Setup-0.5.2-x64`**
 (9 278 034 octets — installateur aux métadonnées 0.5.2) et
-`ALPHA-Studio-Windows` (12 199 128 octets). Ce que la CI prouve : le modèle,
+`ALPHA-Studio-Windows` (12 199 128 octets).
+
+La tête de branche (commit de documentation `3d4c73a`, hors filtres de chemins
+du push) a été recompilée par un run déclenché manuellement :
+**46188120868** — « Tests internes C++17, J1 et pont J2-J6 » **success** et
+« Compilation Windows / WebView2 » **success**, artefact
+**`ALPHAStudio-Setup-0.5.2-x64`** (9 279 297 octets). Ce que la CI prouve : le modèle,
 le moteur et l'hôte WebView2 corrigés **compilent en MSVC Release `-Werror`**
 sur `windows-2022`, les tests internes y sont rejoués verts et l'installateur
 0.5.2 est construit puis installé/désinstallé silencieusement. Ce qu'elle ne
