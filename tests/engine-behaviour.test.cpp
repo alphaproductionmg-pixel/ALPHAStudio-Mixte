@@ -342,6 +342,37 @@ static void testProcessorMaths()
     }
 }
 
+
+static void testTempoTransport()
+{
+    AlphaEngine e;
+    e.core.state.bpm = 120.0;
+    e.core.state.fixedTempo = 100.0;
+    e.core.state.tempoMode = "track";
+    e.core.state.tempoEvents = { { 1.0, 120.0 }, { 5.0, 60.0 } };
+    e.core.state.signatures = { { 1.0, 4, 4 }, { 4.0, 7, 8 } };
+
+    const double trackSeconds = e.core.state.secondsAtBars (5.0);
+    e.transport.pos.store ((int64) std::llround (trackSeconds * e.sr()));
+    e.transport.playing.store (true);
+    e.tempoTick();
+    CHECK (std::abs (e.transport.bpm.load() - 60.0) < 1e-6, "tempo transport suit l'événement à la barre 5");
+    CHECK (e.transport.beatsPerBar.load() == 7, "métrique 7/8 publiée au moteur audio");
+    CHECK (std::abs (e.transport.beatSamples.load() - e.sr() * 0.5) < 2.0, "durée de croche correcte à 60 BPM en 7/8");
+    CHECK (std::abs ((double) e.transport.barStartSamples.load() / e.sr() - trackSeconds) < 1.0 / e.sr(),
+           "début de mesure aligné sur la carte tempo");
+
+    // Le mode fixe ignore les événements de tempo, sans perdre les signatures.
+    e.core.state.tempoMode = "fixed";
+    const double fixedSeconds = e.core.state.secondsAtBarsFixedTempo (5.0, 100.0);
+    e.transport.pos.store ((int64) std::llround (fixedSeconds * e.sr()));
+    e.tempoTick();
+    CHECK (std::abs (e.transport.bpm.load() - 100.0) < 1e-6, "tempo fixe réellement appliqué");
+    CHECK (e.transport.beatsPerBar.load() == 7, "signature conservée en mode fixe");
+    CHECK (std::abs ((double) e.transport.barStartSamples.load() / e.sr() - fixedSeconds) < 1.0 / e.sr(),
+           "position de mesure correcte en tempo fixe");
+}
+
 int main()
 {
     MessageManager::getInstance();
@@ -351,6 +382,7 @@ int main()
         { AlphaEngine e; testMultiRecording (e); }
         { AlphaEngine e; testOutputsAndRender (e); }
         testProcessorMaths();
+        testTempoTransport();
     }
     MessageManager::deleteInstance();
     if (failures == 0) std::printf ("BEHAVIOUR_OK — tous les tests comportementaux moteur PASS\n");
