@@ -16404,7 +16404,11 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
         format: String(ins.format || ''), file: String(ins.file || ''),
         latency: Number(ins.latencySamples || 0), bypassed: !!ins.bypassed,
         enabled: ins.enabled !== false, where: 'Bus ' + (bi + 1) + ' — ' + String(b.name || ''),
-        trackIndex: -1, insertIndex: k
+        trackIndex: -1, insertIndex: k,
+        /* CORRECTIONS POINT 1 (inserts de bus) — l'identité stable du bus est
+           portée par l'instance : le bypass d'un greffon de bus devient une
+           commande RÉELLE (kind:"bus" + busId), plus un simple toast. */
+        busId: String(b.id || '')
       })));
       return out;
     }
@@ -16518,9 +16522,18 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
             e.stopPropagation();
             const ins = instances()[+c.dataset.plbp];
             if (!ins) return;
+            /* CORRECTIONS POINT 1 (inserts de bus) — le bypass d'un insert de
+               BUS est une commande RÉELLE vérifiée par l'accusé du moteur
+               (kind:"bus" + busId + insertIndex) : auparavant un simple toast
+               informatif s'affichait et rien n'était transmis au graphe. */
             if (ins.trackIndex < 0) {
-              A.showToast('Bypass des greffons de bus : commandé par la table de mixage (bus ' +
-                (ins.insertIndex + 1) + ').', CTX);
+              if (!ins.busId) {
+                A.showToast('Bypass impossible : aucune identité stable publiée pour ce bus.', CTX);
+                return;
+              }
+              nativeCheckedSay('setInsertBypass',
+                { kind: 'bus', busId: ins.busId, insertIndex: ins.insertIndex, bypassed: !ins.bypassed },
+                'Bypass du greffon de bus', CTX).then((r) => { if (r.ok) redraw(); });
               return;
             }
             nativeCheckedSay('setInsertBypass',
@@ -19507,6 +19520,13 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     setFx: 1, setTrack: 1, setBus: 1, setSend: 1, addSend: 1, removeSend: 1,
     setMaster: 1, setControlRoom: 1, setPreferences: 1, setProjectInfo: 1,
     setMidiNotes: 1, setInsertBypass: 1, setInsertState: 1, resetMeters: 1,
+    /* CORRECTIONS POINT 1 (inserts de bus) — TOUTES les commandes d'insert
+       passent par le chemin vérifié : un succès affiché sans confirmation du
+       moteur est interdit. setInsertParameter pilotait le modèle sans accusé
+       vérifiable ; addInsert/removeInsert/moveInsert (pistes ET bus) sont
+       réellement appliquées par le moteur (graphe audio) et leurs erreurs
+       (greffon introuvable, indice invalide, bus inconnu) doivent remonter. */
+    setInsertParameter: 1, addInsert: 1, removeInsert: 1, moveInsert: 1,
     addTrack: 1, removeTrack: 1, duplicateTrack: 1, setChannelType: 1,
     /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — nouvelles commandes réelles du
        modèle : déplacement validé d'une piste (position + dossier) et

@@ -391,6 +391,13 @@
     setFx: 1, setTrack: 1, setBus: 1, setSend: 1, addSend: 1, removeSend: 1,
     setMaster: 1, setControlRoom: 1, setPreferences: 1, setProjectInfo: 1,
     setMidiNotes: 1, setInsertBypass: 1, setInsertState: 1, resetMeters: 1,
+    /* CORRECTIONS POINT 1 (inserts de bus) — TOUTES les commandes d'insert
+       passent par le chemin vérifié : un succès affiché sans confirmation du
+       moteur est interdit. setInsertParameter pilotait le modèle sans accusé
+       vérifiable ; addInsert/removeInsert/moveInsert (pistes ET bus) sont
+       réellement appliquées par le moteur (graphe audio) et leurs erreurs
+       (greffon introuvable, indice invalide, bus inconnu) doivent remonter. */
+    setInsertParameter: 1, addInsert: 1, removeInsert: 1, moveInsert: 1,
     addTrack: 1, removeTrack: 1, duplicateTrack: 1, setChannelType: 1,
     /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — nouvelles commandes réelles du
        modèle : déplacement validé d'une piste (position + dossier) et

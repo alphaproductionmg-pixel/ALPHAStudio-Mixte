@@ -141,7 +141,11 @@
         format: String(ins.format || ''), file: String(ins.file || ''),
         latency: Number(ins.latencySamples || 0), bypassed: !!ins.bypassed,
         enabled: ins.enabled !== false, where: 'Bus ' + (bi + 1) + ' — ' + String(b.name || ''),
-        trackIndex: -1, insertIndex: k
+        trackIndex: -1, insertIndex: k,
+        /* CORRECTIONS POINT 1 (inserts de bus) — l'identité stable du bus est
+           portée par l'instance : le bypass d'un greffon de bus devient une
+           commande RÉELLE (kind:"bus" + busId), plus un simple toast. */
+        busId: String(b.id || '')
       })));
       return out;
     }
@@ -255,9 +259,18 @@
             e.stopPropagation();
             const ins = instances()[+c.dataset.plbp];
             if (!ins) return;
+            /* CORRECTIONS POINT 1 (inserts de bus) — le bypass d'un insert de
+               BUS est une commande RÉELLE vérifiée par l'accusé du moteur
+               (kind:"bus" + busId + insertIndex) : auparavant un simple toast
+               informatif s'affichait et rien n'était transmis au graphe. */
             if (ins.trackIndex < 0) {
-              A.showToast('Bypass des greffons de bus : commandé par la table de mixage (bus ' +
-                (ins.insertIndex + 1) + ').', CTX);
+              if (!ins.busId) {
+                A.showToast('Bypass impossible : aucune identité stable publiée pour ce bus.', CTX);
+                return;
+              }
+              nativeCheckedSay('setInsertBypass',
+                { kind: 'bus', busId: ins.busId, insertIndex: ins.insertIndex, bypassed: !ins.bypassed },
+                'Bypass du greffon de bus', CTX).then((r) => { if (r.ok) redraw(); });
               return;
             }
             nativeCheckedSay('setInsertBypass',

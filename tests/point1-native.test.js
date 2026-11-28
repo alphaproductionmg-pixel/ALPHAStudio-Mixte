@@ -285,7 +285,15 @@ test('point1g — synchronisation non destructive : syncCoreFromEngine préserve
   assert.match(src, /void detachRecordingLanesOf \(Track\* t\)/);
   assert.match(src, /detachRecordingLanesOf \(t\);/);
   // Les inserts sont comparés par identité de greffon, pas seulement par nombre.
-  assert.match(src, /sameInserts \(t->inserts, wanted\)/);
+  // CORRECTIONS POINT 1 (inserts de bus) : la comparaison d'identité décide de
+  // la CONSERVATION des instances (conserverInsertsDeclares appelle
+  // sameInserts), et l'état réel (bypass, paramètres, état binaire) est ensuite
+  // appliqué aux instances conservées — vérifié comportementalement par
+  // T23→T28 du harnais natif.
+  assert.match(src, /sameInserts \(loaded, wanted\)/);
+  assert.match(src, /conserverInsertsDeclares \(t->inserts, wanted\)/);
+  assert.match(src, /conserverInsertsDeclares \(b->inserts, wanted\)/);
+  assert.match(src, /applyInsertStateToProcessor \(b->inserts\[k\], wanted\[k\]\)/);
   assert.match(src, /ts\.channelType = t->channelType\.toStdString\(\);/);
   assert.match(src, /ts\.sends = t->sends;/);
   assert.match(src, /ts\.syncChannelFlags\(\);/);

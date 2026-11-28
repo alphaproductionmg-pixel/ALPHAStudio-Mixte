@@ -1706,6 +1706,662 @@ static void testBusInsertsIdentity (AlphaEngine& e)
     rapport ("  T22 inserts de bus (commandes réelles, identité et conservation)", echecsAvant);
 }
 
+// ===========================================================================
+// T23 → T28 — CORRECTIONS POINT 1 : SYNCHRONISATION RÉELLE des paramètres et
+// de l'état binaire des INSERTS VST3 DES BUS.
+//
+// Défaut principal corrigé : reconcileBusInsertsWithCore() jugeait les inserts
+// « identiques » via sameInserts() — qui ne compare que l'IDENTITÉ du greffon
+// (uid, chemin ou nom) — puis n'appliquait QUE le bypass avant de continuer.
+// Les paramètres (setInsertParameter) et l'état binaire (setInsertState)
+// restaient dans le modèle sans jamais atteindre l'instance VST3 active, et la
+// publication d'état suivante (syncInsertsToCore) écrasait la demande de
+// l'utilisateur par les valeurs du processeur : modification perdue en silence.
+//
+// Aucun greffon VST3 commercial n'est installable dans l'environnement de
+// test ; le chemin RÉEL de transmission est vérifié avec un processeur de
+// test déterministe (ALPHA TestGain) réellement instancié dans le graphe par
+// le même code de production (findPlugin → AudioPluginFormatManager →
+// addBusInsert → reconcileBusInsertsWithCore → applyInsertStateToProcessor →
+// AudioProcessorParameter::setValueNotifyingHost). Ce processeur multiplie
+// l'audio par un facteur exactement connu, compte les applications d'état
+// binaire qu'il reçoit et expose ses paramètres RÉELS : tout est mesuré sur
+// l'objet vivant du graphe et sur le signal rendu, jamais sur une comparaison
+// de structures ou de JSON.
+namespace alphatest {
+
+class GainPlugin : public AudioPluginInstance
+{
+public:
+    explicit GainPlugin (int variante)
+        : AudioPluginInstance (BusesProperties().withInput ("In", AudioChannelSet::stereo(), true)
+                                                .withOutput ("Out", AudioChannelSet::stereo(), true)),
+          variante (variante)
+    {
+        // addParameter est protégé dans AudioProcessor et rendu privé par la
+        // using-declaration d'AudioPluginInstance : la qualification explicite
+        // rétablit l'accès protégé légitime de la classe dérivée.
+        AudioProcessor::addParameter (gain = new AudioParameterFloat (ParameterID { "gain", 1 }, "Gain", 0.0f, 1.0f, 1.0f));
+        AudioProcessor::addParameter (mix  = new AudioParameterFloat (ParameterID { "mix", 1 },  "Mix",  0.0f, 1.0f, 0.5f));
+    }
+
+    const String getName() const override { return variante == 2 ? "ALPHA TestGain2" : "ALPHA TestGain"; }
+    void fillInPluginDescription (PluginDescription& d) const override
+    {
+        d = PluginDescription();
+        d.name = getName();
+        d.uniqueId = 990000 + variante;
+        d.category = "Fx";
+        d.manufacturerName = "ALPHA";
+        d.version = "1.0";
+        d.fileOrIdentifier = variante == 2 ? "TESTGAIN2" : "TESTGAIN";
+        d.pluginFormatName = "ALPHA Test";
+        d.isInstrument = false;
+        d.numInputChannels = 2;
+        d.numOutputChannels = 2;
+    }
+
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout&) const override { return true; }
+
+    // Traitement DÉTERMINISTE : sortie = entrée × gain × (0,5 + mix).
+    // Par défaut (gain 1, mix 0,5) le facteur vaut exactement 1.
+    void processBlock (AudioBuffer<float>& buffer, MidiBuffer&) override
+    {
+        const float f = gain->get() * (0.5f + mix->get());
+        blocksProcessed.fetch_add (1);
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+                buffer.setSample (ch, i, buffer.getSample (ch, i) * f);
+    }
+
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const String getProgramName (int) override { return "Programme 1"; }
+    void changeProgramName (int, const String&) override {}
+
+    // État binaire réel : les deux valeurs normalisées (8 octets).
+    void getStateInformation (MemoryBlock& dest) override
+    {
+        MemoryOutputStream mo (dest, true);
+        mo.writeFloat (gain->get());
+        mo.writeFloat (mix->get());
+    }
+    void setStateInformation (const void* data, int size) override
+    {
+        if (data == nullptr || size < 8) { stateRejects.fetch_add (1); return; }   // état incompatible traité proprement
+        MemoryInputStream mi (data, (size_t) size, false);
+        gain->setValueNotifyingHost (jlimit (0.0f, 1.0f, mi.readFloat()));
+        mix->setValueNotifyingHost  (jlimit (0.0f, 1.0f, mi.readFloat()));
+        stateApplies.fetch_add (1);
+    }
+
+    std::atomic<int> stateApplies { 0 };    // états binaires RÉELLEMENT appliqués
+    std::atomic<int> stateRejects { 0 };    // états binaires refusés (trop courts / invalides)
+    std::atomic<int> blocksProcessed { 0 }; // blocs audio RÉELLEMENT traités dans le graphe
+    AudioParameterFloat* gain = nullptr;
+    AudioParameterFloat* mix = nullptr;
+    int variante = 1;
+};
+
+class TestFormat : public AudioPluginFormat
+{
+public:
+    String getName() const override { return "ALPHA Test"; }
+    void findAllTypesForFile (OwnedArray<PluginDescription>&, const String&) override {}
+    StringArray searchPathsForPlugins (const FileSearchPath&, bool, bool) override { return {}; }
+    bool fileMightContainThisPluginType (const String& id) override { return id.startsWithIgnoreCase ("TESTGAIN"); }
+    String getNameOfPluginFromIdentifier (const String& id) override { return id; }
+    bool pluginNeedsRescanning (const PluginDescription&) override { return false; }
+    bool doesPluginStillExist (const PluginDescription&) override { return true; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+    bool requiresUnblockedMessageThreadDuringCreation (const PluginDescription&) const override { return false; }
+    void createPluginInstance (const PluginDescription& d, double, int, PluginCreationCallback cb) override
+    {
+        cb (std::make_unique<GainPlugin> (d.uniqueId == 990002 ? 2 : 1), String());
+    }
+};
+
+} // namespace alphatest
+
+/* Enregistre le format de test et ses deux greffons dans le moteur : la suite
+   du test passe EXACTEMENT par le chemin de production (findPlugin,
+   AudioPluginFormatManager, addBusInsert, réconciliation). Le manager prend
+   possession du format ajouté (une instance par moteur). */
+static void enregistrerGreffonsTest (AlphaEngine& e)
+{
+    bool deja = false;
+    for (int i = 0; i < e.pluginFormats.getNumFormats(); ++i)
+        if (auto* f = e.pluginFormats.getFormat (i)) deja = deja || f->getName() == "ALPHA Test";
+    if (! deja) e.pluginFormats.addFormat (new alphatest::TestFormat());
+    PluginDescription d1;
+    d1.name = "TESTGAIN"; d1.fileOrIdentifier = "TESTGAIN"; d1.uniqueId = 990001;
+    d1.pluginFormatName = "ALPHA Test"; d1.manufacturerName = "ALPHA"; d1.category = "Fx";
+    d1.version = "1.0"; d1.numInputChannels = 2; d1.numOutputChannels = 2;
+    PluginDescription d2 = d1;
+    d2.name = "TESTGAIN2"; d2.fileOrIdentifier = "TESTGAIN2"; d2.uniqueId = 990002;
+    bool a1 = false, a2 = false;
+    for (const auto& t : e.knownPlugins.getTypes())
+    {
+        if (t.uniqueId == 990001) a1 = true;
+        if (t.uniqueId == 990002) a2 = true;
+    }
+    if (! a1) e.knownPlugins.addType (d1);
+    if (! a2) e.knownPlugins.addType (d2);
+}
+/* Pompe la file de messages jusqu'à ce que l'instanciation asynchrone réelle
+   (AudioPluginFormat::createPluginInstanceAsync → postMessage → graphe) soit
+   terminée : runDispatchLoopUntil traite les messages en attente sans poser
+   les drapeaux d'arrêt de JUCE (stopDispatchLoop les laisserait bloqués pour
+   tout le processus), donc la pompe est réutilisable entre tous les tests. */
+static void spinMessages (int tours = 40)
+{
+    auto* mm = MessageManager::getInstance();
+    for (int i = 0; i < tours; ++i)
+    {
+        mm->runDispatchLoopUntil (2);
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    }
+}
+static int busIdxMoteur (AlphaEngine& e, const String& busId)
+{
+    for (size_t i = 0; i < e.buses.size(); ++i) if (e.buses[i]->busId == busId) return (int) i;
+    return -1;
+}
+static int busIdxModele (AlphaEngine& e, const String& busId)
+{
+    for (size_t i = 0; i < e.core.state.buses.size(); ++i)
+        if (alphaString (e.core.state.buses[i].id) == busId) return (int) i;
+    return -1;
+}
+static alphatest::GainPlugin* gainBus (AlphaEngine& e, const String& busId, int slot)
+{
+    const int bi = busIdxMoteur (e, busId);
+    if (bi < 0 || slot < 0 || slot >= (int) e.buses[(size_t) bi]->inserts.size()) return nullptr;
+    auto& ins = e.buses[(size_t) bi]->inserts[(size_t) slot];
+    if (ins.node == nullptr) return nullptr;
+    return dynamic_cast<alphatest::GainPlugin*> (ins.node->getProcessor());
+}
+static int64 nodeIdBus (AlphaEngine& e, const String& busId, int slot)
+{
+    const int bi = busIdxMoteur (e, busId);
+    if (bi < 0 || slot < 0 || slot >= (int) e.buses[(size_t) bi]->inserts.size()) return -1;
+    const auto& ins = e.buses[(size_t) bi]->inserts[(size_t) slot];
+    return ins.node == nullptr ? -1 : (int64) ins.node->nodeID.uid;
+}
+static double paramModeleBus (AlphaEngine& e, const String& busId, int slot, int p)
+{
+    const int bi = busIdxModele (e, busId);
+    if (bi < 0) return -9.0;
+    const auto& ins = e.core.state.buses[(size_t) bi].inserts;
+    if (slot < 0 || slot >= (int) ins.size() || p < 0 || p >= (int) ins[(size_t) slot].params.size()) return -9.0;
+    return ins[(size_t) slot].params[(size_t) p];
+}
+static String etatModeleBus (AlphaEngine& e, const String& busId, int slot)
+{
+    const int bi = busIdxModele (e, busId);
+    if (bi < 0) return "absent";
+    const auto& ins = e.core.state.buses[(size_t) bi].inserts;
+    if (slot < 0 || slot >= (int) ins.size()) return "absent";
+    return alphaString (ins[(size_t) slot].stateBase64);
+}
+/* État binaire valide du greffon de test pour (gain, mix) donnés. */
+static String etatBinaireTest (float gain, float mix)
+{
+    MemoryBlock mb;
+    {   // le flux doit être clos pour que le bloc porte réellement les octets écrits
+        MemoryOutputStream mo (mb, true);
+        mo.writeFloat (gain);
+        mo.writeFloat (mix);
+    }
+    return alphaStd (Base64::toBase64 (mb.getData(), mb.getSize()));
+}
+
+// ---------------------------------------------------------------------------
+// T23 — un paramètre modifié atteint l'INSTANCE RÉELLE du greffon de bus, le
+//       modèle la conserve et les réconciliations/publications suivantes ne
+//       l'annulent pas (le défaut principal : bypass seul appliqué, puis la
+//       sync écrasait la demande).
+static void testInsertBusParamSync (AlphaEngine& e)
+{
+    const int echecsAvant = failures;
+    e.graph.prepareToPlay (e.sr(), 512);
+    enregistrerGreffonsTest (e);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"A\"}").isEmpty(), "T23 piste A créée");
+    const String b0 = e.buses[0]->busId;
+    CHECK (b0.isNotEmpty(), "T23 bus porteur identifié");
+
+    // ---- 1. insert ajouté au bus puis RÉELLEMENT instancié dans le graphe
+    CHECK (cmd (e, "addInsert", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"uid\":\"TESTGAIN\",\"name\":\"TESTGAIN\"}").isEmpty(),
+           "T23 insert TESTGAIN accepté par le modèle");
+    spinMessages();
+    CHECK ((int) e.buses[0]->inserts.size() == 1 && e.buses[0]->inserts[0].node != nullptr,
+           "T23 instance réelle créée dans le graphe");
+    auto* g = gainBus (e, b0, 0);
+    CHECK (g != nullptr, "T23 l'instance vivante est le processeur de test (même chemin que VST3)");
+    if (g == nullptr) { rapport ("  T23 synchronisation réelle d'un paramètre d'insert de bus", echecsAvant); return; }
+    const double gainAvant = g->gain->get();
+    CHECK (std::abs (gainAvant - 1.0) < 1e-4, "T23 valeur initiale réelle du paramètre Gain = 1");
+
+    // ---- 2. modification du paramètre → TRANSMISE au processeur vivant
+    CHECK (cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"paramIndex\":0,\"value\":0.25}").isEmpty(),
+           "T23 setInsertParameter accepté");
+    CHECK (std::abs ((double) g->gain->get() - 0.25) < 1e-4,
+           "T23 le PROCESSEUR RÉEL a reçu la valeur 0,25 (avant correction : resté à 1,0)");
+    CHECK (std::abs (paramModeleBus (e, b0, 0, 0) - 0.25) < 1e-4, "T23 le modèle conserve 0,25");
+
+    // ---- 3. réconciliations suivantes : la valeur ne revient PAS en arrière
+    e.applyCoreState (true);
+    CHECK (std::abs ((double) g->gain->get() - 0.25) < 1e-4, "T23 valeur conservée après applyCoreState");
+    e.applyCoreState (true);
+    CHECK (std::abs ((double) g->gain->get() - 0.25) < 1e-4, "T23 valeur conservée après une 2e réconciliation");
+    CHECK (std::abs (paramModeleBus (e, b0, 0, 0) - 0.25) < 1e-4, "T23 modèle toujours à 0,25");
+
+    // ---- 4. publication d'état (syncInsertsToCore) : plus d'écrasement
+    const String js = e.stateJson();
+    CHECK (std::abs (paramModeleBus (e, b0, 0, 0) - 0.25) < 1e-4,
+           "T23 la publication d'état n'écrase PAS la valeur (avant correction : retour à 1,0)");
+    CHECK (std::abs ((double) g->gain->get() - 0.25) < 1e-4, "T23 processeur toujours à 0,25 après publication");
+    CHECK (js.contains ("insertIssues"), "T23 les anomalies d'inserts sont publiées à l'interface");
+
+    // ---- 5. nouvelle valeur : encore transmise, sans recréer l'instance
+    const int64 idAvant = nodeIdBus (e, b0, 0);
+    CHECK (cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"paramIndex\":0,\"value\":0.7}").isEmpty(),
+           "T23 seconde modification acceptée");
+    CHECK (std::abs ((double) g->gain->get() - 0.7) < 1e-4, "T23 le processeur a reçu 0,7");
+    CHECK (nodeIdBus (e, b0, 0) == idAvant && nodeIdBus (e, b0, 0) >= 0,
+           "T23 l'instance n'a pas été détruite ni remplacée (même nœud du graphe)");
+
+    // ---- 6. bypass indépendant des paramètres
+    CHECK (cmd (e, "setInsertBypass", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"bypassed\":true}").isEmpty(),
+           "T23 bypass activé");
+    CHECK (e.buses[0]->inserts[0].node->isBypassed(), "T23 nœud réellement court-circuité");
+    CHECK (std::abs ((double) g->gain->get() - 0.7) < 1e-4, "T23 le bypass ne touche PAS aux paramètres");
+    CHECK (cmd (e, "setInsertBypass", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"bypassed\":false}").isEmpty(),
+           "T23 bypass désactivé");
+    CHECK (! e.buses[0]->inserts[0].node->isBypassed(), "T23 nœud de nouveau actif");
+    CHECK (std::abs ((double) g->gain->get() - 0.7) < 1e-4, "T23 paramètre intact après le bypass");
+    rapport ("  T23 synchronisation réelle d'un paramètre d'insert de bus", echecsAvant);
+}
+
+// ---------------------------------------------------------------------------
+// T24 — plusieurs paramètres indépendants : chacun atteint SON paramètre, les
+//       modifications successives ne réinitialisent pas les autres.
+static void testInsertBusParamsIndependants (AlphaEngine& e)
+{
+    const int echecsAvant = failures;
+    e.graph.prepareToPlay (e.sr(), 512);
+    enregistrerGreffonsTest (e);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"A\"}").isEmpty(), "T24 piste créée (les bus du moteur existent)");
+    CHECK ((int) e.buses.size() >= 2, "T24 au moins deux bus côté moteur");
+    const String b0 = e.buses[0]->busId;
+    CHECK (cmd (e, "addInsert", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"uid\":\"TESTGAIN\",\"name\":\"TESTGAIN\"}").isEmpty(),
+           "T24 insert ajouté");
+    spinMessages();
+    auto* g = gainBus (e, b0, 0);
+    CHECK (g != nullptr, "T24 instance réelle présente");
+    if (g == nullptr) { rapport ("  T24 paramètres multiples indépendants sur un insert de bus", echecsAvant); return; }
+    CHECK ((int) g->getParameters().size() == 2, "T24 le greffon expose deux paramètres réels");
+
+    // Gain seul → Mix ne bouge pas
+    CHECK (cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"paramIndex\":0,\"value\":0.3}").isEmpty(),
+           "T24 Gain ← 0,3");
+    CHECK (std::abs ((double) g->gain->get() - 0.3) < 1e-4, "T24 le processeur a reçu Gain 0,3");
+    CHECK (std::abs ((double) g->mix->get() - 0.5) < 1e-4, "T24 Mix reste à sa valeur 0,5 (aucune réinitialisation croisée)");
+
+    // Mix seul → Gain ne bouge pas
+    CHECK (cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"paramIndex\":1,\"value\":0.9}").isEmpty(),
+           "T24 Mix ← 0,9");
+    CHECK (std::abs ((double) g->mix->get() - 0.9) < 1e-4, "T24 le processeur a reçu Mix 0,9");
+    CHECK (std::abs ((double) g->gain->get() - 0.3) < 1e-4, "T24 Gain reste à 0,3 (chaque paramètre atteint SA cible)");
+    CHECK (std::abs (paramModeleBus (e, b0, 0, 0) - 0.3) < 1e-4 && std::abs (paramModeleBus (e, b0, 0, 1) - 0.9) < 1e-4,
+           "T24 le modèle porte les deux valeurs");
+
+    // Réconciliation + publication : les DEUX valeurs survivent
+    e.applyCoreState (true);
+    const String js = e.stateJson();
+    CHECK (std::abs ((double) g->gain->get() - 0.3) < 1e-4 && std::abs ((double) g->mix->get() - 0.9) < 1e-4,
+           "T24 les deux paramètres réels inchangés après réconciliation et publication");
+    CHECK (std::abs (paramModeleBus (e, b0, 0, 0) - 0.3) < 1e-4 && std::abs (paramModeleBus (e, b0, 0, 1) - 0.9) < 1e-4,
+           "T24 le modèle publié porte toujours 0,3 et 0,9");
+
+    // Valeur hors limites : bornée au format du greffon (0..1), jamais envoyée brute
+    CHECK (cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"paramIndex\":0,\"value\":3.5}").isEmpty(),
+           "T24 valeur 3,5 acceptée par le modèle (bornée)");
+    CHECK (std::abs ((double) g->gain->get() - 1.0) < 1e-4, "T24 le processeur a reçu la valeur bornée 1,0");
+    CHECK (std::abs ((double) g->mix->get() - 0.9) < 1e-4, "T24 Mix intact pendant le bornage");
+
+    // Indice au-delà des paramètres RÉELS du greffon : refus explicite, aucune
+    // valeur inventée (paramNames connus du modèle après synchronisation).
+    const String err = cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"paramIndex\":7,\"value\":0.5}");
+    CHECK (err.isNotEmpty(), "T24 paramètre inexistant REFUSÉ explicitement (rien d'inventé)");
+    CHECK ((int) g->getParameters().size() == 2, "T24 le greffon n'a pas reçu de paramètre fantôme");
+    (void) js;
+    rapport ("  T24 paramètres multiples indépendants sur un insert de bus", echecsAvant);
+}
+
+// ---------------------------------------------------------------------------
+// T25 — état binaire (stateBase64) : détecté et transmis à l'instance réelle
+//       même SANS changement d'identité du greffon ; jamais restauré
+//       inutilement ; états invalides/incompatibles traités proprement.
+static void testInsertBusEtatBinaire (AlphaEngine& e)
+{
+    const int echecsAvant = failures;
+    e.graph.prepareToPlay (e.sr(), 512);
+    enregistrerGreffonsTest (e);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"A\"}").isEmpty(), "T25 piste créée (les bus du moteur existent)");
+    CHECK ((int) e.buses.size() >= 2, "T25 au moins deux bus côté moteur");
+    const String b0 = e.buses[0]->busId;
+    CHECK (cmd (e, "addInsert", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"uid\":\"TESTGAIN\",\"name\":\"TESTGAIN\"}").isEmpty(),
+           "T25 insert ajouté");
+    spinMessages();
+    auto* g = gainBus (e, b0, 0);
+    CHECK (g != nullptr, "T25 instance réelle présente");
+    if (g == nullptr) { rapport ("  T25 état binaire transmis sans changement d'identité", echecsAvant); return; }
+    const int64 idInstance = nodeIdBus (e, b0, 0);
+
+    // ---- 1. premier état binaire valide → réellement appliqué au processeur
+    const int appliquesAvant = g->stateApplies.load();
+    CHECK (cmd (e, "setInsertState", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"stateBase64\":\""
+               + etatBinaireTest (0.4f, 0.7f) + "\"}").isEmpty(), "T25 état binaire (0,4 / 0,7) accepté");
+    CHECK (g->stateApplies.load() == appliquesAvant + 1, "T25 setStateInformation REÇU par le processeur");
+    CHECK (std::abs ((double) g->gain->get() - 0.4) < 1e-4 && std::abs ((double) g->mix->get() - 0.7) < 1e-4,
+           "T25 les paramètres réels portent l'état chargé (0,4 / 0,7)");
+    CHECK (nodeIdBus (e, b0, 0) == idInstance, "T25 même instance : identité inchangée");
+
+    // ---- 2. réconciliations suivantes : PAS de restauration inutile
+    const int apresPremier = g->stateApplies.load();
+    e.applyCoreState (true);
+    e.applyCoreState (true);
+    const String js = e.stateJson();
+    CHECK (g->stateApplies.load() == apresPremier,
+           "T25 l'état n'est PAS restauré à chaque réconciliation (aucune destruction de l'état vivant)");
+    CHECK (std::abs ((double) g->gain->get() - 0.4) < 1e-4, "T25 paramètres inchangés par les réconciliations");
+
+    // ---- 3. NOUVEL état binaire, toujours sans changement d'identité :
+    //         la nouvelle version est effectivement appliquée.
+    CHECK (cmd (e, "setInsertState", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"stateBase64\":\""
+               + etatBinaireTest (0.9f, 0.2f) + "\"}").isEmpty(), "T25 second état (0,9 / 0,2) accepté");
+    CHECK (g->stateApplies.load() == apresPremier + 1, "T25 la NOUVELLE version de l'état a été appliquée");
+    CHECK (std::abs ((double) g->gain->get() - 0.9) < 1e-4 && std::abs ((double) g->mix->get() - 0.2) < 1e-4,
+           "T25 les paramètres réels portent le nouvel état");
+    CHECK (nodeIdBus (e, b0, 0) == idInstance, "T25 l'instance fonctionnelle n'a pas été remplacée");
+
+    // ---- 4. état invalide : refusé par le modèle, rien n'est touché
+    const int avantInvalide = g->stateApplies.load();
+    CHECK (cmd (e, "setInsertState", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"stateBase64\":\"pas-du-base64!!!\"}").isNotEmpty(),
+           "T25 état base64 invalide REFUSÉ explicitement");
+    CHECK (g->stateApplies.load() == avantInvalide, "T25 rien n'a été transmis au processeur");
+    CHECK (std::abs ((double) g->gain->get() - 0.9) < 1e-4, "T25 paramètres intacts après refus");
+
+    // ---- 5. état décodable mais INCOMPATIBLE avec le greffon (trop court) :
+    //         traité proprement par le processeur, instance conservée.
+    CHECK (cmd (e, "setInsertState", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"stateBase64\":\"QUJDRA==\"}").isEmpty(),
+           "T25 état binaire court accepté par le modèle (validité syntaxique)");
+    CHECK (g->stateRejects.load() >= 1, "T25 le processeur a rejeté proprement l'état incompatible");
+    CHECK (std::abs ((double) g->gain->get() - 0.9) < 1e-4 && std::abs ((double) g->mix->get() - 0.2) < 1e-4,
+           "T25 état incompatible : paramètres vivants CONSERVÉS");
+    CHECK (nodeIdBus (e, b0, 0) == idInstance, "T25 instance toujours fonctionnelle après état incompatible");
+    e.stateJson();     // la publication resynchronise le modèle sur l'état vivant réel
+    /* Le modèle doit republier l'état RÉEL du greffon vivant — octet pour octet
+       avec ce que le processeur sérialise (les conversions internes de JUCE
+       peuvent écarter la valeur stockée du float d'origine d'un ULP ; c'est
+       l'état vivant qui fait foi, pas le flottant théorique du test). */
+    MemoryBlock vivant;
+    g->getStateInformation (vivant);
+    const String etatVivant = alphaStd (Base64::toBase64 (vivant.getData(), vivant.getSize()));
+    CHECK (etatModeleBus (e, b0, 0) == etatVivant && etatVivant != "QUJDRA==",
+           "T25 le modèle republié porte l'état RÉEL du greffon (pas l'état incompatible)");
+    (void) js;
+    rapport ("  T25 état binaire transmis sans changement d'identité", echecsAvant);
+}
+
+// ---------------------------------------------------------------------------
+// T26 — persistance : sauvegarde .alpha ET .alphaproj d'un projet dont les
+//       inserts de bus sont configurés, rechargement, vérification des
+//       paramètres/bypass/état sur l'instance RÉELLE, puis réconciliation.
+static void testInsertBusPersistance (AlphaEngine& e)
+{
+    const int echecsAvant = failures;
+    e.graph.prepareToPlay (e.sr(), 512);
+    enregistrerGreffonsTest (e);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"Chant\"}").isEmpty(), "T26 piste créée");
+    const String b0 = e.buses[0]->busId;
+    CHECK (cmd (e, "addInsert", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"uid\":\"TESTGAIN\",\"name\":\"TESTGAIN\"}").isEmpty(),
+           "T26 insert ajouté au bus");
+    spinMessages();
+    CHECK (gainBus (e, b0, 0) != nullptr, "T26 instance réelle créée");
+    // configuration complète : paramètres, état binaire appliqué, bypass
+    CHECK (cmd (e, "setInsertState", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"stateBase64\":\""
+               + etatBinaireTest (0.3f, 0.8f) + "\"}").isEmpty(), "T26 état binaire (0,3 / 0,8) appliqué");
+    CHECK (cmd (e, "setInsertBypass", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"bypassed\":true}").isEmpty(),
+           "T26 bypass activé");
+    auto* g = gainBus (e, b0, 0);
+    CHECK (g != nullptr && std::abs ((double) g->gain->get() - 0.3) < 1e-4, "T26 instance configurée (Gain 0,3)");
+
+    // ---- 1. sauvegarde .alpha puis rechargement dans le MÊME moteur
+    const File fa (File::getSpecialLocation (File::tempDirectory).getChildFile ("alpha-t26-inserts.alpha"));
+    CHECK (e.saveProject (fa), "T26 projet .alpha enregistré");
+    CHECK (fa.existsAsFile() && fa.getSize() > 1000, "T26 fichier .alpha réel écrit");
+    // déréglage volontaire avant rechargement : prouve que la restauration
+    // vient bien du fichier, pas de l'état courant
+    cmd (e, "setInsertBypass", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"bypassed\":false}");
+    cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"paramIndex\":0,\"value\":1.0}");
+    CHECK (e.loadProject (fa).isEmpty(), "T26 projet .alpha rechargé");
+    spinMessages();
+    g = gainBus (e, b0, 0);
+    CHECK (g != nullptr, "T26 instance réelle recréée après rechargement .alpha");
+    if (g != nullptr)
+    {
+        CHECK (std::abs ((double) g->gain->get() - 0.3) < 1e-4 && std::abs ((double) g->mix->get() - 0.8) < 1e-4,
+                "T26 paramètres RÉELS restaurés depuis le fichier (0,3 / 0,8)");
+        CHECK (e.buses[(size_t) busIdxMoteur (e, b0)]->inserts[0].node->isBypassed(),
+                "T26 bypass restauré depuis le fichier");
+        CHECK (std::abs (paramModeleBus (e, b0, 0, 0) - 0.3) < 1e-4, "T26 modèle restauré à 0,3");
+        // réconciliation ultérieure : tout est conservé
+        e.applyCoreState (true);
+        const String js = e.stateJson();
+        CHECK (std::abs ((double) g->gain->get() - 0.3) < 1e-4 && std::abs ((double) g->mix->get() - 0.8) < 1e-4,
+                "T26 réconciliation + publication conservent les paramètres restaurés");
+        CHECK (std::abs (paramModeleBus (e, b0, 0, 1) - 0.8) < 1e-4, "T26 modèle toujours à 0,8 après publication");
+        (void) js;
+    }
+    fa.deleteFile();
+
+    // ---- 2. même vérification pour le format .alphaproj
+    const File fj (File::getSpecialLocation (File::tempDirectory).getChildFile ("alpha-t26-inserts.alphaproj"));
+    cmd (e, "setInsertBypass", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"bypassed\":false}");
+    CHECK (e.saveProjectJson (fj), "T26 projet .alphaproj enregistré");
+    cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"paramIndex\":0,\"value\":1.0}");
+    CHECK (e.loadProjectJson (fj), "T26 projet .alphaproj rechargé");
+    spinMessages();
+    g = gainBus (e, b0, 0);
+    CHECK (g != nullptr, "T26 instance réelle recréée après rechargement .alphaproj");
+    if (g != nullptr)
+    {
+        CHECK (std::abs ((double) g->gain->get() - 0.3) < 1e-4 && std::abs ((double) g->mix->get() - 0.8) < 1e-4,
+                "T26 paramètres RÉELS restaurés depuis le .alphaproj");
+        CHECK (! e.buses[(size_t) busIdxMoteur (e, b0)]->inserts[0].node->isBypassed(),
+                "T26 bypass désactivé restauré depuis le .alphaproj");
+        e.applyCoreState (true);
+        CHECK (std::abs ((double) g->gain->get() - 0.3) < 1e-4, "T26 réconciliation conserve (format .alphaproj)");
+    }
+    fj.deleteFile();
+    rapport ("  T26 persistance .alpha et .alphaproj des inserts de bus configurés", echecsAvant);
+}
+
+// ---------------------------------------------------------------------------
+// T27 — régression structurelle : ajout/suppression/réorganisation d'inserts
+//       de bus + réorganisation des bus eux-mêmes ; après chaque opération,
+//       une modification de paramètre atteint le greffon du BON bus et du BON
+//       emplacement, et les instances fonctionnelles sont conservées.
+static void testInsertBusStructure (AlphaEngine& e)
+{
+    const int echecsAvant = failures;
+    e.graph.prepareToPlay (e.sr(), 512);
+    enregistrerGreffonsTest (e);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"A\"}").isEmpty(), "T27 piste créée (les bus du moteur existent)");
+    CHECK ((int) e.buses.size() >= 2, "T27 au moins deux bus côté moteur");
+    const String b0 = e.buses[0]->busId, b1 = e.buses[1]->busId;
+    CHECK (b0.isNotEmpty() && b0 != b1, "T27 deux bus distincts");
+
+    // ---- 1. deux inserts sur le bus 1, un sur le bus 2
+    CHECK (cmd (e, "addInsert", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"uid\":\"TESTGAIN\",\"name\":\"TESTGAIN\"}").isEmpty(), "T27 G1 ajouté au bus 1");
+    spinMessages();
+    CHECK (cmd (e, "addInsert", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"uid\":\"TESTGAIN2\",\"name\":\"TESTGAIN2\"}").isEmpty(), "T27 G2 ajouté au bus 1");
+    spinMessages();
+    CHECK (cmd (e, "addInsert", "{\"kind\":\"bus\",\"busId\":\"" + b1 + "\",\"uid\":\"TESTGAIN\",\"name\":\"TESTGAIN\"}").isEmpty(), "T27 G3 ajouté au bus 2");
+    spinMessages();
+    const int bi0 = busIdxMoteur (e, b0), bi1 = busIdxMoteur (e, b1);
+    CHECK ((int) e.buses[(size_t) bi0]->inserts.size() == 2, "T27 deux instances réelles sur le bus 1");
+    CHECK ((int) e.buses[(size_t) bi1]->inserts.size() == 1, "T27 une instance réelle sur le bus 2");
+    auto* g1 = gainBus (e, b0, 0);
+    auto* g2 = gainBus (e, b0, 1);
+    auto* g3 = gainBus (e, b1, 0);
+    CHECK (g1 != nullptr && g2 != nullptr && g3 != nullptr, "T27 trois processeurs de test vivants");
+    if (g1 == nullptr || g2 == nullptr || g3 == nullptr) { rapport ("  T27 structure : inserts et bus réorganisés", echecsAvant); return; }
+    CHECK (g1->variante == 1 && g2->variante == 2, "T27 ordre des greffons conforme au modèle (G1 puis G2)");
+
+    // ---- 2. réorganisation des inserts du bus 1 (moveInsert) : les instances
+    //         sont CONSERVÉES et remises dans l'ordre du modèle
+    const int64 idG1 = nodeIdBus (e, b0, 0), idG2 = nodeIdBus (e, b0, 1);
+    CHECK (cmd (e, "moveInsert", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"to\":1}").isEmpty(), "T27 G1 déplacé après G2");
+    spinMessages();
+    CHECK (nodeIdBus (e, b0, 0) == idG2 && nodeIdBus (e, b0, 1) == idG1,
+           "T27 les MÊMES instances ont été réordonnées (aucune destruction/recréation)");
+    CHECK (gainBus (e, b0, 0)->variante == 2 && gainBus (e, b0, 1)->variante == 1, "T27 ordre vivant = ordre du modèle");
+    // un paramètre modifié après réorganisation atteint le greffon du BON emplacement
+    CHECK (cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"paramIndex\":0,\"value\":0.15}").isEmpty(),
+           "T27 paramètre modifié sur l'emplacement 0 après réorganisation");
+    CHECK (std::abs ((double) gainBus (e, b0, 0)->gain->get() - 0.15) < 1e-4,
+           "T27 le greffon désormais en emplacement 0 (G2) a reçu la valeur");
+    CHECK (std::abs ((double) gainBus (e, b0, 1)->gain->get() - 0.15) > 1e-4,
+           "T27 l'autre greffon (G1) n'a PAS reçu la valeur");
+
+    // ---- 3. réorganisation des BUS : chaque bus garde SES inserts
+    const String sigG2 = String ((int64) gainBus (e, b0, 0)->stateApplies.load()) + "/" + String (nodeIdBus (e, b0, 0));
+    std::swap (e.core.state.buses[0], e.core.state.buses[1]);      // bus réordonnés au modèle
+    e.applyCoreState (true);
+    spinMessages();
+    CHECK (busIdxMoteur (e, b1) == 0 && busIdxMoteur (e, b0) == 1, "T27 ordre des bus du moteur = ordre du modèle");
+    CHECK ((int) e.buses[(size_t) busIdxMoteur (e, b0)]->inserts.size() == 2
+           && (int) e.buses[(size_t) busIdxMoteur (e, b1)]->inserts.size() == 1,
+           "T27 chaque bus a conservé SES inserts après réorganisation des bus");
+    CHECK (nodeIdBus (e, b0, 0) >= 0 && gainBus (e, b0, 0) != nullptr && gainBus (e, b0, 0)->variante == 2,
+           "T27 G2 est toujours sur le bus 1 (suivi par identité de bus)");
+    CHECK (std::abs ((double) gainBus (e, b0, 0)->gain->get() - 0.15) < 1e-4,
+           "T27 la valeur 0,15 a suivi G2 sur son bus réordonné");
+    // modification de paramètre après réorganisation des bus : bonne cible
+    CHECK (cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b1 + "\",\"insertIndex\":0,\"paramIndex\":1,\"value\":0.05}").isEmpty(),
+           "T27 paramètre modifié sur le bus 2");
+    CHECK (std::abs ((double) gainBus (e, b1, 0)->mix->get() - 0.05) < 1e-4,
+           "T27 G3 (bus 2) a reçu Mix 0,05");
+    CHECK (std::abs ((double) gainBus (e, b0, 0)->mix->get() - 0.05) > 1e-4
+           && std::abs ((double) gainBus (e, b0, 1)->mix->get() - 0.05) > 1e-4,
+           "T27 aucun greffon du bus 1 n'a reçu la valeur destinée au bus 2");
+    (void) sigG2; (void) g3;
+
+    // ---- 4. suppression d'insert : la bonne instance part, les autres vivent
+    const int64 idG1b = nodeIdBus (e, b0, 1);
+    CHECK (cmd (e, "removeInsert", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0}").isEmpty(), "T27 G2 supprimé du modèle");
+    spinMessages();
+    CHECK ((int) e.buses[(size_t) busIdxMoteur (e, b0)]->inserts.size() == 1, "T27 une seule instance restante sur le bus 1");
+    CHECK (nodeIdBus (e, b0, 0) == idG1b, "T27 l'instance CONSERVÉE est bien G1 (la bonne)");
+    CHECK (gainBus (e, b1, 0) != nullptr && std::abs ((double) gainBus (e, b1, 0)->mix->get() - 0.05) < 1e-4,
+           "T27 G3 sur l'autre bus n'a pas été touché par la suppression");
+    CHECK (cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"paramIndex\":0,\"value\":0.55}").isEmpty(),
+           "T27 paramètre modifié sur G1 après suppression");
+    CHECK (std::abs ((double) gainBus (e, b0, 0)->gain->get() - 0.55) < 1e-4,
+           "T27 G1 a reçu 0,55 à son emplacement réel");
+    rapport ("  T27 structure : inserts et bus réorganisés", echecsAvant);
+}
+
+// ---------------------------------------------------------------------------
+// T28 — traitement audio RÉEL : le processeur de test est intégré au graphe
+//       (piste → inserts de bus → prise → fader → sortie) ; une modification
+//       de paramètre CHANGE le signal rendu hors ligne, mesuré échantillon par
+//       échantillon dans le fichier WAV. Aucune comparaison de structures.
+static void testInsertBusAudio (AlphaEngine& e)
+{
+    const int echecsAvant = failures;
+    e.graph.prepareToPlay (e.sr(), 512);
+    enregistrerGreffonsTest (e);
+    CHECK (cmd (e, "addTrack", "{\"name\":\"Instr\",\"channelType\":\"instrument\"}").isEmpty(), "T28 piste instrument créée");
+    CHECK (cmd (e, "setMidiNotes", "{\"trackIndex\":0,\"notes\":[{\"startBars\":1.0,\"lenBars\":2.0,\"pitch\":69,\"velocity\":100,\"on\":true}]}").isEmpty(),
+           "T28 note MIDI de deux mesures");
+    CHECK (e.tracks[0]->busId == e.buses[0]->busId, "T28 la piste passe bien par le bus 1");
+    const String b0 = e.buses[0]->busId;
+    CHECK (cmd (e, "addInsert", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"uid\":\"TESTGAIN\",\"name\":\"TESTGAIN\"}").isEmpty(),
+           "T28 insert de test ajouté au bus de la piste");
+    spinMessages();
+    auto* g = gainBus (e, b0, 0);
+    CHECK (g != nullptr, "T28 processeur de test réellement instancié");
+    if (g == nullptr) { rapport ("  T28 traitement audio réel modifié par le paramètre", echecsAvant); return; }
+
+    const File f (File::getSpecialLocation (File::tempDirectory).getChildFile ("alpha-t28-insert-bus.wav"));
+    const auto rendMesure = [&e, &f] (double a, double b) -> double
+    {
+        e.beginOffline();
+        const bool ok = e.renderOffline (f, 44100.0, 16, [] (double) { return true; }, -1);
+        e.endOffline();
+        if (! ok || ! f.existsAsFile()) return -1.0;
+        const double r = windowRms (f, a, b);
+        f.deleteFile();
+        return r;
+    };
+
+    // ---- 1. rendu de référence : Gain 1 / Mix 0,5 → facteur exactement 1
+    const int blocsAvant = g->blocksProcessed.load();
+    const double rmsRef = rendMesure (0.3, 1.5);
+    CHECK (rmsRef > 0.002, "T28 signal MESURÉ dans le rendu de référence");
+    CHECK (g->blocksProcessed.load() > blocsAvant,
+           "T28 le processeur de l'insert de bus a RÉELLEMENT traité des blocs audio dans le graphe");
+
+    // ---- 2. paramètre modifié via la commande → le RENDU change du facteur attendu
+    CHECK (cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"paramIndex\":0,\"value\":0.25}").isEmpty(),
+           "T28 Gain ← 0,25 par la commande réelle");
+    CHECK (std::abs ((double) g->gain->get() - 0.25) < 1e-4, "T28 le processeur vivant porte 0,25");
+    const double rms25 = rendMesure (0.3, 1.5);
+    CHECK (rms25 > 0.0, "T28 second rendu mesuré");
+    const double rapport25 = rmsRef > 0.0 ? rms25 / rmsRef : -1.0;
+    CHECK (rapport25 > 0.20 && rapport25 < 0.30,
+           "T28 le TRAITEMENT AUDIO a changé : RMS ×0,25 mesuré (rapport réel "
+           + String (rapport25, 3) + ") — pas une comparaison de structures");
+
+    // ---- 3. second paramètre, effet indépendant mesuré : facteur 0,25 × (0,5+1,0)/1,0 = 0,375
+    CHECK (cmd (e, "setInsertParameter", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"paramIndex\":1,\"value\":1.0}").isEmpty(),
+           "T28 Mix ← 1,0");
+    const double rmsMix = rendMesure (0.3, 1.5);
+    const double rapportMix = rmsRef > 0.0 ? rmsMix / rmsRef : -1.0;
+    CHECK (rapportMix > 0.32 && rapportMix < 0.43,
+           "T28 second paramètre audible indépendamment (rapport réel " + String (rapportMix, 3) + " ≈ 0,375)");
+
+    // ---- 4. bypass réel : le signal redevient la référence (traitement court-circuité)
+    CHECK (cmd (e, "setInsertBypass", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"bypassed\":true}").isEmpty(),
+           "T28 bypass activé");
+    const double rmsByp = rendMesure (0.3, 1.5);
+    const double rapportByp = rmsRef > 0.0 ? rmsByp / rmsRef : -1.0;
+    CHECK (rapportByp > 0.95 && rapportByp < 1.05,
+           "T28 bypass RÉEL : rendu identique à la référence (rapport " + String (rapportByp, 3) + ")");
+    CHECK (std::abs ((double) g->gain->get() - 0.25) < 1e-4,
+           "T28 le bypass n'a pas effacé les paramètres du processeur");
+    cmd (e, "setInsertBypass", "{\"kind\":\"bus\",\"busId\":\"" + b0 + "\",\"insertIndex\":0,\"bypassed\":false}");
+    const double rmsRetour = rendMesure (0.3, 1.5);
+    const double rapportRetour = rmsRef > 0.0 ? rmsRetour / rmsRef : -1.0;
+    CHECK (rapportRetour > 0.32 && rapportRetour < 0.43,
+           "T28 sortie de bypass : le traitement paramétré reprend réellement");
+    rapport ("  T28 traitement audio réel modifié par le paramètre", echecsAvant);
+}
+
 int main()
 {
     MessageManager::getInstance();
@@ -1725,6 +2381,12 @@ int main()
         { AlphaEngine e; testAudioRealtime (e); }
         { AlphaEngine e; testMultiRecording (e); }
         { AlphaEngine e; testOutputsAndRender (e); }
+        { AlphaEngine e; testInsertBusParamSync (e); }          // T23
+        { AlphaEngine e; testInsertBusParamsIndependants (e); } // T24
+        { AlphaEngine e; testInsertBusEtatBinaire (e); }        // T25
+        { AlphaEngine e; testInsertBusPersistance (e); }        // T26
+        { AlphaEngine e; testInsertBusStructure (e); }          // T27
+        { AlphaEngine e; testInsertBusAudio (e); }              // T28
         testProcessorMaths();
     }
     MessageManager::deleteInstance();

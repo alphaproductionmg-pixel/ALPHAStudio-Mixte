@@ -3972,6 +3972,45 @@ private:
        busId inconnu est refusé explicitement, jamais replié sur un autre bus :
        un bus réordonné, renommé ou supprimé ne peut plus recevoir les greffons
        destinés à un autre. */
+    /* CORRECTIONS POINT 1 (inserts de bus) — validation RÉELLE d'un état
+       binaire base64 avant qu'il soit écrit dans le modèle : un état
+       indécodable serait persisté puis ignoré en silence par le greffon. Le
+       noyau est du C++17 pur (aucune dépendance JUCE), la vérification porte
+       donc sur l'alphabet base64, la longueur et la position des remplissages.
+       La compatibilité avec le greffon (taille/contenu) est, elle, vérifiée par
+       le moteur, qui ignore proprement un état refusé et le signale. */
+    static bool isBase64Text (const std::string& v)
+    {
+        if (v.empty()) return false;
+        /* format JUCE « taille.base64 » (toBase64Encoding, fichiers .alpha
+           antérieurs) accepté en plus du base64 brut : le préfixe numérique et
+           son point sont retirés avant la vérification du corps. */
+        size_t debut = 0;
+        const auto point = v.find ('.');
+        if (point != std::string::npos && point > 0)
+        {
+            bool chiffres = true;
+            for (size_t i = 0; i < point; ++i) if (v[i] < '0' || v[i] > '9') chiffres = false;
+            if (chiffres) debut = point + 1;
+        }
+        const std::string corps = v.substr (debut);
+        return isBase64Body (corps);
+    }
+    static bool isBase64Body (const std::string& v)
+    {
+        if (v.empty() || v.size() % 4 != 0) return false;
+        size_t pad = 0;
+        while (pad < 2 && pad < v.size() && v[v.size() - 1 - pad] == '=') ++pad;
+        if (v.size() <= pad) return false;           // rien d'autre que du remplissage
+        for (size_t i = 0; i < v.size() - pad; ++i)
+        {
+            const char c = v[i];
+            const bool valide = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                             || (c >= '0' && c <= '9') || c == '+' || c == '/';
+            if (! valide) return false;              // '=' interdit ailleurs qu'en fin
+        }
+        return true;
+    }
     static int insertBusIndex (const ProjectState& s, const JsonValue& p, std::string& err)
     {
         const auto bid = jString (p, "busId", jString (p, "id"));
@@ -4066,6 +4105,15 @@ private:
         const int param = jInt (p, "paramIndex", -1);
         if (param < 0) { err = "Indice de paramètre invalide"; return false; }
         const double value = clampValue (readValueNumber (p, "value", 0.0), 0.0, 1.0);
+        /* CORRECTIONS POINT 1 (inserts de bus) — l'indice doit correspondre à un
+           paramètre RÉEL du greffon : lorsque le greffon a déjà été instancié,
+           le modèle connaît ses noms de paramètres (sérialisés par le moteur).
+           Un indice au-delà est refusé explicitement au lieu de fabriquer des
+           valeurs de paramètres qui ne pilotent rien. */
+        if (! ins.paramNames.empty() && param >= static_cast<int> (ins.paramNames.size()))
+        { err = "Paramètre refusé : le greffon « " + ins.name + " » n'expose que "
+                + std::to_string (ins.paramNames.size()) + " paramètre(s) réel(s) (indice "
+                + std::to_string (param + 1) + " demandé)"; return false; }
         if (param >= static_cast<int> (ins.params.size())) ins.params.resize (static_cast<size_t> (param) + 1, 0.0);
         ins.params[static_cast<size_t> (param)] = value;
         commitInserts (s, p, inserts);
@@ -4078,6 +4126,15 @@ private:
         const int k = jInt (p, "insertIndex", -1);
         if (k < 0 || k >= static_cast<int> (inserts.size())) { err = "Indice d'insert invalide"; return false; }
         auto& ins = inserts[static_cast<size_t> (k)];
+        /* CORRECTIONS POINT 1 (inserts de bus) — l'état binaire écrit dans le
+           modèle doit être décodable : un état invalide serait persisté puis
+           ignoré en silence par l'instance. Refus explicite, rien n'est modifié. */
+        if (p.has ("stateBase64"))
+        {
+            const auto voulu = jString (p, "stateBase64", ins.stateBase64);
+            if (! voulu.empty() && ! isBase64Text (voulu))
+            { err = "État binaire refusé : données base64 invalides pour l'insert « " + ins.name + " »"; return false; }
+        }
         ins.stateBase64 = jString (p, "stateBase64", ins.stateBase64);
         ins.latencySamples = std::max (0, jInt (p, "latencySamples", ins.latencySamples));
         if (p.has ("enabled")) ins.enabled = jBool (p, "enabled", ins.enabled);

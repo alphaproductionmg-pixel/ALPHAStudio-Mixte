@@ -1038,7 +1038,20 @@ private:
 class AlphaEngine : private ChangeListener
 {
 public:
-    struct Insert { AudioProcessorGraph::Node::Ptr node; String name; PluginDescription desc; };
+    /* CORRECTIONS POINT 1 (inserts de bus) — l'insert porte la trace de ce qui
+       a DÉJÀ été appliqué à l'instance vivante : l'état binaire transmis
+       (`appliedState`) et les valeurs de paramètres poussées (`appliedParams`).
+       Sans cette trace, soit l'état était restauré à chaque réconciliation
+       (destruction inutile de l'état vivant du greffon), soit — comportement
+       constaté — rien n'était transmis du tout après la création. */
+    struct Insert
+    {
+        AudioProcessorGraph::Node::Ptr node; String name; PluginDescription desc;
+        bool enabled = true;                    // état « actif » réel du modèle
+        String appliedState;                    // dernier stateBase64 transmis au processeur
+        String publishedState;                  // dernier stateBase64 PUBLIÉ par le processeur (sync)
+        std::vector<double> appliedParams;      // dernières valeurs de paramètres transmises
+    };
     struct Track
     {
         String name; Colour colour;
@@ -1118,6 +1131,11 @@ public:
        à la reconstruction du graphe (connexions refusées, sorties physiques
        indisponibles, boucles). Exposé à l'interface : rien n'est ignoré. */
     StringArray routingIssues;
+    /* CORRECTIONS POINT 1 (inserts de bus) — anomalies RÉELLES des inserts
+       (état binaire invalide ou refusé par le greffon, indice de paramètre hors
+       des paramètres réels du greffon). Publiées à l'interface comme les
+       problèmes de routage : aucune perte n'est ignorée en silence. */
+    StringArray insertIssues;
     alpha::JsonValue commandResult;
     int commandSeq = 0;
     StringArray audioDeviceTypes;
@@ -1611,6 +1629,7 @@ public:
                 ins.name = inst->getName();
                 ins.node = graph.addNode (std::move (inst));
                 t->inserts.push_back (ins);
+                applyDeclaredTrackInsert (t, t->inserts.size() - 1);   // état déclaré appliqué immédiatement
                 updateInstrumentFlag (t);
                 rebuildConnections();
                 if (onChanged) onChanged();
@@ -2719,6 +2738,19 @@ public:
                 bs.outputDevice = b->outputDevice.toStdString();
                 bs.outputChannel = b->outputChannel;
                 bs.sends = b->sends;
+                /* CORRECTIONS POINT 1 (inserts de bus) — l'état VIVANT des
+                   greffons de bus (paramètres réels, bypass, état binaire) est
+                   restitué au modèle lors de la construction de l'état, comme
+                   pour les pistes : sans cela, une sauvegarde écrite avant une
+                   publication d'état (syncInsertsToCore) conservait les valeurs
+                   périmées du modèle et les réglages du greffon de bus étaient
+                   perdus au rechargement. Une déclaration dont l'instanciation
+                   est encore en cours (liste du moteur vide) est conservée. */
+                if (! b->inserts.empty() && b->inserts.size() == bs.inserts.size())
+                {
+                    bs.inserts.clear();
+                    for (const auto& ins : b->inserts) bs.inserts.push_back (insertStateOf (ins));
+                }
                 synced.push_back (bs);
             }
             s.buses = synced;
@@ -3392,7 +3424,7 @@ public:
                 PluginDescription d;
                 if (ie->getFirstChildElement() != nullptr && d.loadFromXml (*ie->getFirstChildElement()))
                 {
-                    MemoryBlock mb; mb.fromBase64Encoding (ie->getStringAttribute ("state"));
+                    const MemoryBlock mb = alphaStateFromBase64 (ie->getStringAttribute ("state"));
                     list->emplace_back (d, mb);
                     alpha::InsertState st;
                     st.uid = std::to_string (d.uniqueId);
@@ -3606,6 +3638,216 @@ public:
 
     // Recopie réelle de l'état des greffons instanciés dans le modèle de projet :
     // les valeurs affichées par l'interface proviennent du graphe audio.
+    /* CORRECTIONS POINT 1 (inserts de bus) — DÉFAUT PRINCIPAL CORRIGÉ :
+       application RÉELLE à l'instance vivante du greffon de ce que le modèle
+       déclare, SANS changer son identité. Avant cette correction,
+       reconcileBusInsertsWithCore() (et reconcileInsertsWithCore()) concluait
+       « inserts identiques » via sameInserts() — qui ne compare que l'identité
+       du greffon (uid, chemin ou nom) — puis n'appliquait QUE le bypass :
+       toute modification de paramètre (`setInsertParameter`) ou d'état binaire
+       (`setInsertState`) restait dans le modèle sans jamais atteindre le
+       processeur VST3 actif, et la publication d'état suivante
+       (syncInsertsToCore) écrasait la demande de l'utilisateur par les valeurs
+       du processeur. La modification était donc perdue en silence.
+
+       Règles appliquées ici :
+         • bypass réel du nœud du graphe = `bypassed` OU insert non `enabled`
+           (l'état « actif/inactif » publié par l'interface pilote réellement le
+           processeur, il n'est plus décoratif) ;
+         • état binaire transmis à l'instance (`setStateInformation`) UNIQUEMENT
+           s'il a changé depuis la dernière transmission — jamais restauré à
+           chaque réconciliation, et l'instance fonctionnelle n'est ni détruite
+           ni remplacée ;
+         • état binaire invalide (base64 non décodable ou bloc vide) : ignoré
+           proprement, instance conservée, anomalie publiée dans `insertIssues` ;
+         • paramètres appliqués APRÈS l'état binaire, par INDICE réel dans
+           l'ordre de `getParameters()` (le même ordre que celui utilisé pour la
+           sérialisation), valeur bornée à [0,1] comme l'attend un VST3
+           normalisé, et uniquement si la valeur du processeur en diffère
+           (aucune notification inutile, les paramètres non modifiés conservent
+           leur valeur) ;
+         • un indice au-delà des paramètres RÉELS du greffon est signalé dans
+           `insertIssues` et n'invente aucune valeur. */
+    /* CORRECTIONS POINT 1 (inserts de bus) — DÉFAUT CORRIGÉ : décodage
+       TOLÉRANT des états binaires base64. Le moteur publie les états de ses
+       greffons en base64 BRUT (Base64::toBase64 dans insertStateOf et
+       buildStateFromEngine) alors que MemoryBlock::fromBase64Encoding attend
+       le format JUCE « taille.base64 » produit par toBase64Encoding : un état
+       publié par le moteur n'était donc JAMAIS décodable par le moteur
+       lui-même (bloc vide, setStateInformation jamais appelé). Les deux
+       formats sont acceptés : le format JUCE « taille.base64 » (fichiers
+       .alpha antérieurs) et le base64 brut (modèle, .alphaproj, interface). */
+    static MemoryBlock alphaStateFromBase64 (const String& texte)
+    {
+        MemoryBlock mb;
+        if (texte.isEmpty()) return mb;
+        if (texte.contains ("."))
+        {
+            const String prefixe = texte.upToFirstOccurrenceOf (".", false, false);
+            if (prefixe.isNotEmpty() && prefixe.containsOnly ("0123456789"))
+            {
+                MemoryBlock juceMb;
+                if (juceMb.fromBase64Encoding (texte) && juceMb.getSize() > 0)
+                    return juceMb;
+            }
+        }
+        MemoryOutputStream mo (mb, false);
+        const bool ok = Base64::convertFromBase64 (mo, texte);
+        mo.flush();     // engage la TAILLE réelle écrite dans le bloc (sans cela,
+                        // le bloc conserve la capacité allouée, pas les octets décodés)
+        if (! ok)
+            mb.reset();
+        return mb;
+    }
+    bool applyInsertStateToProcessor (Insert& ins, alpha::InsertState& want)
+    {
+        if (ins.node == nullptr) return false;
+        bool change = false;
+        ins.enabled = want.enabled;
+        const bool coupe = want.bypassed || ! want.enabled;
+        if (ins.node->isBypassed() != coupe) { ins.node->setBypassed (coupe); change = true; }
+        auto* proc = ins.node->getProcessor();
+        if (proc == nullptr) return change;
+
+        // 1. état binaire : transmis seulement s'il a réellement changé.
+        const String etat = alphaString (want.stateBase64);
+        /* L'état n'est transmis que s'il a réellement changé depuis la
+           dernière transmission. Un état dont la PUBLICATION précédente a déjà
+           repris le contenu réel du greffon (publishedState) n'est pas
+           restauré : c'est le cas d'un état incompatible refusé par le
+           greffon, dont la version vivante publiée est ensuite recopiée dans
+           le modèle — le restaurer à chaque réconciliation écraserait sans
+           fin l'état vivant du greffon. */
+        if (etat.isNotEmpty() && etat != ins.appliedState && etat != ins.publishedState)
+        {
+            const MemoryBlock mb = alphaStateFromBase64 (etat);
+            if (mb.getSize() > 0)
+            {
+                proc->setStateInformation (mb.getData(), (int) mb.getSize());
+                ins.appliedState = etat;
+                change = true;
+                /* L'état binaire PORTE les paramètres du greffon : le modèle est
+                   immédiatement mis à jour depuis les valeurs réelles du
+                   processeur et la passe de paramètres ci-dessous est sautée —
+                   sans cela, les params[] publiés par une synchronisation
+                   antérieure (valeurs périmées) étaient repoussés par-dessus
+                   l'état qui venait d'être chargé. */
+                want.params.clear();
+                want.paramNames.clear();
+                ins.appliedParams.clear();
+                for (auto* param : proc->getParameters())
+                {
+                    if (param == nullptr) continue;
+                    want.params.push_back (static_cast<double> (param->getValue()));
+                    want.paramNames.push_back (param->getName (64).toStdString());
+                    ins.appliedParams.push_back (want.params.back());
+                }
+                return change;
+            }
+            else
+            {
+                ins.appliedState = etat;        // ne pas retenter un état indécodable à chaque tour
+                insertIssues.add (TR ("État binaire de l'insert « ") + ins.name
+                                  + TR (" » ignoré : données invalides (base64 non décodable ou état vide) — l'instance est conservée."));
+            }
+        }
+
+        // 2. paramètres : index réel, valeur bornée, écriture seulement si différente.
+        const auto params = proc->getParameters();
+        for (size_t k = 0; k < want.params.size(); ++k)
+        {
+            const double cible = jlimit (0.0, 1.0, want.params[k]);
+            if (k >= (size_t) params.size() || params[k] == nullptr)
+            {
+                if (k >= (size_t) params.size())
+                    insertIssues.add (TR ("Paramètre ") + String ((int) k + 1) + TR (" de l'insert « ") + ins.name
+                                      + TR (" » ignoré : le greffon n'expose que ") + String ((int) params.size())
+                                      + TR (" paramètre(s) réel(s)."));
+                continue;
+            }
+            auto* param = params[k];
+            if (std::abs ((double) param->getValue() - cible) > 1.0e-5)
+            {
+                param->setValueNotifyingHost ((float) cible);   // valeur RÉELLE appliquée au processeur
+                change = true;
+            }
+            if (ins.appliedParams.size() <= k) ins.appliedParams.resize (k + 1, 0.0);
+            ins.appliedParams[k] = cible;
+        }
+        return change;
+    }
+    /* L'instance qui vient d'être créée reçoit immédiatement l'état DÉCLARÉ par
+       le modèle pour son emplacement (paramètres et état binaire), sans attendre
+       la réconciliation suivante : un greffon restauré au chargement d'un projet
+       est actif avec ses valeurs réelles dès sa création. */
+    void applyDeclaredTrackInsert (Track* t, size_t index)
+    {
+        const int mi = coreTrackIndexOf (t->id);
+        if (mi < 0 || index >= t->inserts.size() || index >= core.state.tracks[(size_t) mi].inserts.size()) return;
+        if (! insertIdentityMatches (t->inserts[index], core.state.tracks[(size_t) mi].inserts[index])) return;
+        applyInsertStateToProcessor (t->inserts[index], core.state.tracks[(size_t) mi].inserts[index]);
+    }
+    void applyDeclaredBusInsert (Bus* b, size_t index)
+    {
+        const int mi = coreBusIndexOf (b->busId);
+        if (mi < 0 || index >= b->inserts.size() || index >= core.state.buses[(size_t) mi].inserts.size()) return;
+        if (! insertIdentityMatches (b->inserts[index], core.state.buses[(size_t) mi].inserts[index])) return;
+        applyInsertStateToProcessor (b->inserts[index], core.state.buses[(size_t) mi].inserts[index]);
+    }
+    /* L'état déclaré n'est appliqué à une instance que si elle correspond bien à
+       CE greffon : pendant une instanciation asynchrone partielle, la liste du
+       moteur peut être plus courte (ou dans un ordre différent) que celle du
+       modèle, et un état ne doit jamais être versé sur un autre greffon. */
+    static bool insertIdentityMatches (const Insert& ins, const alpha::InsertState& want)
+    {
+        if (ins.node == nullptr) return false;
+        const String cle = alphaString (want.uid.empty() ? want.file : want.uid);
+        return cle == String (ins.desc.uniqueId) || cle == ins.desc.fileOrIdentifier || cle == ins.desc.name;
+    }
+    /* CORRECTIONS POINT 1 (inserts de bus) — les instances VIVANTES dont
+       l'identité est toujours déclarée par le modèle sont CONSERVÉES et remises
+       dans l'ordre du modèle ; seules les instances réellement retirées du
+       modèle sont détruites. Avant : toute différence (ajout, suppression,
+       réordonnancement) détruisait la chaîne entière puis la recréait — donc
+       pour un insert de bus, dont le modèle est la seule source, un simple
+       déplacement détruisait des greffons fonctionnels. Retourne faux si un
+       greffon déclaré n'est pas encore instancié (instanciation nécessaire),
+       sans rien modifier. */
+    bool conserverInsertsDeclares (std::vector<Insert>& loaded, const std::vector<alpha::InsertState>& wanted)
+    {
+        if (loaded.size() == wanted.size() && sameInserts (loaded, wanted)) return true;
+        std::vector<size_t> ordre;
+        ordre.reserve (wanted.size());
+        std::vector<char> pris (loaded.size(), 0);
+        for (const auto& w : wanted)
+        {
+            const String cle = alphaString (w.uid.empty() ? w.file : w.uid);
+            int trouve = -1;
+            for (size_t k = 0; k < loaded.size(); ++k)
+            {
+                if (pris[k] != 0 || loaded[k].node == nullptr) continue;
+                if (cle == String (loaded[k].desc.uniqueId)
+                    || cle == loaded[k].desc.fileOrIdentifier
+                    || cle == loaded[k].desc.name) { trouve = (int) k; break; }
+            }
+            if (trouve < 0) return false;         // greffon déclaré absent du graphe
+            pris[(size_t) trouve] = 1;
+            ordre.push_back ((size_t) trouve);
+        }
+        std::vector<Insert> remis, retraits;
+        remis.reserve (ordre.size());
+        for (size_t k : ordre) remis.push_back (std::move (loaded[k]));
+        for (size_t k = 0; k < loaded.size(); ++k)
+            if (pris[k] == 0 && loaded[k].node != nullptr) retraits.push_back (loaded[k]);
+        loaded.swap (remis);
+        for (auto& ins : retraits)                // suppressions RÉELLES demandées
+        {
+            const auto id = ins.node->nodeID;
+            if (onInsertRemoved) onInsertRemoved (id);
+            graph.removeNode (id);
+        }
+        return true;
+    }
     /* CORRECTIONS POINT 1 (insertion) — état RÉEL d'un greffon instancié dans
        le graphe, sérialisé pour le modèle (identité, format, chemin, bypass,
        latence, paramètres et état binaire du greffon). */
@@ -3618,6 +3860,7 @@ public:
         st.file = ins.desc.fileOrIdentifier.toStdString();
         st.manufacturer = ins.desc.manufacturerName.toStdString();
         st.category = ins.desc.category.toStdString();
+        st.enabled = ins.enabled;              // état « actif » réel, pas une valeur décorative
         if (auto* proc = ins.node != nullptr ? ins.node->getProcessor() : nullptr)
         {
             st.bypassed = ins.node->isBypassed();
@@ -3647,7 +3890,17 @@ public:
             if (mi < 0) continue;
             auto& model = core.state.tracks[(size_t) mi].inserts;
             model.clear();
-            for (const auto& ins : tracks[i]->inserts) model.push_back (insertStateOf (ins));
+            for (auto& ins : tracks[i]->inserts)
+            {
+                auto st = insertStateOf (ins);
+                /* l'état publié au modèle devient la référence « déjà appliqué » :
+                   la réconciliation suivante ne restaurera pas inutilement le même
+                   état binaire et ne repoussera pas les mêmes paramètres. */
+                ins.appliedState = alphaString (st.stateBase64);
+                ins.publishedState = ins.appliedState;
+                ins.appliedParams = st.params;
+                model.push_back (st);
+            }
         }
         /* CORRECTIONS POINT 1 (insertion) — DÉFAUT CORRIGÉ : les inserts de bus
            étaient EFFACÉS PAR INDICE (`core.state.buses[i].inserts.clear()` sur
@@ -3668,8 +3921,19 @@ public:
             const int mi = coreBusIndexOf (buses[i]->busId);
             if (mi < 0 || buses[i]->inserts.empty()) continue;
             auto& model = core.state.buses[(size_t) mi].inserts;
+            /* instanciation asynchrone encore partielle (le moteur a MOINS
+               d'inserts que le modèle) : la déclaration du modèle est
+               conservée intacte, la synchronisation attend la fin. */
+            if (buses[i]->inserts.size() < model.size()) continue;
             model.clear();
-            for (const auto& ins : buses[i]->inserts) model.push_back (insertStateOf (ins));
+            for (auto& ins : buses[i]->inserts)
+            {
+                auto st = insertStateOf (ins);
+                ins.appliedState = alphaString (st.stateBase64);
+                ins.publishedState = ins.appliedState;
+                ins.appliedParams = st.params;
+                model.push_back (st);
+            }
         }
     }
 
@@ -3850,6 +4114,12 @@ public:
        vérification, un canal supprimé ou déplacé laissait son instance de
        greffon chargée sur un AUTRE canal (même nombre d'inserts, donc simple
        synchronisation du bypass). */
+    /* CORRECTIONS POINT 1 (inserts de bus) — sameInserts() ne compare que
+       l'IDENTITÉ des greffons (uid, chemin du module ou nom réel) : elle décide
+       si les instances vivantes peuvent être CONSERVÉES (au lieu d'être
+       détruites puis recréées). Elle ne dit PAS que les paramètres, l'état
+       binaire ou le bypass sont à jour — c'est le rôle de
+       applyInsertStateToProcessor(), appelée sur chaque insert conservé. */
     static bool sameInserts (const std::vector<Insert>& loaded, const std::vector<alpha::InsertState>& wanted)
     {
         if (loaded.size() != wanted.size()) return false;
@@ -3868,32 +4138,77 @@ public:
     }
     void reconcileInsertsWithCore()
     {
+        insertIssues.clear();      // anomalies de la réconciliation en cours
         for (size_t i = 0; i < tracks.size(); ++i)
         {
             auto* t = tracks[i].get();
             const int mi = coreTrackIndexOf (t->id);
             if (mi < 0) continue;
-            const auto& wanted = core.state.tracks[(size_t) mi].inserts;
-            if ((int) wanted.size() == (int) t->inserts.size() && sameInserts (t->inserts, wanted))
+            auto& wanted = core.state.tracks[(size_t) mi].inserts;
+            /* 1. instances CONSERVÉES (mêmes identités, ordre éventuellement
+               différent, inserts réellement retirés) : leur état RÉEL est
+               resynchronisé — bypass, paramètres et état binaire modifiés sont
+               transmis au processeur, au lieu du seul bypass auparavant. */
+            if (conserverInsertsDeclares (t->inserts, wanted))
             {
                 for (size_t k = 0; k < wanted.size() && k < t->inserts.size(); ++k)
-                    if (t->inserts[k].node != nullptr)
-                        t->inserts[k].node->setBypassed (wanted[k].bypassed);
+                    applyInsertStateToProcessor (t->inserts[k], wanted[k]);
+                updateInstrumentFlag (t);
                 continue;
             }
-            auto list = std::make_shared<std::vector<std::pair<PluginDescription, MemoryBlock>>>();
-            for (const auto& st : wanted)
-            {
-                PluginDescription d;
-                if (! findPlugin (st.uid.empty() ? st.file : st.uid, d)) continue;
-                MemoryBlock mb;
-                if (! st.stateBase64.empty())
-                    mb.fromBase64Encoding (alphaString (st.stateBase64));
-                list->emplace_back (d, mb);
-            }
-            for (int k = (int) t->inserts.size() - 1; k >= 0; --k) removeInsert (t, k);
-            restoreInserts (t, list, 0);
+            /* 2. au moins un greffon déclaré n'est pas encore instancié : seuls
+               les MANQUANTS sont créés, les instances fonctionnelles existantes
+               sont conservées, puis la chaîne est remise dans l'ordre du modèle. */
+            restoreMissingTrackInserts (t, manquants (t->inserts, wanted), 0);
         }
+    }
+    /* Greffons déclarés par le modèle mais absents du graphe (identité comparée
+       une à une, sans double comptage). */
+    static std::shared_ptr<std::vector<alpha::InsertState>> manquants (const std::vector<Insert>& loaded,
+                                                                       const std::vector<alpha::InsertState>& wanted)
+    {
+        auto out = std::make_shared<std::vector<alpha::InsertState>>();
+        std::vector<char> pris (loaded.size(), 0);
+        for (const auto& w : wanted)
+        {
+            const String cle = alphaString (w.uid.empty() ? w.file : w.uid);
+            int trouve = -1;
+            for (size_t k = 0; k < loaded.size(); ++k)
+            {
+                if (pris[k] != 0 || loaded[k].node == nullptr) continue;
+                if (cle == String (loaded[k].desc.uniqueId)
+                    || cle == loaded[k].desc.fileOrIdentifier
+                    || cle == loaded[k].desc.name) { trouve = (int) k; break; }
+            }
+            if (trouve < 0) out->push_back (w);
+            else pris[(size_t) trouve] = 1;
+        }
+        return out;
+    }
+    void restoreMissingTrackInserts (Track* t, std::shared_ptr<std::vector<alpha::InsertState>> liste, size_t i)
+    {
+        if (t == nullptr || ! owns (t)) return;
+        const int mi = coreTrackIndexOf (t->id);
+        if (i >= liste->size())
+        {
+            if (mi >= 0 && conserverInsertsDeclares (t->inserts, core.state.tracks[(size_t) mi].inserts))
+                rebuildConnections();                       // ordre de la chaîne = ordre du modèle
+            updateInstrumentFlag (t);
+            return;
+        }
+        const auto st = (*liste)[i];
+        PluginDescription d;
+        if (! findPlugin (st.uid.empty() ? st.file : st.uid, d))
+        {
+            insertIssues.add (TR ("Insert de la piste « ") + t->name + TR (" » : greffon « ")
+                              + alphaString (st.name) + TR (" » introuvable dans la liste analysée (")
+                              + alphaString (st.uid.empty() ? st.file : st.uid)
+                              + TR (") — l'insert est conservé au projet mais non instancié."));
+            restoreMissingTrackInserts (t, liste, i + 1);
+            return;
+        }
+        const MemoryBlock mb = alphaStateFromBase64 (alphaString (st.stateBase64));
+        addInsert (t, d, [this, t, liste, i] (const String&) { restoreMissingTrackInserts (t, liste, i + 1); }, mb);
     }
     /* POINT 1 — inserts de bus RÉELS : instanciés depuis le modèle comme les
        inserts de piste, chaînés avant le fader du bus par rebuildConnections. */
@@ -3911,6 +4226,7 @@ public:
                 ins.name = inst->getName();
                 ins.node = graph.addNode (std::move (inst));
                 b->inserts.push_back (ins);
+                applyDeclaredBusInsert (b, b->inserts.size() - 1);   // état déclaré appliqué immédiatement
                 rebuildConnections();
                 if (onChanged) onChanged();
                 done ({});
@@ -3929,33 +4245,49 @@ public:
             auto* b = buses[i].get();
             const int mi = coreBusIndexOf (b->busId);
             if (mi < 0) continue;
-            const auto& wanted = core.state.buses[(size_t) mi].inserts;
-            if ((int) wanted.size() == (int) b->inserts.size() && sameInserts (b->inserts, wanted))
+            auto& wanted = core.state.buses[(size_t) mi].inserts;
+            /* 1. DÉFAUT PRINCIPAL CORRIGÉ : l'identité du greffon inchangée ne
+               signifie PAS que son état est à jour. Les instances sont
+               conservées (mêmes identités, ordre éventuellement différent,
+               inserts réellement retirés) et leur état RÉEL est resynchronisé :
+               bypass, paramètres et état binaire déclarés par le modèle sont
+               transmis au processeur vivant, au lieu du seul bypass auparavant. */
+            if (conserverInsertsDeclares (b->inserts, wanted))
             {
                 for (size_t k = 0; k < wanted.size() && k < b->inserts.size(); ++k)
-                    if (b->inserts[k].node != nullptr)
-                        b->inserts[k].node->setBypassed (wanted[k].bypassed);
+                    applyInsertStateToProcessor (b->inserts[k], wanted[k]);
                 continue;
             }
-            auto list = std::make_shared<std::vector<std::pair<PluginDescription, MemoryBlock>>>();
-            for (const auto& st : wanted)
-            {
-                PluginDescription d;
-                if (! findPlugin (st.uid.empty() ? st.file : st.uid, d)) continue;
-                MemoryBlock mb;
-                if (! st.stateBase64.empty())
-                    mb.fromBase64Encoding (alphaString (st.stateBase64));
-                list->emplace_back (d, mb);
-            }
-            for (int k = (int) b->inserts.size() - 1; k >= 0; --k)
-            {
-                auto id = b->inserts[(size_t) k].node->nodeID;
-                if (onInsertRemoved) onInsertRemoved (id);
-                b->inserts.erase (b->inserts.begin() + k);
-                graph.removeNode (id);
-            }
-            restoreBusInserts (b, list, 0);
+            /* 2. au moins un greffon déclaré n'est pas instancié : seuls les
+               MANQUANTS sont créés (les instances fonctionnelles existantes ne
+               sont ni détruites ni remplacées), puis la chaîne est remise dans
+               l'ordre du modèle et resynchronisée. */
+            restoreMissingBusInserts (b, manquants (b->inserts, wanted), 0);
         }
+    }
+    void restoreMissingBusInserts (Bus* b, std::shared_ptr<std::vector<alpha::InsertState>> liste, size_t i)
+    {
+        if (b == nullptr || ! ownsBus (b)) return;
+        const int mi = coreBusIndexOf (b->busId);
+        if (i >= liste->size())
+        {
+            if (mi >= 0 && conserverInsertsDeclares (b->inserts, core.state.buses[(size_t) mi].inserts))
+                rebuildConnections();                       // ordre de la chaîne = ordre du modèle
+            return;
+        }
+        const auto st = (*liste)[i];
+        PluginDescription d;
+        if (! findPlugin (st.uid.empty() ? st.file : st.uid, d))
+        {
+            insertIssues.add (TR ("Insert du bus « ") + b->name + TR (" » : greffon « ")
+                              + alphaString (st.name) + TR (" » introuvable dans la liste analysée (")
+                              + alphaString (st.uid.empty() ? st.file : st.uid)
+                              + TR (") — l'insert est conservé au projet mais non instancié."));
+            restoreMissingBusInserts (b, liste, i + 1);
+            return;
+        }
+        const MemoryBlock mb = alphaStateFromBase64 (alphaString (st.stateBase64));
+        addBusInsert (b, d, [this, b, liste, i] (const String&) { restoreMissingBusInserts (b, liste, i + 1); }, mb);
     }
 
     //==========================================================================
@@ -6908,6 +7240,13 @@ public:
         for (const auto& issue : routingIssues)
             issues.array.push_back (alpha::JsonValue (issue.toStdString()));
         j["routingIssues"] = issues;
+        /* CORRECTIONS POINT 1 (inserts de bus) — anomalies RÉELLES des inserts
+           publiées à l'interface (état binaire invalide ignoré, indice de
+           paramètre au-delà des paramètres réels du greffon). */
+        alpha::JsonValue insIssues (alpha::JsonValue::Type::Array);
+        for (const auto& issue : insertIssues)
+            insIssues.array.push_back (alpha::JsonValue (issue.toStdString()));
+        j["insertIssues"] = insIssues;
         /* §J : voies d'enregistrement indépendantes réellement actives. */
         alpha::JsonValue lanes (alpha::JsonValue::Type::Array);
         for (const auto& lane : recLanes)
@@ -7103,7 +7442,12 @@ private:
             cmd == "storeLogicalRule" || cmd == "deleteLogicalRule" ||
             cmd == "storeMidiModifier" || cmd == "deleteMidiModifier" || cmd == "deleteWorkspace" ||
             cmd == "setWorkspaceLock" || cmd == "setUiLayout" || cmd == "setTransportState" ||
-            cmd == "setTrackColour" || cmd == "setInsertState" || cmd == "addPluginFolder" ||
+            /* CORRECTIONS POINT 1 (inserts de bus) — setInsertState est
+               STRUCTUREL : un état binaire modifié doit atteindre l'instance
+               vivante par reconcileInsertsWithCore/reconcileBusInsertsWithCore.
+               Classé non structurel, il n'était jamais transmis et la
+               publication d'état suivante l'écrasait (modification perdue). */
+            cmd == "setTrackColour" || cmd == "addPluginFolder" ||
             cmd == "setAutoRead" || cmd == "setAutoWrite" || cmd == "setKeepVisible" ||
             cmd == "setAutoQuantize" || cmd == "setTempoMode" || cmd == "setFixedTempo" ||
             cmd == "setTrackTempo" || cmd == "setRecMode" ||
