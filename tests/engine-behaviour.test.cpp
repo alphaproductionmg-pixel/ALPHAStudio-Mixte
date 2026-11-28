@@ -355,7 +355,7 @@ static void testTempoTransport()
     e.core.state.bpm = 120.0;
     e.core.state.fixedTempo = 100.0;
     e.core.state.tempoMode = "track";
-    e.core.state.tempoEvents = { { 1.0, 120.0 }, { 5.0, 60.0 } };
+    e.core.state.tempoEvents = { { 1.0, 120.0 }, { 5.0, 60.0 }, { 5.5, 90.0 } };
     e.core.state.signatures = { { 1.0, 4, 4 }, { 4.0, 7, 8 } };
 
     const double trackSeconds = e.core.state.secondsAtBars (5.0);
@@ -379,15 +379,25 @@ static void testTempoTransport()
 
     // La position musicale et le tempo changent pendant la lecture sans
     // attendre une nouvelle commande ou un nouvel instantané UI.
-    const double midBarSeconds = e.core.state.secondsAtBars (5.5);
+    const double midBarSeconds = e.core.state.secondsAtBars (5.25);
     e.transport.pos.store ((int64) std::llround (midBarSeconds * e.sr()));
     e.transport.updateMusicalPosition (e.transport.pos.load(), e.sr());
-    CHECK (std::abs (e.transport.currentBar.load() - 5.5) < 1e-7,
+    CHECK (std::abs (e.transport.currentBar.load() - 5.25) < 1e-7,
            "position fractionnaire exacte au milieu d'une mesure");
     CHECK (std::abs (e.transport.bpm.load() - 60.0) < 1e-6,
            "tempo de la portion courante conservé avant le prochain événement");
     CHECK (std::abs (e.transport.beatSamples.load() - e.sr() * 0.5) < 2.0,
            "durée du temps recalculée depuis le segment courant");
+
+    const double afterTempoChange = e.core.state.secondsAtBars (5.75);
+    e.transport.pos.store ((int64) std::llround (afterTempoChange * e.sr()));
+    e.transport.updateMusicalPosition (e.transport.pos.load(), e.sr());
+    CHECK (std::abs (e.transport.currentBar.load() - 5.75) < 1e-7,
+           "position continue après un changement de tempo en cours de mesure");
+    CHECK (std::abs (e.transport.bpm.load() - 90.0) < 1e-6,
+           "nouveau tempo appliqué immédiatement pendant la lecture");
+    CHECK (std::abs (e.transport.beatSamples.load() - e.sr() / 3.0) < 2.0,
+           "durée du temps mise à jour après le changement de tempo");
 
     // Le mode fixe ignore les événements de tempo, sans perdre les signatures.
     e.core.state.tempoMode = "fixed";
