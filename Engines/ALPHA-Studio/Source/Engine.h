@@ -111,6 +111,111 @@ inline std::shared_ptr<std::vector<float>> makePeaks (const AudioBuffer<float>& 
     bool producesMidi() const override { return false; }
 
 //==============================================================================
+/* POINT 1 (finalisation) — architecture MIDI temps réel horodatée.
+   Défaut corrigé : sendMessageNow() était appelé DANS le callback audio
+   (blocage possible sur le pilote) et un MidiOutput* brut circulait entre
+   thread message et thread audio (durée de vie non garantie).
+   Désormais : le thread audio pousse les événements dans une FIFO sans
+   verrou (aucun appel système, aucune allocation, aucun blocage) avec leur
+   échéance en position d'échantillons absolue ; un thread pompe à haute
+   priorité les envoie réellement quand ils sont dus. Le périphérique est
+   échangé sous un verrou que seul le thread message/pompe prend — jamais le
+   thread audio — et l'ancien périphérique reçoit un All Notes Off avant
+   tout détachement. */
+class AlphaMidiDispatch : private Thread
+{
+public:
+    struct Item { int64 dueSample = 0; uint8 status = 0, data1 = 0, data2 = 0; };
+    static constexpr int capacity = 8192;
+
+    /* Thread pompe DÉDIÉ (pas le Timer du thread message, qui peut être
+       saturé par l'interface) : la précision d'envoi ne dépend pas de la
+       charge de l'UI. */
+    explicit AlphaMidiDispatch (Transport& t)
+        : Thread ("ALPHA MIDI Dispatch"), transport (t), fifo (capacity), items ((size_t) capacity)
+    { startThread (Priority::high); }
+    ~AlphaMidiDispatch() override { signalThreadShouldExit(); stopThread (500); setDevice (nullptr); }
+
+    // Thread audio : sans verrou, sans allocation, sans appel système.
+    void push (int64 dueSample, uint8 status, uint8 data1, uint8 data2) noexcept
+    {
+        int start1 = 0, size1 = 0, start2 = 0, size2 = 0;
+        fifo.prepareToWrite (1, start1, size1, start2, size2);
+        if (size1 < 1) { dropped.fetch_add (1); return; }   // débordement compté, jamais bloquant
+        items[(size_t) start1] = Item { dueSample, status, data1, data2 };
+        fifo.finishedWrite (size1);
+    }
+
+    // Thread message : échange concurrent du périphérique, sûr pour la pompe.
+    void setDevice (MidiOutput* d)
+    {
+        const SpinLock::ScopedLockType sl (deviceLock);
+        if (device != nullptr && device != d)
+            for (int ch = 1; ch <= 16; ++ch)
+                device->sendMessageNow (MidiMessage::allNotesOff (ch));
+        device = d;
+    }
+    int droppedCount() const { return dropped.load(); }
+    int sentCount() const { return sent.load(); }
+    int pendingCount() const { return fifo.getNumReady(); }   // événements en attente d'échéance
+
+private:
+    void run() override
+    {
+        while (! threadShouldExit())
+        {
+            pump();
+            wait (1);
+        }
+        pump();
+    }
+    void pump()
+    {
+        // La pompe et setDevice sont sérialisés : le pointeur device ne peut
+        // pas disparaître pendant l'envoi. Le thread audio ne touche jamais
+        // à ce verrou (il n'écrit que dans la FIFO).
+        const SpinLock::ScopedLockType sl (deviceLock);
+        const bool playing = transport.playing.load();
+        const int64 now = transport.pos.load();
+        int start1 = 0, size1 = 0, start2 = 0, size2 = 0;
+        fifo.prepareToRead (64, start1, size1, start2, size2);
+        int consumed = 0;
+        bool full = true;
+        for (int k = 0; k < size1 && full; ++k)
+        {
+            const Item& it = items[(size_t) (start1 + k)];
+            if (playing && it.dueSample > now) { full = false; break; }
+            ++consumed;
+            if (playing && device != nullptr)
+            { device->sendMessageNow (MidiMessage (it.status, it.data1, it.data2)); sent.fetch_add (1); }
+        }
+        if (full)
+            for (int k = 0; k < size2; ++k)
+            {
+                const Item& it = items[(size_t) (start2 + k)];
+                if (playing && it.dueSample > now) break;
+                ++consumed;
+                if (playing && device != nullptr)
+                { device->sendMessageNow (MidiMessage (it.status, it.data1, it.data2)); sent.fetch_add (1); }
+            }
+        fifo.finishedRead (consumed);
+        // Transport arrêté : les événements périmés sont vidés (jamais rejoués).
+        if (! playing)
+        {
+            fifo.prepareToRead (fifo.getNumReady(), start1, size1, start2, size2);
+            fifo.finishedRead (size1 + size2);
+        }
+    }
+
+    Transport& transport;
+    AbstractFifo fifo;
+    std::vector<Item> items;
+    SpinLock deviceLock;
+    MidiOutput* device = nullptr;      // gardé par deviceLock (message/pompe uniquement)
+    std::atomic<int> dropped { 0 }, sent { 0 };
+};
+
+//==============================================================================
 class TrackSource : public AudioProcessor
 {
 public:
@@ -138,30 +243,45 @@ public:
     {
         buf.clear();
         if (! transport.playing.load()) return;
-        SpinLock::ScopedTryLockType tl (lock);
-        if (! tl.isLocked()) return;
+        /* POINT 1 (finalisation) — publication RT sûre (défaut corrigé : le
+           try-lock abandonnait tout le bloc, coupure audible à chaque
+           édition). Le thread audio traite un INSTANTANÉ des clips/notes ;
+           l'instantané n'est recopié que lorsque la révision change, et si
+           le verrou d'édition est occupé à cet instant, l'ancien instantané
+           continue de jouer — jamais de bloc abandonné. */
+        const int rev = dataRevision.load();
+        if (rev != activeRevision)
+        {
+            const SpinLock::ScopedTryLockType tl (lock);
+            if (tl.isLocked()) { activeClips = clips; activeNotes = midiNotes; activeRevision = rev; }
+        }
         const int mode = renderMode.load();
         if (mode >= 2)
         {
             if (mode == 2)
             {
-                if (auto* out = midiOutDevice.load())
+                /* POINT 1 (finalisation) — MIDI temps réel horodaté : plus
+                   aucun sendMessageNow dans le callback ; les notes sont
+                   poussées dans la FIFO sans verrou du répartiteur et
+                   envoyées par son thread pompe à leur échéance. */
+                if (auto* d = dispatch.load())
                 {
                     const int ch = jlimit (1, 16, midiChannel.load());
                     const int64 p2 = transport.pos.load();
                     const int n2 = buf.getNumSamples();
                     const double spb2 = alphaSamplesPerBar (transport.bpm.load(), transport.sampleRate.load());
-                    for (const auto& note : midiNotes)
+                    const uint8 stOn = (uint8) (0x90 | (ch - 1)), stOff = (uint8) (0x80 | (ch - 1));
+                    for (const auto& note : activeNotes)
                     {
                         if (! note.on) continue;
                         const int64 cs = (int64) jmax (0.0, (note.startBars - 1.0) * spb2);
                         const int64 ce = cs + (int64) jmax (1.0, note.lenBars * spb2);
-                        if (cs >= p2 && cs < p2 + n2) out->sendMessageNow (MidiMessage::noteOn (ch, note.pitch, (uint8) note.velocity));
-                        if (ce > p2 && ce <= p2 + n2) out->sendMessageNow (MidiMessage::noteOff (ch, note.pitch));
+                        if (cs >= p2 && cs < p2 + n2) d->push (cs, stOn, (uint8) note.pitch, (uint8) note.velocity);
+                        if (ce > p2 && ce <= p2 + n2) d->push (ce, stOff, (uint8) note.pitch, 0);
                     }
                 }
             }
-            return;   // pistes MIDI/groupes/FX : aucune source audio
+            return;   // pistes MIDI/groupes/FX/voies : aucune source audio
         }
 
         const int64 p = transport.pos.load();
@@ -178,7 +298,7 @@ public:
             return;
         }
 
-        for (const auto& c : clips)
+        for (const auto& c : activeClips)
         {
             if (! c.data) continue;
             const int64 cs = c.start, ce = cs + c.len;
@@ -201,7 +321,7 @@ public:
         if (mode == 1)
         {
             const int ch = jlimit (1, 16, midiChannel.load());
-            for (const auto& note : midiNotes)
+            for (const auto& note : activeNotes)
             {
                 if (! note.on) continue;
                 const int64 cs = (int64) jmax (0.0, (note.startBars - 1.0) * spb);
@@ -214,7 +334,7 @@ public:
             }
         }
         if (mode == 1 && ! instrumentInsert.load())
-            for (const auto& note : midiNotes)
+            for (const auto& note : activeNotes)
             {
                 if (! note.on) continue;
                 const int64 cs = (int64) jmax (0.0, (note.startBars - 1.0) * spb);
@@ -238,22 +358,28 @@ public:
 
         // Tableau de 128 notes préalloué : aucune insertion/effacement de std::map
         // ni libération mémoire dans le callback audio (audit S1).
-        for (int pitch = 0; pitch < 128; ++pitch)
-        {
-            auto& live = liveNotes[(size_t) pitch];
-            if (! live.active) continue;
-            if (live.end > 0 && p > live.end) { live.active = false; continue; }
-            const double freq = 440.0 * std::pow (2.0, (pitch - 69) / 12.0);
-            double phase = live.phase;
-            const float amp = 0.18f * live.velocity;
-            for (int i = 0; i < n; ++i)
-            {
-                phase += twoPi * freq / sr;
-                const float v = (float) std::sin (phase) * amp;
-                buf.addSample (0, i, v);
-                buf.addSample (1, i, v);
-            }
-            live.phase = std::fmod (phase, twoPi);
+        {   // verrou dédié aux notes vivantes : si l'entrée MIDI le tient à cet
+            // instant, seule la synthèse live saute ce bloc — l'audio des clips
+            // déjà rendu n'est JAMAIS abandonné.
+            const SpinLock::ScopedTryLockType ll (liveLock);
+            if (ll.isLocked())
+                for (int pitch = 0; pitch < 128; ++pitch)
+                {
+                    auto& live = liveNotes[(size_t) pitch];
+                    if (! live.active) continue;
+                    if (live.end > 0 && p > live.end) { live.active = false; continue; }
+                    const double freq = 440.0 * std::pow (2.0, (pitch - 69) / 12.0);
+                    double phase = live.phase;
+                    const float amp = 0.18f * live.velocity;
+                    for (int i = 0; i < n; ++i)
+                    {
+                        phase += twoPi * freq / sr;
+                        const float v = (float) std::sin (phase) * amp;
+                        buf.addSample (0, i, v);
+                        buf.addSample (1, i, v);
+                    }
+                    live.phase = std::fmod (phase, twoPi);
+                }
         }
 
         // POINT 1 — inversion de phase réelle du canal (avant inserts).
@@ -264,12 +390,16 @@ public:
 
     void setMidiNotes (const std::vector<alpha::MidiNote>& n)
     {
-        const SpinLock::ScopedLockType sl (lock);
-        midiNotes = n;
+        { const SpinLock::ScopedLockType sl (lock); midiNotes = n; }
+        publishData();
     }
+    /* Publication RT sûre : toute mutation des clips/notes (thread message)
+       incrémente la révision ; le thread audio recopie l'instantané au bloc
+       suivant, sans jamais bloquer ni abandonner de bloc. */
+    void publishData() { dataRevision.fetch_add (1); }
     void handleMidi (int pitch, int velocity, bool on, double sr)
     {
-        const SpinLock::ScopedLockType sl (lock);
+        const SpinLock::ScopedLockType sl (liveLock);
         pitch = jlimit (0, 127, pitch);
         auto& live = liveNotes[(size_t) pitch];
         if (on && velocity > 0) live = { true, 0.0, (float) jlimit (0.0, 1.0, velocity / 127.0), 0 };
@@ -277,14 +407,20 @@ public:
     }
     void clearLiveNotes()
     {
-        const SpinLock::ScopedLockType sl (lock);
+        const SpinLock::ScopedLockType sl (liveLock);
         for (auto& live : liveNotes) live.active = false;
     }
     void setPrecountEnd (int64 s) { precountEnd.store (s); }
 
-    SpinLock lock;
+    SpinLock lock;          // garde clips/midiNotes (mutations thread message)
+    SpinLock liveLock;      // garde liveNotes (entrée MIDI asynchrone)
     std::vector<Clip> clips;
     std::vector<alpha::MidiNote> midiNotes;
+    /* Instantané traité par le thread audio (publication par révision). */
+    std::vector<Clip> activeClips;
+    std::vector<alpha::MidiNote> activeNotes;
+    int activeRevision = -1;                    // lu uniquement par le thread audio
+    std::atomic<int> dataRevision { 0 };
     std::array<LiveNote, 128> liveNotes;
     std::atomic<int64> precountEnd { 0 };
     /* POINT 1 — comportement réel dicté par le type de canal du modèle. */
@@ -292,7 +428,9 @@ public:
     std::atomic<int> midiChannel { 1 };             // canal MIDI réel de la piste
     std::atomic<bool> instrumentInsert { false };   // un greffon instrument réel est inséré
     std::atomic<bool> invert { false };             // inversion de phase (polarité) réelle, PRÉ-inserts
-    std::atomic<MidiOutput*> midiOutDevice { nullptr };  // sortie MIDI physique (pistes MIDI)
+    /* Répartiteur MIDI horodaté du moteur (stable, propriété du moteur) :
+       le thread audio n'y pousse que des octets, jamais de périphérique. */
+    std::atomic<AlphaMidiDispatch*> dispatch { nullptr };
 private:
     Transport& transport;
 };
@@ -920,6 +1058,12 @@ public:
            destination (nom de Groupe/Bus), canal MIDI, entrée physique et
            départs auxiliaires (nœuds SendProcessor réels du graphe). */
         String id, channelType = "audio", outputDevice;
+        /* POINT 1 (finalisation) — routage par ID STABLE : destination
+           (Groupe/FX) et dossier parent résolus par identifiant, jamais par
+           nom ni position ; tapId = point de prise PRÉ-fader réel (nœud
+           passe-through entre la chaîne et le fader). */
+        String outputTrackId, parent;
+        AudioProcessorGraph::NodeID tapId;
         bool mono = false, phaseInvert = false;
         int midiChannel = 1, inputChannel = 0;
         std::vector<alpha::SendState> sends;
@@ -937,12 +1081,17 @@ public:
         bool solo = false, mono = false;
         String outputDevice = "Sortie principale";
         int outputChannel = 0;
+        /* POINT 1 (finalisation) — prise pré-fader réelle du bus. */
+        AudioProcessorGraph::NodeID tapId;
         std::vector<Insert> inserts;
         std::vector<alpha::SendState> sends;
         std::vector<std::pair<AudioProcessorGraph::NodeID, SendProcessor*>> sendGains;
     };
 
     Transport transport;
+    /* POINT 1 (finalisation) — répartiteur MIDI temps réel : FIFO sans verrou
+       côté audio + thread pompe à haute priorité côté périphérique. */
+    AlphaMidiDispatch midiDispatch { transport };
     AudioDeviceManager deviceManager;
     AudioProcessorGraph graph;
     AlphaAudioCallback audioCallback { graph, transport };
@@ -956,6 +1105,10 @@ public:
     std::function<void()> onChanged;
     std::function<void (AudioProcessorGraph::NodeID)> onInsertRemoved;
     String audioError, lastStatus, commandDetail;
+    /* POINT 1 (finalisation) — §N/§K : problèmes de routage RÉELS détectés
+       à la reconstruction du graphe (connexions refusées, sorties physiques
+       indisponibles, boucles). Exposé à l'interface : rien n'est ignoré. */
+    StringArray routingIssues;
     alpha::JsonValue commandResult;
     int commandSeq = 0;
     StringArray audioDeviceTypes;
@@ -1026,9 +1179,13 @@ public:
         }
         updateRate();
 
-        using IO = AudioProcessorGraph::AudioGraphIOProcessor;
-        inputId = graph.addNode (std::make_unique<IO> (IO::audioInputNode))->nodeID;
-        outputId = graph.addNode (std::make_unique<IO> (IO::audioOutputNode))->nodeID;
+        /* POINT 1 (finalisation) — §N/§K : défaut structurel corrigé.
+           Le graphe ne déclarait AUCUN bus d'E/S : les nœuds IO héritaient
+           de 0 canal et TOUTES les connexions master→sortie et
+           entrée→enregistreurs étaient refusées par JUCE — en silence
+           avant la vérification des retours d'addConnection. Les bus du
+           graphe suivent désormais les canaux réels du périphérique actif. */
+        ensureGraphIOChannels();
         auto m = std::make_unique<FaderProcessor> (&transport, true);
         master = m.get();
         masterId = graph.addNode (std::move (m))->nodeID;
@@ -1042,6 +1199,11 @@ public:
             bus->name = "Bus " + String (char ('A' + i));
             bus->fader = f.get();
             bus->id = graph.addNode (std::move (f))->nodeID;
+            auto btap = std::make_unique<SendProcessor>();   // prise pré-fader réelle
+            bus->tapId = graph.addNode (std::move (btap))->nodeID;
+            if (auto* tn = graph.getNodeForId (bus->tapId))
+                if (auto* sp = dynamic_cast<SendProcessor*> (tn->getProcessor()))
+                { sp->gain.store (1.0f); sp->enabled.store (true); }
             buses.push_back (std::move (bus));
         }
         refreshMix();
@@ -1065,6 +1227,8 @@ public:
         deviceManager.removeChangeListener (this);
         deviceManager.removeAudioCallback (&audioCallback);
         if (recorder) recorder->stop();
+        for (auto& lane : recLanes) if (lane.proc != nullptr) lane.proc->stop();
+        recLanes.clear();
         tracks.clear();
         buses.clear();
         graph.clear();
@@ -1113,6 +1277,15 @@ public:
         auto s = std::make_unique<TrackSource> (transport);
         t->source = s.get();
         t->srcId = graph.addNode (std::move (s))->nodeID;
+        /* Prise pré-fader RÉELLE : passe-through unité entre la chaîne
+           (source/inserts ou somme des membres) et le fader. Un départ
+           pré-fader piqué ici reste audible fader à -∞ et un départ
+           post-fader suit le fader — comportement vérifié par test. */
+        auto tap = std::make_unique<SendProcessor>();
+        t->tapId = graph.addNode (std::move (tap))->nodeID;
+        if (auto* tn = graph.getNodeForId (t->tapId))
+            if (auto* sp = dynamic_cast<SendProcessor*> (tn->getProcessor()))
+            { sp->gain.store (1.0f); sp->enabled.store (true); }
         auto f = std::make_unique<FaderProcessor> (&transport, false);
         t->fader = f.get();
         t->faderId = graph.addNode (std::move (f))->nodeID;
@@ -1132,6 +1305,11 @@ public:
         bus->name = name.isEmpty() ? "Bus " + String (char ('A' + (int) buses.size())) : name;
         bus->fader = f.get();
         bus->id = graph.addNode (std::move (f))->nodeID;
+        auto btap = std::make_unique<SendProcessor>();       // prise pré-fader réelle du bus
+        bus->tapId = graph.addNode (std::move (btap))->nodeID;
+        if (auto* tn = graph.getNodeForId (bus->tapId))
+            if (auto* sp = dynamic_cast<SendProcessor*> (tn->getProcessor()))
+            { sp->gain.store (1.0f); sp->enabled.store (true); }
         buses.push_back (std::move (bus));
         return buses.back().get();
     }
@@ -1146,6 +1324,7 @@ public:
                     graph.removeNode (ins.node->nodeID);
                 }
                 for (auto& snd : b->sendGains) graph.removeNode (snd.first);
+                graph.removeNode (b->tapId);
                 graph.removeNode (b->id);
                 buses.erase (buses.begin() + (long) i);
                 break;
@@ -1161,6 +1340,33 @@ public:
         if (auto* d = deviceManager.getCurrentAudioDevice()) return d->getActiveInputChannels().countNumberOfSetBits();
         return 2;
     }
+    /* POINT 1 (finalisation) — §N/§K : les nœuds IO du graphe prennent leurs
+       canaux sur les bus du graphe (AudioGraphIOProcessor::setParentGraph).
+       Sans bus activés, ils avaient 0 canal et chaque connexion d'entrée ou
+       de sortie était refusée. On aligne les bus du graphe sur le
+       périphérique actif (≥ stéréo), puis on recrée les nœuds IO pour
+       qu'ils héritent de la nouvelle largeur. Appel : constructeur et à
+       chaque changement de périphérique (changeListenerCallback). */
+    void ensureGraphIOChannels()
+    {
+        const int nIn = jlimit (2, 32, physicalInputCount());
+        const int nOut = jlimit (2, 32, physicalOutputCount());
+        if (nIn == graphInChannels && nOut == graphOutChannels && ioNodesCreated) return;
+        AudioProcessor::BusesLayout io;
+        io.inputBuses.add (AudioChannelSet::discreteChannels (nIn));
+        io.outputBuses.add (AudioChannelSet::discreteChannels (nOut));
+        if (! graph.setBusesLayout (io)) return;
+        graphInChannels = nIn; graphOutChannels = nOut;
+        using IO = AudioProcessorGraph::AudioGraphIOProcessor;
+        if (ioNodesCreated)
+        {
+            graph.removeNode (inputId);
+            graph.removeNode (outputId);
+        }
+        inputId = graph.addNode (std::make_unique<IO> (IO::audioInputNode))->nodeID;
+        outputId = graph.addNode (std::make_unique<IO> (IO::audioOutputNode))->nodeID;
+        ioNodesCreated = true;
+    }
     void removeTrack (Track* t)
     {
         for (size_t i = 0; i < tracks.size(); ++i)
@@ -1174,6 +1380,7 @@ public:
                 for (auto& snd : t->sendGains) graph.removeNode (snd.first);
                 t->sendGains.clear();
                 graph.removeNode (t->srcId);
+                graph.removeNode (t->tapId);
                 graph.removeNode (t->faderId);
                 tracks.erase (tracks.begin() + (long) i);
                 break;
@@ -1214,8 +1421,17 @@ public:
         if (ct == "instrument") return 1;
         if (ct == "midi") return 2;
         if (ct == "group" || ct == "fx") return 3;
+        /* POINT 1 (finalisation) — défaut corrigé : folder/marker/tempo/
+           arrange/ruler/video/automation retombaient en mode 0 (audio) et
+           étaient injectés comme canaux audio muets. Mode 4 = voie
+           d'organisation/timeline : identité complète dans le projet,
+           AUCUNE injection dans le graphe audio (rebuildConnections les
+           ignore, TrackSource ne rend rien). */
+        if (ct == "folder" || ct == "marker" || ct == "tempo" || ct == "arrange"
+            || ct == "ruler" || ct == "video" || ct == "automation") return 4;
         return 0;
     }
+    static bool isLaneType (const String& ct) { return renderModeForType (ct) == 4; }
     void updateInstrumentFlag (Track* t)
     {
         bool hasInst = false;
@@ -1253,7 +1469,10 @@ public:
                     t->source->invert.store (t->phaseInvert);
                     t->source->renderMode.store (renderModeForType (t->channelType));
                     t->source->midiChannel.store (t->midiChannel);
-                    t->source->midiOutDevice.store (t->channelType == "midi" ? midiOut.get() : nullptr);
+                    /* POINT 1 (finalisation) — les pistes MIDI poussent vers le
+                       répartiteur horodaté du moteur (objet stable) ; le
+                       périphérique réel est échangé dans la pompe, jamais ici. */
+                    t->source->dispatch.store (t->channelType == "midi" ? &midiDispatch : nullptr);
                 }
                 updateInstrumentFlag (t.get());
                 /* cycle 2 (demande 6) — AutoR réel : l'interrupteur « Auto.
@@ -1328,18 +1547,31 @@ public:
     //  - bus : inserts de bus avant fader, sortie physique individuelle si le
     //    périphérique expose la paire demandée, sinon somme vers le master ;
     //  - entrée d'enregistrement : paire physique de la première piste armée.
+    /* POINT 1 (finalisation) — tête de chaîne = premier insert, sinon la
+       prise pré-fader (tap) qui alimente le fader : les membres d'un groupe
+       et les départs sommés arrivent TOUJOURS avant le fader du canal. */
     AudioProcessorGraph::NodeID chainHeadOf (Track* t) const
     {
         if (! t->inserts.empty() && t->inserts.front().node != nullptr) return t->inserts.front().node->nodeID;
-        return t->faderId;
+        return t->tapId;
     }
     AudioProcessorGraph::NodeID busHeadOf (Bus* b) const
     {
         if (! b->inserts.empty() && b->inserts.front().node != nullptr) return b->inserts.front().node->nodeID;
-        return b->id;
+        return b->tapId;
+    }
+    /* Identité de routage RÉELLE : résolution par ID unique de piste.
+       Le nom seul ne fait plus foi (deux groupes homonymes, renommage). */
+    int findTrackIndexById (const String& id) const
+    {
+        if (id.isEmpty()) return -1;
+        for (size_t i = 0; i < tracks.size(); ++i)
+            if (tracks[i]->id == id) return (int) i;
+        return -1;
     }
     int findGroupTrack (const String& name, const Track* exclude) const
     {
+        // Repli compatibilité : anciens projets sans outputTrackId (nom).
         if (name.isEmpty()) return -1;
         for (size_t i = 0; i < tracks.size(); ++i)
             if (tracks[i].get() != exclude && tracks[i]->channelType == "group" && tracks[i]->name == name)
@@ -1355,14 +1587,32 @@ public:
             if (tracks[(size_t) cur].get() == origin) return true;
             if (seen[(size_t) cur]) return true;
             seen[(size_t) cur] = true;
-            cur = findGroupTrack (tracks[(size_t) cur]->outputDevice, tracks[(size_t) cur].get());
+            const auto* ct = tracks[(size_t) cur].get();
+            int next = findTrackIndexById (ct->outputTrackId);
+            if (next < 0) next = findGroupTrack (ct->outputDevice, ct);
+            cur = next;
         }
         return false;
     }
-    AudioProcessorGraph::NodeID resolveTrackOutput (Track* t) const
+    AudioProcessorGraph::NodeID resolveTrackOutput (Track* t)
     {
+        /* POINT 1 (finalisation) — destination par ID stable d'abord ; le
+           nom ne sert que de repli pour les anciens projets. Toute
+           résolution impossible est SIGNALÉE (routingIssues), jamais
+           remplacée en silence par une autre sortie. */
+        const int gi = findTrackIndexById (t->outputTrackId);
+        if (gi >= 0)
+        {
+            auto* g = tracks[(size_t) gi].get();
+            if (g != t && (g->channelType == "group" || g->channelType == "fx"))
+            {
+                if (! groupRouteCycles (gi, t)) return chainHeadOf (g);
+                routingIssues.add (TR ("Routage refusé : ") + t->name + TR (" → ") + g->name
+                                   + TR (" créerait une boucle — retombée sur le bus du canal."));
+            }
+        }
         const String want = t->outputDevice.trim();
-        if (want.isNotEmpty() && want != "Sortie principale")
+        if (want.isNotEmpty() && want != TR ("Sortie principale") && gi < 0)
         {
             const int g = findGroupTrack (want, t);
             if (g >= 0 && ! groupRouteCycles (g, t)) return chainHeadOf (tracks[(size_t) g].get());
@@ -1372,13 +1622,19 @@ public:
         const int bi = jlimit (0, (int) buses.size() - 1, t->bus);
         return busHeadOf (buses[(size_t) bi].get());
     }
-    AudioProcessorGraph::NodeID resolveSendTarget (const alpha::SendState& snd, const Track* origin) const
+    AudioProcessorGraph::NodeID resolveSendTarget (const alpha::SendState& snd, const Track* origin)
     {
-        if (snd.targetTrack >= 0 && snd.targetTrack < (int) tracks.size())
+        /* Cible par ID stable en priorité, indice en repli (ancien format) ;
+           un départ ne somme que vers un FX/Groupe réel — sinon bus. */
+        int ti = findTrackIndexById (alphaString (snd.targetId));
+        if (ti < 0) ti = snd.targetTrack;
+        if (ti >= 0 && ti < (int) tracks.size())
         {
-            auto* tt = tracks[(size_t) snd.targetTrack].get();
+            auto* tt = tracks[(size_t) ti].get();
             if (tt != origin && (tt->channelType == "fx" || tt->channelType == "group"))
                 return chainHeadOf (tt);
+            if (tt != origin)
+                routingIssues.add (TR ("Départ ignoré : la cible n'est plus un FX/Groupe — retombée sur le bus."));
         }
         if (buses.empty()) return AudioProcessorGraph::NodeID();
         const int bi = jlimit (0, (int) buses.size() - 1, snd.bus);
@@ -1386,38 +1642,51 @@ public:
     }
     AudioProcessorGraph::NodeID preFaderTap (Track* t) const
     {
-        // Prise pré-fader réelle : après les inserts, avant le fader du canal.
-        if (! t->inserts.empty() && t->inserts.back().node != nullptr) return t->inserts.back().node->nodeID;
-        // Sans insert, la piste n'a pas de point intermédiaire : la prise
-        // pré-fader d'un groupe/FX est son point de somme (fader), celle
-        // d'une piste ordinaire est sa source.
-        return (t->channelType == "group" || t->channelType == "fx") ? t->faderId : t->srcId;
+        /* POINT 1 (finalisation) — défaut corrigé : sans insert, la prise
+           « pré-fader » d'un groupe/FX retombait sur le fader (donc
+           POST-fader : silence avec fader à -∞). La prise est désormais un
+           nœud tap dédié, toujours en amont du fader. */
+        return t->tapId;
     }
     void rebuildConnections()
     {
+        routingIssues.clear();
         for (auto& c : graph.getConnections()) graph.removeConnection (c);
         for (auto& t : tracks)
         {
+            /* POINT 1 (finalisation) — les voies d'organisation/timeline
+               (folder/marker/tempo/arrange/ruler/video/automation) ne sont
+               JAMAIS injectées dans le graphe audio : aucune connexion. */
+            if (isLaneType (t->channelType)) continue;
             const bool summing = (t->channelType == "group" || t->channelType == "fx");
             if (summing)
             {
                 // Canal sommant : source silencieuse NON connectée ; les
-                // membres/départs arrivent sur la tête de chaîne.
+                // membres/départs arrivent sur la tête de chaîne, traversent
+                // les inserts puis le tap pré-fader avant le fader.
                 for (size_t k = 0; k + 1 < t->inserts.size(); ++k)
                     stereo (t->inserts[k].node->nodeID, t->inserts[k + 1].node->nodeID);
-                if (! t->inserts.empty()) stereo (t->inserts.back().node->nodeID, t->faderId);
+                if (! t->inserts.empty()) stereo (t->inserts.back().node->nodeID, t->tapId);
+                stereo (t->tapId, t->faderId);
             }
             else
             {
                 auto prev = t->srcId;
                 for (auto& ins : t->inserts) { stereo (prev, ins.node->nodeID); prev = ins.node->nodeID; }
-                stereo (prev, t->faderId);
-                // MIDI réel de la piste vers les greffons instruments insérés.
+                stereo (prev, t->tapId);          // prise pré-fader réelle
+                stereo (t->tapId, t->faderId);
+                // MIDI réel de la piste vers les greffons instruments insérés
+                // qui l'acceptent VRAIMENT (acceptsMidi) — les autres ne
+                // reçoivent aucun événement MIDI.
                 if (t->channelType == "instrument" || t->instrument)
                     for (auto& ins : t->inserts)
                         if (ins.node != nullptr && ins.node->getProcessor() != nullptr && ins.node->getProcessor()->acceptsMidi())
-                            graph.addConnection ({ { t->srcId, AudioProcessorGraph::midiChannelIndex },
-                                                   { ins.node->nodeID, AudioProcessorGraph::midiChannelIndex } });
+                        {
+                            const bool ok = graph.addConnection ({ { t->srcId, AudioProcessorGraph::midiChannelIndex },
+                                                                   { ins.node->nodeID, AudioProcessorGraph::midiChannelIndex } });
+                            if (! ok)
+                                routingIssues.add (TR ("Connexion MIDI refusée par le graphe vers l'insert « ") + ins.name + TR (" »."));
+                        }
             }
             stereo (t->faderId, resolveTrackOutput (t.get()));
             for (size_t k = 0; k < t->sends.size() && k < t->sendGains.size(); ++k)
@@ -1434,32 +1703,64 @@ public:
         {
             for (size_t k = 0; k + 1 < b->inserts.size(); ++k)
                 stereo (b->inserts[k].node->nodeID, b->inserts[k + 1].node->nodeID);
-            if (! b->inserts.empty()) stereo (b->inserts.back().node->nodeID, b->id);
+            if (! b->inserts.empty()) stereo (b->inserts.back().node->nodeID, b->tapId);
+            stereo (b->tapId, b->id);             // prise pré-fader réelle du bus
+            /* POINT 1 (finalisation) — sortie physique : correspondance
+               RÉELLE avec le périphérique actif ; une destination
+               indisponible est SIGNALÉE explicitement (jamais de
+               remplacement silencieux par une autre sortie). */
             const String dest = b->outputDevice.trim();
-            const bool directOut = dest.isNotEmpty() && dest != "Sortie principale"
-                                   && b->outputChannel > 0 && b->outputChannel + 1 < nOut;
-            if (directOut)
+            const bool wantsDirect = dest.isNotEmpty() && dest != TR ("Sortie principale") && b->outputChannel > 0;
+            bool directOut = false;
+            if (wantsDirect)
             {
-                // Sortie physique individuelle réelle (post-fader bus).
-                graph.addConnection ({ { b->id, 0 }, { outputId, b->outputChannel } });
-                graph.addConnection ({ { b->id, 1 }, { outputId, b->outputChannel + 1 } });
+                if (b->outputChannel + 1 < nOut)
+                {
+                    const bool r1 = graph.addConnection ({ { b->id, 0 }, { outputId, b->outputChannel } });
+                    const bool r2 = graph.addConnection ({ { b->id, 1 }, { outputId, b->outputChannel + 1 } });
+                    directOut = r1 && r2;
+                    if (! directOut)
+                        routingIssues.add (TR ("Bus ") + b->name + TR (" : connexion refusée par le graphe vers la sortie physique ")
+                                           + String (b->outputChannel) + "/" + String (b->outputChannel + 1)
+                                           + TR (" — retombée master SIGNALÉE."));
+                }
+                else
+                    routingIssues.add (TR ("Bus ") + b->name + TR (" : sortie « ") + dest + TR (" » (canaux ")
+                                       + String (b->outputChannel) + "/" + String (b->outputChannel + 1)
+                                       + TR (") indisponible sur le périphérique actif (") + String (nOut)
+                                       + TR (" sorties) — retombée master SIGNALÉE, pas de substitution silencieuse."));
             }
-            else stereo (b->id, masterId);
+            if (! directOut) stereo (b->id, masterId);
             for (size_t k = 0; k < b->sends.size() && k < b->sendGains.size(); ++k)
             {
                 const auto target = resolveSendTarget (b->sends[k], nullptr);
                 if (target == AudioProcessorGraph::NodeID()) continue;
-                const auto tap = (b->sends[k].preFader && ! b->inserts.empty()) ? b->inserts.back().node->nodeID : b->id;
+                /* Pré-fader réel : tap du bus (amont du fader), y compris
+                   sans insert — défaut corrigé. */
+                const auto tap = b->sends[k].preFader ? b->tapId : b->id;
                 stereo (tap, b->sendGains[k].first);
                 stereo (b->sendGains[k].first, target);
             }
         }
         stereo (masterId, outputId);
-        int inCh = 0;
-        for (size_t i = 0; i < tracks.size() && i < core.state.tracks.size(); ++i)
-            if (core.state.tracks[i].arm) { inCh = tracks[i]->inputChannel; break; }
-        inCh = jlimit (0, jmax (0, physicalInputCount() - 2), inCh);
-        for (int ch = 0; ch < 2; ++ch) graph.addConnection ({ { inputId, inCh + ch }, { recId, ch } });
+        /* POINT 1 (finalisation) — §J : chaque voie d'enregistrement est
+           câblée sur SA propre paire d'entrées physiques (inputChannel de
+           sa piste), vers SON propre nœud enregistreur. Deux pistes armées
+           sur des entrées différentes enregistrent réellement deux prises
+           distinctes et simultanées. */
+        const int nIn = physicalInputCount();
+        for (auto& lane : recLanes)
+        {
+            if (lane.proc == nullptr || lane.track == nullptr) continue;
+            const int inCh = jlimit (0, jmax (0, nIn - 2), lane.track->inputChannel);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const bool okIn = graph.addConnection ({ { inputId, inCh + ch }, { lane.id, ch } });
+                if (! okIn)
+                    routingIssues.add (TR ("Voie d'enregistrement « ") + lane.track->name
+                                       + TR (" » : connexion d'entrée physique refusée par le graphe."));
+            }
+        }
     }
     /* POINT 1 — cycle de vie des nœuds de départ : le graphe possède
        exactement un SendProcessor par départ du modèle, avec son niveau
@@ -1517,8 +1818,11 @@ public:
         Clip c;
         if (! loadClipAudio (f, c, err)) return false;
         c.start = start;
-        const SpinLock::ScopedLockType sl (t->source->lock);
-        t->source->clips.push_back (c);
+        {
+            const SpinLock::ScopedLockType sl (t->source->lock);
+            t->source->clips.push_back (c);
+        }
+        t->source->publishData();
         return true;
     }
     void splitClip (Track* t, int idx, int64 at)
@@ -1530,9 +1834,12 @@ public:
         b.id += "-b";
         b.start = at; b.offset = a.offset + (at - a.start); b.len = a.start + a.len - at;
         a.len = at - a.start;
-        const SpinLock::ScopedLockType sl (t->source->lock);
-        t->source->clips[(size_t) idx] = a;
-        t->source->clips.push_back (b);
+        {
+            const SpinLock::ScopedLockType sl (t->source->lock);
+            t->source->clips[(size_t) idx] = a;
+            t->source->clips.push_back (b);
+        }
+        t->source->publishData();
     }
     void duplicateClip (Track* t, int idx)
     {
@@ -1540,20 +1847,29 @@ public:
         Clip c = t->source->clips[(size_t) idx];
         c.id += "-dup";
         c.start += c.len;
-        const SpinLock::ScopedLockType sl (t->source->lock);
-        t->source->clips.push_back (c);
+        {
+            const SpinLock::ScopedLockType sl (t->source->lock);
+            t->source->clips.push_back (c);
+        }
+        t->source->publishData();
     }
     void removeClip (Track* t, int idx)
     {
         if (idx < 0 || idx >= (int) t->source->clips.size()) return;
-        const SpinLock::ScopedLockType sl (t->source->lock);
-        t->source->clips.erase (t->source->clips.begin() + idx);
+        {
+            const SpinLock::ScopedLockType sl (t->source->lock);
+            t->source->clips.erase (t->source->clips.begin() + idx);
+        }
+        t->source->publishData();
     }
     void setClipStart (Track* t, int idx, int64 s)
     {
         if (idx < 0 || idx >= (int) t->source->clips.size()) return;
-        const SpinLock::ScopedLockType sl (t->source->lock);
-        t->source->clips[(size_t) idx].start = std::max<int64> (0, s);
+        {
+            const SpinLock::ScopedLockType sl (t->source->lock);
+            t->source->clips[(size_t) idx].start = std::max<int64> (0, s);
+        }
+        t->source->publishData();
     }
 
     //-------------------------------------------------------------- enregistrement J3
@@ -1568,13 +1884,19 @@ public:
             core.command ("addTrack", p);
             applyCoreState (true);
         }
-        if (target == nullptr)
-        {
-            for (size_t i = 0; i < core.state.tracks.size() && i < tracks.size(); ++i)
-                if (core.state.tracks[i].arm) { target = tracks[i].get(); break; }
-        }
-        if (target == nullptr && ! tracks.empty()) target = tracks.front().get();
-        if (! owns (target)) return TR ("Piste d'enregistrement invalide");
+        /* POINT 1 (finalisation) — §J : enregistrement MULTI-PISTES
+           indépendant. Défaut corrigé : seule la première piste armée
+           enregistrait (recTrack unique, un seul nœud/une seule paire
+           d'entrée). Désormais TOUTES les pistes armées du modèle
+           enregistrent simultanément, chacune depuis sa propre paire
+           d'entrée physique vers son propre fichier. */
+        std::vector<Track*> armed;
+        for (size_t i = 0; i < core.state.tracks.size() && i < tracks.size(); ++i)
+            if (core.state.tracks[i].arm) armed.push_back (tracks[i].get());
+        if (target != nullptr && owns (target) && std::find (armed.begin(), armed.end(), target) == armed.end())
+            armed.insert (armed.begin(), target);
+        if (armed.empty() && ! tracks.empty()) armed.push_back (tracks.front().get());
+        if (armed.empty()) return TR ("Aucune piste enregistrable");
 
         const double bpm = transport.bpm.load(), rate = sr();
         const double spb = alphaSamplesPerBar (bpm, rate);
@@ -1594,11 +1916,37 @@ public:
 
         auto dir = File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("ALPHA Studio").getChildFile ("Prises");
         dir.createDirectory();
-        recFile = dir.getNonexistentChildFile ("Prise-" + Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S"), ".wav");
-        if (! recorder->start (recFile, rate)) return TR ("Impossible de créer le fichier d'enregistrement");
-        recorder->setGate (true, gateStart, gateEnd);
-        recStart = std::max<int64> (0, gateStart - recLatencySamples);
-        recTrack = target;
+        const String base = "Prise-" + Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S");
+        const int64 laneStart = std::max<int64> (0, gateStart - recLatencySamples);
+        recLanes.clear();
+        String laneErr;
+        int laneNo = 0;
+        for (auto* tr : armed)
+        {
+            RecLane lane;
+            lane.track = tr;
+            auto rp = std::make_unique<RecorderProcessor> (writerThread, transport);
+            lane.proc = rp.get();
+            lane.id = graph.addNode (std::move (rp))->nodeID;
+            lane.proc->attachDiskCounter (&diskBytesCounter);
+            const String safeName = tr->name.removeCharacters ("\\/:*?\"<>|").trim();
+            lane.file = dir.getNonexistentChildFile (armed.size() > 1 ? base + "-" + safeName : base + "-" + String (++laneNo), ".wav");
+            if (! lane.proc->start (lane.file, rate))
+            {
+                laneErr = TR ("Impossible de créer le fichier d'enregistrement : ") + lane.file.getFileName();
+                graph.removeNode (lane.id);
+                continue;
+            }
+            lane.proc->setGate (true, gateStart, gateEnd);
+            lane.start = laneStart;
+            recLanes.push_back (lane);
+        }
+        if (recLanes.empty())
+            return laneErr.isNotEmpty() ? laneErr : TR ("Impossible de créer le fichier d'enregistrement");
+        recFile = recLanes.front().file;      // compatibilité : premier fichier de prise
+        recStart = laneStart;
+        recTrack = recLanes.front().track;    // compatibilité : première voie
+        rebuildConnections();                 // câblage indépendant des entrées de chaque voie
         recPunchEnd = gateEnd;
         recPrecountEnd = gateStart;
         recSavedMetro = transport.metronome.load();
@@ -1607,7 +1955,9 @@ public:
         transport.pos.store (startPos);
         recording = true;
         play();
-        lastStatus = punch ? TR ("Enregistrement punch in/out armé.") : TR ("Enregistrement armé.");
+        lastStatus = recLanes.size() > 1
+            ? TR ("Enregistrement armé sur ") + String ((int) recLanes.size()) + TR (" pistes indépendantes.")
+            : (punch ? TR ("Enregistrement punch in/out armé.") : TR ("Enregistrement armé."));
         return {};
     }
     String stopRecording()
@@ -1615,44 +1965,63 @@ public:
         if (! recording) return {};
         recording = false;
         stopTransport();
-        recorder->stop();
-        recorder->setGate (false, 0, std::numeric_limits<int64>::max() / 4);
+        /* POINT 1 (finalisation) — §J : chaque voie armée est arrêtée,
+           importée dans SA piste avec SON fichier, puis son nœud
+           enregistreur est retiré du graphe. */
+        for (auto& lane : recLanes)
+        {
+            lane.proc->stop();
+            lane.proc->setGate (false, 0, std::numeric_limits<int64>::max() / 4);
+        }
         for (auto& t : tracks) { t->source->setPrecountEnd (0); t->source->clearLiveNotes(); }
         transport.metronome.store (recSavedMetro);
         String err;
-        if (owns (recTrack))
+        const double bpm = transport.bpm.load(), rate = sr();
+        int imported = 0;
+        for (auto& lane : recLanes)
         {
-            if (! importAudio (recTrack, recFile, recStart, err)) return err;
-            auto& cl = recTrack->source->clips.back();
-            cl.name = TR ("Prise ") + String ((int) recTrack->source->clips.size());
-            const double bpm = transport.bpm.load(), rate = sr();
-            const int recTi = (int) (std::find_if (tracks.begin(), tracks.end(), [this] (const std::unique_ptr<Track>& t) { return t.get() == recTrack; }) - tracks.begin());
-            const double takeStartBars = alphaSamplesToBars (cl.start, bpm, rate);
-            const double takeLenBars = alphaSamplesToBarLength (cl.len, bpm, rate);
-            /* cycle 2 (demande 6) — RecMode réel : « Remplacer » supprime les
-               événements déjà présents sous la prise avant de l'ajouter ;
-               « Conserver » et « Prises » empilent la prise sans rien effacer. */
-            if (core.state.recMode == "Remplacer" && recTi >= 0 && recTi < (int) core.state.tracks.size())
+            if (owns (lane.track) && importAudio (lane.track, lane.file, lane.start, err))
             {
-                auto& cs = core.state.tracks[(size_t) recTi].clips;
-                const double takeEnd = takeStartBars + takeLenBars;
-                cs.erase (std::remove_if (cs.begin(), cs.end(), [&] (const alpha::AudioClip& c)
+                auto& cl = lane.track->source->clips.back();
+                cl.name = TR ("Prise ") + String ((int) lane.track->source->clips.size());
+                const int recTi = (int) (std::find_if (tracks.begin(), tracks.end(), [&lane] (const std::unique_ptr<Track>& t) { return t.get() == lane.track; }) - tracks.begin());
+                const double takeStartBars = alphaSamplesToBars (cl.start, bpm, rate);
+                const double takeLenBars = alphaSamplesToBarLength (cl.len, bpm, rate);
+                /* cycle 2 (demande 6) — RecMode réel : « Remplacer » supprime
+                   les événements déjà présents sous la prise avant de
+                   l'ajouter ; « Conserver » et « Prises » empilent la prise
+                   sans rien effacer. */
+                if (core.state.recMode == "Remplacer" && recTi >= 0 && recTi < (int) core.state.tracks.size())
                 {
-                    return c.startBars < takeEnd - 1.0e-6 && c.startBars + c.lenBars > takeStartBars + 1.0e-6;
-                }), cs.end());
+                    auto& cs = core.state.tracks[(size_t) recTi].clips;
+                    const double takeEnd = takeStartBars + takeLenBars;
+                    cs.erase (std::remove_if (cs.begin(), cs.end(), [&] (const alpha::AudioClip& c)
+                    {
+                        return c.startBars < takeEnd - 1.0e-6 && c.startBars + c.lenBars > takeStartBars + 1.0e-6;
+                    }), cs.end());
+                }
+                alpha::JsonValue add (alpha::JsonValue::Type::Object);
+                add["trackIndex"] = alpha::JsonValue (recTi);
+                add["name"] = alpha::JsonValue (cl.name.toStdString());
+                add["media"] = alpha::JsonValue (cl.media.toStdString());
+                add["startBars"] = alpha::JsonValue (takeStartBars);
+                add["lenBars"] = alpha::JsonValue (takeLenBars);
+                core.command ("addClip", add);
+                ++imported;
             }
-            alpha::JsonValue add (alpha::JsonValue::Type::Object);
-            add["trackIndex"] = alpha::JsonValue (recTi);
-            add["name"] = alpha::JsonValue (cl.name.toStdString());
-            add["media"] = alpha::JsonValue (cl.media.toStdString());
-            add["startBars"] = alpha::JsonValue (takeStartBars);
-            add["lenBars"] = alpha::JsonValue (takeLenBars);
-            core.command ("addClip", add);
+            graph.removeNode (lane.id);
+        }
+        recLanes.clear();
+        rebuildConnections();
+        if (imported > 0)
+        {
             applyCoreState (true);
             markDirty();
-            lastStatus = core.state.recMode == "Remplacer"
-                ? TR ("Prise importée (mode Remplacer : événements chevauchants supprimés), latence compensée.")
-                : TR ("Prise importée (mode ") + alphaString (core.state.recMode) + TR ("), latence compensée.");
+            lastStatus = (imported > 1 ? TR ("Prises importées sur ") + String (imported) + TR (" pistes indépendantes")
+                                       : TR ("Prise importée"))
+                       + (core.state.recMode == "Remplacer"
+                            ? TR (" (mode Remplacer : événements chevauchants supprimés), latence compensée.")
+                            : TR (" (mode ") + alphaString (core.state.recMode) + TR ("), latence compensée."));
         }
         return err;
     }
@@ -1741,8 +2110,10 @@ public:
         transport.playing.store (true);
         /* POINT 1 — export hors ligne : les pistes MIDI ne doivent pas
            arroser le périphérique physique pendant le rendu ; le MIDI
-           interne (vers les greffons instruments du graphe) reste réel. */
-        for (auto& t : tracks) if (t->source != nullptr) t->source->midiOutDevice.store (nullptr);
+           interne (vers les greffons instruments du graphe) reste réel.
+           (finalisation : on détache le répartiteur, plus le périphérique ;
+           refreshMix de fin de rendu réattache réellement.) */
+        for (auto& t : tracks) if (t->source != nullptr) t->source->dispatch.store (nullptr);
         bool ok = true;
         uint32_t ditherSeed = 0x12345678u;
         while (written < totalOut)
@@ -1822,6 +2193,8 @@ public:
             t->mono = cs.mono;
             t->phaseInvert = cs.phaseInvert;
             t->outputDevice = alphaString (cs.outputDevice);
+            t->outputTrackId = alphaString (cs.outputTrackId);   // routage par ID stable
+            t->parent = alphaString (cs.parent);                 // appartenance dossier
             t->midiChannel = cs.midiChannel;
             t->inputChannel = cs.inputChannel;
             t->sends = cs.sends;
@@ -1855,14 +2228,17 @@ public:
         for (size_t ti = 0; ti < tracks.size() && ti < core.state.tracks.size(); ++ti)
         {
             auto* source = tracks[ti]->source;
-            const SpinLock::ScopedLockType sl (source->lock);
-            source->clips.clear();
-            source->midiNotes = core.state.tracks[ti].midiNotes;
+            {
+                const SpinLock::ScopedLockType sl (source->lock);
+                source->clips.clear();
+                source->midiNotes = core.state.tracks[ti].midiNotes;
+            }
             /* POINT 1 — les canaux sommants (Groupe/FX) sont silencieux par
                architecture : leurs éventuels clips ne sont pas décodés, le
                son arrive exclusivement par le routage réel (somme des
                pistes membres / départs auxiliaires). */
-            if (tracks[ti]->channelType == "group" || tracks[ti]->channelType == "fx") continue;
+            if (tracks[ti]->channelType == "group" || tracks[ti]->channelType == "fx") { source->publishData(); continue; }
+            const SpinLock::ScopedLockType sl (source->lock);
             for (const auto& cc : core.state.tracks[ti].clips)
             {
                 const File f = resolveMedia (alphaString (cc.media), effectiveRoot());
@@ -1879,6 +2255,7 @@ public:
                 c.loop = cc.loop;
                 if (c.len > 0) source->clips.push_back (c);
             }
+            source->publishData();
         }
     }
     /* C3 — le modèle recopie aussi les inserts VST3 du graphe vivant.
@@ -1915,6 +2292,8 @@ public:
             ts.channelType = t->channelType.toStdString();
             ts.mono = t->mono; ts.phaseInvert = t->phaseInvert;
             ts.outputDevice = t->outputDevice.toStdString();
+            ts.outputTrackId = t->outputTrackId.toStdString();   // routage par ID stable restitué
+            ts.parent = t->parent.toStdString();                 // appartenance dossier restituée
             ts.midiChannel = t->midiChannel; ts.inputChannel = t->inputChannel;
             ts.sends = t->sends;
             ts.syncChannelFlags();
@@ -2528,7 +2907,11 @@ public:
                 c.offset = (int64) ce->getDoubleAttribute ("offset");
                 c.len = jmin ((int64) ce->getDoubleAttribute ("len"), (int64) c.data->getNumSamples() - c.offset);
                 c.loop = ce->getBoolAttribute ("loop");
-                t->source->clips.push_back (c);
+                {
+                    const SpinLock::ScopedLockType sl (t->source->lock);
+                    t->source->clips.push_back (c);
+                }
+                t->source->publishData();
             }
             auto list = std::make_shared<std::vector<std::pair<PluginDescription, MemoryBlock>>>();
             for (auto* ie : te->getChildWithTagNameIterator ("INSERT"))
@@ -3184,6 +3567,7 @@ public:
                     if (auto out = MidiOutput::openDevice (identifier))
                     {
                         midiOut = std::move (out);
+                        midiDispatch.setDevice (midiOut.get());
                         midiOutName = wanted;
                     }
             }
@@ -3193,7 +3577,10 @@ public:
     {
         if (! enabled || wanted.isEmpty())
         {
-            for (auto& t : tracks) if (t->source != nullptr) t->source->midiOutDevice.store (nullptr);
+            /* POINT 1 (finalisation) — durée de vie sûre : la pompe détache le
+               périphérique (All Notes Off réel) AVANT sa destruction ; le
+               thread audio ne tient aucun pointeur de périphérique. */
+            midiDispatch.setDevice (nullptr);
             midiOut.reset();
             midiOutName.clear();
             saveMidiOutputPref();
@@ -3212,9 +3599,9 @@ public:
         }
         auto out = MidiOutput::openDevice (identifier);
         if (out == nullptr) { lastStatus = TR ("Ouverture refusée de la sortie MIDI : ") + wanted; return lastStatus; }
-        for (auto& t : tracks) if (t->source != nullptr) t->source->midiOutDevice.store (nullptr);
         midiOut = std::move (out);
-        refreshMix();   // réattache réellement les pistes MIDI au nouveau périphérique
+        midiDispatch.setDevice (midiOut.get());   // échange concurrent sûr (pompe)
+        refreshMix();   // réattache réellement les pistes MIDI au répartiteur
         midiOutName = wanted;
         saveMidiOutputPref();
         lastStatus = TR ("Sortie MIDI ouverte : ") + midiOutName + TR (" — les messages MMC seront réellement transmis.");
@@ -5928,6 +6315,29 @@ public:
         j["asioAvailable"] = alpha::JsonValue (asioAvailable);
         j["currentDeviceType"] = alpha::JsonValue (deviceManager.getCurrentAudioDeviceType().toStdString());
         j["audioError"] = alpha::JsonValue (audioError.toStdString());
+        /* POINT 1 (finalisation) — §N/§K : les problèmes de routage RÉELS
+           (connexions refusées par le graphe, sorties physiques
+           indisponibles, boucles détectées) sont exposés à l'interface :
+           aucun échec n'est ignoré en silence. */
+        alpha::JsonValue issues (alpha::JsonValue::Type::Array);
+        for (const auto& issue : routingIssues)
+            issues.array.push_back (alpha::JsonValue (issue.toStdString()));
+        j["routingIssues"] = issues;
+        /* §J : voies d'enregistrement indépendantes réellement actives. */
+        alpha::JsonValue lanes (alpha::JsonValue::Type::Array);
+        for (const auto& lane : recLanes)
+        {
+            alpha::JsonValue e (alpha::JsonValue::Type::Object);
+            e["trackId"] = alpha::JsonValue (lane.track != nullptr ? lane.track->id.toStdString() : std::string());
+            e["trackName"] = alpha::JsonValue (lane.track != nullptr ? lane.track->name.toStdString() : std::string());
+            e["file"] = alpha::JsonValue (lane.file.getFullPathName().toStdString());
+            e["bytesWritten"] = alpha::JsonValue ((double) (lane.proc != nullptr ? lane.proc->written() : 0));
+            lanes.array.push_back (e);
+        }
+        j["recordingLanes"] = lanes;
+        /* §E : compteurs RÉELS du répartiteur MIDI horodaté. */
+        j["midiDispatchSent"] = alpha::JsonValue (midiDispatch.sentCount());
+        j["midiDispatchDropped"] = alpha::JsonValue (midiDispatch.droppedCount());
         AudioDeviceManager::AudioDeviceSetup setup;
         deviceManager.getAudioDeviceSetup (setup);
         j["inputDeviceName"] = alpha::JsonValue (setup.inputDeviceName.toStdString());
@@ -6034,6 +6444,20 @@ public:
         return j.dump();
     }
 
+    /* POINT 1 (finalisation) — §J/§Q : inspection des voies d'enregistrement
+       indépendantes (tests comportementaux et pont natif) : nombre de voies
+       réellement actives, fichier et piste de chaque voie, octets écrits. */
+    int recordingLaneCount() const { return (int) recLanes.size(); }
+    AudioProcessorGraph::NodeID masterNodeId() const { return masterId; }
+    String recordingLaneFile (int i) const
+    { return isPositiveAndBelow (i, (int) recLanes.size()) ? recLanes[(size_t) i].file.getFullPathName() : String(); }
+    String recordingLaneTrackId (int i) const
+    { return isPositiveAndBelow (i, (int) recLanes.size()) && recLanes[(size_t) i].track != nullptr
+        ? recLanes[(size_t) i].track->id : String(); }
+    int64 recordingLaneBytes (int i) const
+    { return isPositiveAndBelow (i, (int) recLanes.size()) && recLanes[(size_t) i].proc != nullptr
+        ? recLanes[(size_t) i].proc->written() : 0; }
+
 private:
     String dispatchCore (const std::string& cmd, const alpha::JsonValue& p, bool structural)
     {
@@ -6106,9 +6530,23 @@ private:
         if (i >= list->size()) return;
         addInsert (t, (*list)[i].first, [this, t, list, i] (const String&) { if (owns (t)) restoreInserts (t, list, i + 1); }, (*list)[i].second);
     }
-    void stereo (AudioProcessorGraph::NodeID a, AudioProcessorGraph::NodeID b)
+    /* POINT 1 (finalisation) — §N : le retour de CHAQUE connexion est
+       vérifié ; un refus du graphe est consigné dans routingIssues (exposé à
+       l'interface) au lieu d'être ignoré en silence. */
+    bool stereo (AudioProcessorGraph::NodeID a, AudioProcessorGraph::NodeID b)
     {
-        for (int ch = 0; ch < 2; ++ch) graph.addConnection ({ { a, ch }, { b, ch } });
+        bool ok = true;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const bool r = graph.addConnection ({ { a, ch }, { b, ch } });
+            if (! r)
+            {
+                ok = false;
+                routingIssues.add (TR ("Connexion audio refusée par le graphe (nœud ") + String ((int) a.uid)
+                                   + TR (" → ") + String ((int) b.uid) + TR (", canal ") + String (ch) + TR (")."));
+            }
+        }
+        return ok;
     }
     void updateRate()
     {
@@ -6119,6 +6557,9 @@ private:
         updateRate();
         updateAudioDeviceDetails();
         saveAudioState();
+        /* Le périphérique actif a changé : les largeurs d'E/S du graphe et
+           ses nœuds IO suivent le nouveau périphérique (§K). */
+        ensureGraphIOChannels();
         rebuildConnections();
         refreshMix();
         if (onChanged) onChanged();
@@ -6126,12 +6567,17 @@ private:
 
     TimeSliceThread writerThread;
     AudioProcessorGraph::NodeID inputId, outputId, masterId, recId;
+    int graphInChannels = 0, graphOutChannels = 0;   // largeur réelle des bus du graphe
+    bool ioNodesCreated = false;
     RecorderProcessor* recorder = nullptr;
     bool recording = false, savedLoop = false, savedMetro = false, savedPlaying = false, recSavedMetro = false;
     int64 savedPos = 0, recStart = 0, recPunchEnd = std::numeric_limits<int64>::max() / 4;
     int64 recPrecountEnd = 0, recLatencySamples = 0;
     File recFile, projectFile, projectRoot;
-    Track* recTrack = nullptr;
+    Track* recTrack = nullptr;      // compatibilité : première voie active
+    /* POINT 1 (finalisation) — §J : voies d'enregistrement indépendantes. */
+    struct RecLane { RecorderProcessor* proc = nullptr; AudioProcessorGraph::NodeID id; Track* track = nullptr; File file; int64 start = 0; };
+    std::vector<RecLane> recLanes;
     double lastAutosaveMs = 0.0;
 
     // ---- audit v6 : greffons, MIDI, spectre, performances et échanges réels
