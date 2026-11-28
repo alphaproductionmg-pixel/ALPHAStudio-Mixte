@@ -861,7 +861,7 @@ static void testAuditDisponibilite()
     JsonValue sigBad (JsonValue::Type::Object);
     sigBad["bars"] = JsonValue (6.0); sigBad["numerator"] = JsonValue (4); sigBad["denominator"] = JsonValue (3);
     assert (! core.command ("addSignature", sigBad));
-    assert (core.lastError.find ("puissance de 2") != std::string::npos);
+    assert (core.lastError.find ("Dénominateur invalide") != std::string::npos);
 
     std::cout << "audit de disponibilité (Control Room réelle, timecode validé, raccourcis mémorisés,\n"
                  "  tempo et signatures réels, échecs refusés sans effet) : PASS\n";
