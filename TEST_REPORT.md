@@ -91,12 +91,14 @@ La montée de version 0.5.1 (fichiers de configuration, installateur,
 workflow, livrable) fait l'objet d'un nouveau push dont les runs CI sont
 vérifiés après publication : voir le tableau ajouté en section 3.1.
 
-### 3.1 CI du commit de version 0.5.1
+### 3.1 CI du commit de version 0.5.1 (`6f57fd9`)
 
 | Workflow | Run | Résultat |
 |---|---|---|
-| J1 Web Audio regression | (à remplir après push) | — |
-| Windows JUCE/WebView2 build — installateur `ALPHAStudio-Setup-0.5.1-x64.exe` | (à remplir après push) | — |
+| J1 Web Audio regression (suite complète sur runner, livrable 0.5.1) | 46121227128 | **success** (28 s) |
+| Windows JUCE/WebView2 build — compilation MSVC Release 0.5.1, artefact `ALPHAStudio-Setup-0.5.1-x64.exe`, installation/désinstallation silencieuses | 46121227071 | **success** (~3 min 30) |
+
+Le présent complément (section 3.1) est poussé après vérification de ces runs.
 
 ## 4. Ce qui N'A PAS été testé (limites honnêtes)
 
