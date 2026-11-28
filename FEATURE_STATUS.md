@@ -107,6 +107,6 @@
 | Boucles en mode TRACK/FIX | Positions recalculées selon la carte et le taux d'échantillonnage ; découpage temps réel aux frontières tempo | Test de transport et compilation Windows en cours |
 | Affichage de la carte de tempo | Courbe réelle depuis snapshot moteur | J1 : 71/71 tests PASS |
 | Timecode depuis le curseur | Conversion via `secondsAtBar`, respectant tempo et métrique | Test de contrat JavaScript PASS |
-| Édition UI des événements tempo/signature | Éditeur ajouté ; signatures limitées aux mesures entières ; courbe plate en mode fixe | Tests JavaScript : 80/80 PASS |
+| Édition UI des événements tempo/signature | Éditeur ajouté ; signatures limitées aux mesures entières ; courbe plate en mode fixe | Tests JavaScript : 80 tests — validation CI en cours |
 | Tests matériels audio Windows | Non exécutés | À effectuer sur la machine utilisateur avant validation finale |
 
