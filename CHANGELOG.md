@@ -102,7 +102,7 @@ supprimer les défauts restants vérifiés dans le code, avec tests réels.
 ### POINT 1 — corrections complémentaires (architecture des pistes et canaux, hors MIDI), commit `dfda979` + UI/pont/docs
 
 Reprise complète du périmètre « architecture des pistes et des canaux » :
-huit défauts réels constatés dans le code, corrigés de bout en bout
+dix défauts réels constatés dans le code, corrigés de bout en bout
 (modèle → moteur → pont → interface → livrable), protégés par validation et
 couverts par des tests réellement exécutés. Détail complet :
 `POINT1-INTEGRAL.md` §7.
