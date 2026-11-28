@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <memory>
@@ -85,10 +86,10 @@ struct Transport
     // Les champs atomiques évitent toute data race pendant une mise à jour.
     std::array<PublishedTempoSegment, maxTempoSegments> publishedTempoMap {};
     std::atomic<int> publishedTempoCount { 1 };
-    std::atomic<uint64_t> tempoMapRevision { 0 };
+    std::atomic<std::uint64_t> tempoMapRevision { 0 };
     // Copie privée du thread audio, rafraîchie au début de chaque callback.
     TempoMapSnapshot audioTempoMap;
-    uint64_t audioTempoMapRevision = std::numeric_limits<uint64_t>::max(); // thread audio uniquement
+    std::uint64_t audioTempoMapRevision = std::numeric_limits<std::uint64_t>::max(); // thread audio uniquement
 
     void publishTempoMap (const std::vector<TempoSegment>& segments)
     {
@@ -155,6 +156,14 @@ struct Transport
         int i = 0;
         while (i + 1 < count && audioTempoMap.segments[(size_t) (i + 1)].startBars <= bars + 1.0e-10) ++i;
         return i;
+    }
+
+    int64 nextTempoBoundaryAfter (int64 sample) const noexcept
+    {
+        const int i = tempoSegmentAtSample (sample);
+        return i + 1 < audioTempoMap.count
+            ? audioTempoMap.segments[(size_t) (i + 1)].startSamples
+            : std::numeric_limits<int64>::max();
     }
 
     double barsAtSample (int64 sample, double rate, int* segmentHint = nullptr) const noexcept
@@ -1071,6 +1080,13 @@ public:
                     const int64 untilEnd = le - pos;
                     if (untilEnd > 0 && untilEnd < chunk) chunk = (int) untilEnd;
                 }
+            }
+            if (transport.playing.load())
+            {
+                const int64 pos = transport.pos.load();
+                const int64 nextTempo = transport.nextTempoBoundaryAfter (pos);
+                if (nextTempo > pos && nextTempo - pos < chunk)
+                    chunk = (int) (nextTempo - pos);
             }
             for (int ch = 0; ch < totalChannels; ++ch)
                 segmentPointers[(size_t) ch] = workBuffer.getWritePointer (ch) + done;
@@ -2384,9 +2400,13 @@ public:
         transport.refreshAudioTempoMap();
         while (written < totalOut)
         {
-            const int thisOut = (int) std::min<int64> ((int64) outBlock, totalOut - written);
+            int thisOut = (int) std::min<int64> ((int64) outBlock, totalOut - written);
+            const int64 renderPos = transport.pos.load();
+            const int64 nextTempo = transport.nextTempoBoundaryAfter (renderPos);
+            if (nextTempo > renderPos && nextTempo - renderPos < thisOut)
+                thisOut = (int) (nextTempo - renderPos);
             buffer.clear();
-            transport.updateMusicalPosition (transport.pos.load(), transport.sampleRate.load());
+            transport.updateMusicalPosition (renderPos, transport.sampleRate.load());
             graph.processBlock (buffer, midi);
             out.clear();
             for (int ch = 0; ch < 2; ++ch)
