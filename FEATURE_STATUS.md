@@ -39,6 +39,7 @@
 | Transport persisté : autoRead/Write/KeepVisible/AutoQ(+grille)/RecMode/Punch In-Out | ✅ | groupe C++ cycle 2 |
 | POINT 1 — ids de piste uniques (addTrack/duplicateTrack après suppressions), clips dupliqués suffixés | ✅ | groupe C++ point 1 |
 | POINT 1 — types de canaux du modèle (audio/instrument/midi/group/fx/marker/folder/video/tempo/arrange/ruler), mono/phase par canal, départs avec cible FX/Groupe validée, bus dynamiques | ✅ | groupe C++ point 1 (11 groupes) |
+| POINT 1 intégral — références par ID stable (outputTrackId/parent/SendState.targetId), routage validé (existence/type/boucles/auto refusées), **12 types** (+automation), voies non audio neutralisées, migration anciens projets, remapTrackReferences | ✅ | 11 groupes C++ alpha-core (`-Wall -Wextra`) |
 | Chargement projets XML `.alpha` (inserts VST3, C3) | ⏳ | code + tests unitaires verts, **non validé sans test réel médias + VST3 sur Windows** |
 
 ## 2. Moteur audio JUCE (Engine.h / Main.cpp)
@@ -59,6 +60,7 @@
 | POINT 1 — architecture différenciée des canaux : modes de rendu réels (audio/instrument/MIDI physique/Groupe-FX silencieux), MIDI du graphe vers les instruments insérés | 🟡 | code réel + compilation JUCE 8 `-Werror` + tests statiques point1f/point1g ; **rendu sonore à tester sur Windows** (W-3) |
 | POINT 1 — routage réel : Groupes par nom avec sommation et détection de cycle, départs pré/post-fader (nœud SendProcessor par départ, cible FX/Groupe), bus dynamiques avec inserts et sortie physique individuelle | 🟡 | idem (W-3) |
 | POINT 1 — mono/inversion de phase réels par canal, entrée d'enregistrement = paire physique de la piste armée, CC 11/1 sur les départs réels, export hors ligne sans MIDI physique | 🟡 | idem (W-3) |
+| POINT 1 intégral — §E répartiteur MIDI RT (AlphaMidiDispatch : FIFO sans verrou + thread pompe dédié, plus de sendMessageNow dans le callback), §M publication RT sûre (dataRevision, aucun bloc abandonné sur try-lock), §B mode 4 voies non audio muettes, §F/N/K taps pré-fader dédiés (piste ET bus) + routage par ID + boucles refusées + routingIssues, §J enregistrement multi-pistes (voie/fichier/clip par piste armée), §E1 bus E/S du graphe alignés (ensureGraphIOChannels), statisticsJson sous verrou, .alpha avec outTrackId/parent/tgtId | 🟡 | harnais comportemental `engine-behaviour.test.cpp` T1–T11 : **BEHAVIOUR_OK** (mesures audio réelles en sandbox : T10 mono/polarité échantillon par échantillon, T4 départs pré/post-fader, T7 multi-enregistrement 2 voies/2 clips, T5 aucun bloc abandonné, T6 MIDI horodaté pompé, T11 concurrence structurelle) ; rendu sur carte matérielle = W-3 |
 | Hôte VST3 (inserts, scan, bypass, routing bus) | ⏳ | nécessite le test Windows avec plugins réels |
 | WebView2 : fenêtre native unique, DPI, échelles UI/polices | 🟡 | installateur testé silencieusement en CI ; usage réel confirmé une fois par l'utilisateur (0.5.0), à re-confirmer en 0.5.1 |
 | Confirmation réelle des commandes hôtes (`reportHostCommand`) | ✅ | tests JS c2f/c2g + assertions cycle2-native |
@@ -78,6 +80,7 @@
 | R1 : purge du commit différé avant commande vérifiée | ✅ | test JS c2g |
 | Projets récents réels (`openRecent`, menu depuis state.recents) | ✅ | test JS verified-results |
 | POINT 1 — identité réelle des canaux affichée (type exact, id unique, mono/phase/routage/départs publiés et renvoyés sans perte) ; commandes nativeSend/nativeSetType/nativeRoute/nativeBusRouting ; addTrack crée le canal natif avec son type ; menus Type/Destination/Entrée et bascules Phase Ø/Mono écrits dans le projet | ✅ | tests JS point1a→point1e (7 tests) |
+| POINT 1 intégral (UI) — liste de pistes 1:1 avec l'instantané (aucun kind exclu : folder/marker/tempo affichés et sélectionnables), 12 types ajoutables avec noms français, menu Type envoie `type` ET `channelType` (défaut §P corrigé : conversion réellement appliquée), menu Destination Groupes+FX par `outputTrackId`, routingIssues en toast, recordingLanes dans l'état UI | ✅ | tests JS 71/71 (point1-native mis à jour) + run.sh 5/5 |
 | Fonctions non implémentées annoncées comme telles (ReWire, VST System Link, 9-pin, Process Tempo, Tempo Record, macros, Touch Collect, entrée timecode) | ✅ (honnêteté) / ❌ (fonctions) | test disponibilité ; les fonctions elles-mêmes restent non implémentées |
 
 ## 4. Livrable et installation

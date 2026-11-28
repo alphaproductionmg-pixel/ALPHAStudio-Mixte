@@ -20,6 +20,85 @@ Phase de correction POINT 1 (commits `ed7d378`, `9f7ba7f` et docs) : les six
 anomalies vérifiées dans le code sont corrigées **de bout en bout**
 (modèle C++ → moteur JUCE → pont natif → UI), sans simulation.
 
+### POINT 1 intégral (A–T) — finalisation complète, commits `f3f6bb2`, `94fbfc2`, `5a425f0`
+
+Revue intégrale du mandat POINT 1 : chaque couche a été reprise jusqu'à
+supprimer les défauts restants vérifiés dans le code, avec tests réels.
+
+- **Modèle (`AlphaProjectCore.h`, commit `f3f6bb2`)** — références par **ID
+  stable** partout : `TrackState.outputTrackId` (destination Groupe/FX),
+  `parent` (appartenance dossier), `SendState.targetId` (cible de départ) ;
+  les indices ne sont plus que des caches recalculés. `setTrackRouting` /
+  `setSend` **validés** (existence, type sommable, boucles détectées et
+  refusées, auto-routage interdit). **12 types de canaux réels**
+  (`isValidChannelType`) avec voies non audio neutralisées (pas d'armement,
+  pas de départs) ; migration des anciens projets (`targetTrack` →
+  `targetId`, routage par nom → id). Nouveaux utilitaires :
+  `makeTrackId`, `trackIndexById`, `trackById`, `outputChainCycles`,
+  `remapTrackReferences`. `tests/alpha-core.test.cpp` : 11 groupes PASS
+  (dont le groupe « point 1 intégral » étendu : IDs stables, validation du
+  routage, 12 types, migration).
+- **Moteur (`Engine.h`, commit `94fbfc2`)** —
+  - §E **répartiteur MIDI temps réel** : plus de `sendMessageNow` ni de
+    pointeur `MidiOutput` brut dans le callback audio ; `AlphaMidiDispatch`
+    (FIFO sans verrou, thread de pompage dédié, notes horodatées) remplace
+    l'envoi direct ; compteurs `midiDispatchSent`/`midiDispatchDropped`
+    publiés.
+  - §M **publication RT sûre** : plus aucun bloc audio abandonné sur
+    `try-lock` ; instantané publié par révision (`dataRevision`,
+    `publishData`).
+  - §B rendu différencié étendu : **mode 4 = voies non audio** (marker,
+    tempo, vidéo, arrange, règle, automation, dossier) réellement muettes.
+  - §F/N/K **prises pré-fader réelles** (nœud tap dédié avant le fader,
+    piste ET bus), routage résolu **par ID** (`findTrackIndexById`), boucles
+    de sortie refusées, **connexions du graphe vérifiées** et problèmes
+    publiés dans `routingIssues`.
+  - §J **enregistrement multi-pistes indépendant** : une voie
+    (`RecLane`) par piste armée, fichier et octets distincts, clips créés au
+    stop (vérifié : 2 pistes → 2 voies, 307 200 octets/piste, 1 clip/piste).
+  - §E1 **bus d'E/S du graphe alignés sur le périphérique actif**
+    (`ensureGraphIOChannels`, `discreteChannels`) : corrige le refus réel
+    des connexions master → sortie quand le graphe démarrait à 0 in/0 out.
+  - §D `stateJson` enrichi (`routingIssues`, `recordingLanes`, compteurs
+    MIDI) ; destructeur et `syncCoreFromEngine` revus.
+  - **Harnais comportemental mesuré** `tests/engine-behaviour.test.cpp`
+    (T1–T11) : `BEHAVIOUR_OK` — inclut la preuve audio (panoramique :
+    L > 0,6 et R < −0,6 avec L+R ≈ 0) et le multi-enregistrement.
+  - `statisticsJson` désormais sous verrou `source->lock` (accès concurrent
+    aux clips supprimé) ; format `.alpha` enrichi des références stables
+    (`outTrackId`, `parent`, `tgtId` des départs).
+- **UI / pont natif (commit `5a425f0`)** —
+  - Liste de pistes **1:1 avec l'instantané moteur** : plus aucune exclusion
+    de `kind` (pont, `windows.js`, `app.js`) — les voies folder/marker/tempo
+    sont affichées et sélectionnables comme les autres.
+  - **12 types ajoutables et convertibles** : `addTrack` transmet le type
+    réel (marker/tempo/vidéo/arrange/règle/automation/dossier ne sont plus
+    dégradés en audio/group), noms français par type ; le menu « Type de
+    canal » propose les 12 types.
+  - **Défaut §P corrigé** : le pont envoyait `channelType` alors que le
+    modèle ne lisait que `type` → la conversion était ignorée en silence
+    avec succès simulé. Désormais double clé (UI envoie `type` ET
+    `channelType`, modèle accepte les deux, `type` prioritaire).
+  - **Routage par ID stable jusqu'à l'UI** : menu Destination (Groupes ET
+    FX) envoie `outputTrackId` + `outputDevice` ; `normaliseTrack` conserve
+    `outputTrackId`/`parent`/`targetId`.
+  - `routingIssues` du moteur affichés en toast (signature anti-répétition) ;
+    `recordingLanes` copié dans l'état UI.
+  - Tests statiques mis à jour : `sendMessageNow`/`MidiOutput*` interdits
+    dans `TrackSource`, `AlphaMidiDispatch`/`dataRevision` vérifiés.
+
+### Tests POINT 1 intégral (tous exécutés)
+
+- Modèle C++ : **11 groupes PASS** (`alpha-core.test.cpp`, `-Wall -Wextra`).
+- Moteur comportemental : **BEHAVIOUR_OK** (T1–T11, harnais JUCE 8.0.4 réel).
+- JS : **71 tests PASS** (`node --test`, 9 fichiers).
+- `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` : **5/5 étapes vertes**.
+- Livrable régénéré : `alpha-studio.html` = **1 224 696 octets**.
+- **Non testé** : rendu sur carte audio matérielle (W-1/W-3), chargement
+  `.alpha` avec médias + VST3 réels (C3), installateur sur machine
+  utilisateur (W-2), vidéo (V-1, verrouillée), audit visuel Chromium (N-2).
+  Voir `POINT1-INTEGRAL.md` (rapport final T).
+
 ### Corrections
 
 - **Types de canaux différenciés dans le moteur** : `TrackSource` à modes de

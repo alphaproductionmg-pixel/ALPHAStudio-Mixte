@@ -125,6 +125,63 @@ Le présent complément (section 3.1) est poussé après vérification de ces ru
   `windows-2022` ; l'artefact installateur est produit. Le rendu sonore sur
   carte audio reste non testé (W-3).
 
+## 3.3 Résultats POINT 1 intégral (commits `f3f6bb2`, `94fbfc2`, `5a425f0`) — sandbox
+
+Toutes les commandes ci-dessous ont été réellement exécutées le 28 novembre 2026.
+
+| Étape | Commande réelle | Résultat |
+|---|---|---|
+| Modèle C++ | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **11 groupes PASS** (groupe point 1 étendu : IDs stables outputTrackId/parent/targetId, validation setTrackRouting/setSend — existence/type/boucles/auto refusées, 12 types + automation, voies non audio neutralisées, migration, remapTrackReferences, plafond 8 départs) |
+| Moteur comportemental | harnais JUCE 8.0.4 réel : `g++ -std=c++17 -O1 -pthread -ffunction-sections -fdata-sections -I<stubs> -I<JUCE 8.0.4>/modules -DJUCE_APP_CONFIG_HEADER="AppConfig.h" tests/engine-behaviour.test.cpp <objets JUCE mini> -Wl,--gc-sections -o behaviour -ldl && ./behaviour` | **BEHAVIOUR_OK — tous les tests comportementaux moteur PASS** (RC=0) |
+| Tests JS | `node --test` sur les 9 fichiers | **71 tests, 71 pass, 0 fail** |
+| Suite complète | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` | **5/5 étapes vertes** (RC=0) |
+| Syntaxe JUCE 8 | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/juce-syntax.sh` | OK (`-Werror`, Engine.h + hôte WebView2 + application de référence) |
+| Livrable | `python3 UI/AlphaStudio/build.py` | `alpha-studio.html` : **1 224 696 octets** |
+
+### Détail du harnais comportemental moteur (T1–T11, `tests/engine-behaviour.test.cpp`)
+
+Ce harnais est **mesuré**, pas statique : il construit un `AlphaEngine` réel
+avec le graphe JUCE 8.0.4, le pompe bloc par bloc et vérifie les
+échantillons produits.
+
+- **T1/T2/T3 — structure** : les 12 types réels sont publiés dans
+  `stateJson` ; les voies non audio (marker/tempo/vidéo/arrange/règle/
+  automation/dossier) ne sont jamais injectées dans le graphe audio ;
+  routage A → Groupe résolu par **ID stable** ; boucle de routage refusée
+  (via la validation du modèle) et signalée dans `routingIssues`.
+- **T4 — départs mesurés** : prise pré-fader (nœud tap dédié, niveau
+  indépendant du fader) et post-fader vérifiées échantillon par échantillon.
+- **T5 — §M publication RT sûre** : contention de verrou provoquée pendant le
+  pompage → **aucun bloc audio abandonné** (l'ancien try-lock abandonnait).
+- **T6 — §E répartiteur MIDI** : notes horodatées réellement pompées par le
+  thread `AlphaMidiDispatch` ; compteurs sent > 0, dropped == 0 ; plus de
+  `sendMessageNow` dans le callback.
+- **T7 — §J multi-enregistrement** : 2 pistes armées → 2 voies indépendantes,
+  307 200 octets écrits par piste après 100 blocs, 1 clip créé par piste au
+  stop (confirmé par probe5).
+- **T8/T9 — §K sorties** : sortie physique indisponible **signalée** dans
+  `routingIssues` (jamais silencieuse) ; rendu hors ligne produit un WAV réel.
+- **T10 — §I mathématiques de canal** : sommation mono et inversion de
+  polarité mesurées échantillon par échantillon ; panoramique (L > 0,6 ;
+  R < −0,6 ; L+R ≈ 0 sur rampe de gain).
+- **T11 — §Q concurrence réelle** : commandes structurelles (ajout/suppression
+  de pistes, conversions de type) envoyées **pendant** le pompage audio :
+  pompage continu (> 50 blocs), aucun crash, état cohérent.
+
+Le harnais utilise l'API JUCE 8.0.4 réelle vérifiée par sondes :
+`AudioProcessorGraph::setBusesLayout` accepte `discreteChannels(n)`
+(probe4), `AudioGraphIOProcessor` dérive son play config des canaux totaux
+du graphe, `addConnection` retourne bool.
+
+### Corrections de tests statiques (couplage assumé)
+
+- `tests/point1-native.test.js` (point1f) : les assertions `midiOutDevice`/
+  `sendMessageNow` (ancienne architecture MIDI directe) sont remplacées par
+  les exigences §E/§M : `AlphaMidiDispatch`, push horodaté, `dataRevision`,
+  et **interdiction** de `sendMessageNow(`/`MidiOutput*` dans `TrackSource`.
+- `tests/j2-j6-native.test.js` (j2s) : les départs normalisés attendent
+  désormais `targetId` (cible stable) en plus de `targetTrack`.
+
 ## 4. Ce qui N'A PAS été testé (limites honnêtes)
 
 - **Chargement XML `.alpha` avec médias et plugins VST3 réels** : non testé —
@@ -140,9 +197,12 @@ Le présent complément (section 3.1) est poussé après vérification de ces ru
 - **Vidéo** : verrouillée avant test Windows utilisateur confirmé.
 - **Rendu sonore réel de l'architecture POINT 1** (modes de rendu par type
   de canal, sommation Groupe/FX, départs SendProcessor, sorties MIDI
-  physiques, bus dynamiques) : code réel, compilation JUCE 8 `-Werror` et
-  tests harnais/statiques verts, mais **aucun son produit ni vérifié sur
-  carte audio** — même limite matérielle que l'audio moteur (W-1/W-3).
+  physiques, bus dynamiques) : code réel, compilation JUCE 8 `-Werror`,
+  **harnais comportemental mesuré BEHAVIOUR_OK** (échantillons vérifiés en
+  sandbox, section 3.3) — mais **aucun son sur carte audio matérielle ni
+  périphérique MIDI physique** : la sandbox n'a pas de matériel (W-1/W-3).
+- **CI Windows (MSVC) des commits POINT 1 intégral** (`f3f6bb2`, `94fbfc2`,
+  `5a425f0`) : à vérifier après push (section 3.4 à compléter).
 
 ## 5. Reproduction
 
@@ -156,6 +216,10 @@ JUCE_MODULES_DIR=/chemin/vers/JUCE bash tests/run.sh
 # Noyau C++ seul :
 g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp
 /tmp/alpha-core-tests
+
+# Harnais comportemental moteur (nécessite JUCE 8.0.4 + objets mini-build,
+# recette complète dans la section 3.3) :
+#   tests/engine-behaviour.test.cpp → « BEHAVIOUR_OK » (RC=0)
 
 # Livrable :
 python3 UI/AlphaStudio/build.py
