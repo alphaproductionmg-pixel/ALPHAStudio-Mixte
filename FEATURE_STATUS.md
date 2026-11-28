@@ -93,19 +93,19 @@
 | Mentions tierces (THIRD_PARTY_NOTICES) | ✅ | présentes, SDK Steinberg non redistribué |
 
 
-## Option 7 — tempo et signatures (branche isolée, validation en cours)
+## Option 7 — tempo et signatures (branche isolée, CI Windows validée)
 
 | Fonction | État du code | Vérification |
 |---|---|---|
 | Conversion mesure → secondes avec changements de signature | Implémentée | Tests C++ noyau passés sur CI |
 | Conversion secondes → mesure avec carte de tempo et métrique | Implémentée | Tests aller-retour fractionnaires passés sur CI |
 | Mode FIX : tempo fixe + changements de signature | Implémenté | Tests dédiés passés sur CI |
-| Mode TRACK : suivi des événements de tempo à la position réelle | Implémenté | Test moteur du transport ajouté |
-| Clips audio, durées/décalages, punch, prises, boucles, seek et espaces de travail | Convertis via la carte tempo/signature du projet | Syntaxe C++/JUCE en CI |
-| Automation temps réel | Position musicale dérivée du début de mesure et de la durée du temps publiés au thread audio | Syntaxe C++/JUCE en CI ; test comportemental ajouté |
-| Métronome : durée du temps et accent selon la métrique | Implémenté dans le moteur | Compilation/test CI en cours |
-| Boucles en mode TRACK/FIX | Recalculées selon la conversion du mode | Compilation/test CI en cours |
+| Mode TRACK : suivi des événements de tempo à la position réelle | Implémenté | Syntaxe C++/JUCE et build Windows PASS ; test comportemental ajouté |
+| Clips audio, durées/décalages, punch, prises, boucles, seek et espaces de travail | Convertis via la carte tempo/signature du projet | Syntaxe C++/JUCE + build Windows PASS |
+| Automation temps réel | Position musicale dérivée du début de mesure et de la durée du temps publiés au thread audio | Syntaxe C++/JUCE + build Windows PASS ; test comportemental compilé, non exécuté |
+| Métronome : durée du temps et accent selon la métrique | Implémenté dans le moteur | Build Windows PASS ; vérification audio matérielle restante |
+| Boucles en mode TRACK/FIX | Recalculées selon la conversion du mode | Build Windows PASS |
 | Affichage de la carte de tempo | Courbe réelle depuis snapshot moteur | J1 : 71/71 tests PASS |
 | Édition UI des événements tempo/signature | Éditeur ajouté : ajout/remplacement/suppression confirmés par le moteur | Syntaxe JS + J1 : 71/71 PASS |
-| Tests matériels audio Windows | Non exécutés | Nécessitent la machine utilisateur |
+| Tests matériels audio Windows | Non exécutés | À effectuer sur la machine utilisateur avant validation finale |
 
