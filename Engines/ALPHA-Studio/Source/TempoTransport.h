@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <limits>
 #include <vector>
+#include "AlphaProjectCore.h"
 
 struct Transport
 {
@@ -170,4 +171,42 @@ struct Transport
         currentBar.store (bars, std::memory_order_relaxed);
         barStartSamples.store (sampleAtBars (bar), std::memory_order_relaxed);
     }
-};
+};};
+
+namespace alpha
+{
+inline std::vector<Transport::TempoSegment> buildTempoSegments (const ProjectState& state, double sampleRate)
+{
+    const bool trackMode = state.tempoMode == "track";
+    const double fixedBpm = std::clamp (state.fixedTempo, 20.0, 300.0);
+    std::vector<double> boundaries { 1.0 };
+    if (trackMode)
+        for (const auto& event : state.tempoEvents)
+            if (std::isfinite (event.bars) && event.bars >= 1.0) boundaries.push_back (event.bars);
+    for (const auto& event : state.signatures)
+        if (std::isfinite (event.bars) && event.bars >= 1.0) boundaries.push_back (event.bars);
+
+    std::sort (boundaries.begin(), boundaries.end());
+    boundaries.erase (std::unique (boundaries.begin(), boundaries.end(),
+        [] (double a, double b) { return std::fabs (a - b) < 1.0e-9; }), boundaries.end());
+    if (boundaries.size() > (std::size_t) Transport::maxTempoSegments) return {};
+
+    std::vector<Transport::TempoSegment> segments;
+    segments.reserve (boundaries.size());
+    for (const double startBar : boundaries)
+    {
+        const auto signature = state.signatureAt (startBar);
+        const double segmentBpm = trackMode ? state.bpmAt (startBar) : fixedBpm;
+        const double startSeconds = trackMode ? state.secondsAtBars (startBar)
+                                              : state.secondsAtBarsFixedTempo (startBar, fixedBpm);
+        if (! std::isfinite (startSeconds) || startSeconds < 0.0) return {};
+        segments.push_back ({ (std::int64_t) std::ceil (startSeconds * std::max (8000.0, sampleRate) - 1.0e-9),
+                              startBar, std::clamp (segmentBpm, 20.0, 300.0),
+                              std::clamp (signature.numerator, 1, 64),
+                              std::max (1, signature.denominator) });
+    }
+    if (segments.empty()) segments.push_back ({ 0, 1.0, fixedBpm, 4, 4 });
+    return segments;
+}
+} // namespace alpha
+
