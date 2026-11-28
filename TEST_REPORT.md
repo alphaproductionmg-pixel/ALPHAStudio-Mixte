@@ -241,7 +241,7 @@ python3 UI/AlphaStudio/build.py
 - Tests JavaScript/J1 : **71/71 PASS** (run CI `46135684360`).
 - Suite interne C++17, tests du noyau, contrôle syntaxique JUCE et compilation syntaxique du banc `engine-behaviour.test.cpp` : **PASS** (job interne du run `46135684417`).
 - Le test comportemental `testTempoTransport` couvre le suivi du BPM, la signature 7/8, les conversions mesure/échantillons et le mode FIX ; le CI l'a compilé en syntaxe, mais ne l'a pas exécuté.
-- La compilation Windows/MSVC, la génération de l'installateur et le test installation/désinstallation sont encore en cours sur le run `46135684417`.
+- Compilation Windows/MSVC : **PASS**. Génération de l'installateur Inno Setup 0.5.1 : **PASS**. Publication de l'exécutable et de l'interface : **PASS**. Test silencieux installation/désinstallation : **PASS** (run CI `46135684417`).
 - Une erreur précédente de surcharge JUCE sur `jmax<int64>` a été corrigée en `std::max<int64>`. Le contrôle C++17/JUCE passe depuis cette correction.
 - Branche : `work/option-7-tempo-signatures`. Aucun merge vers `arena` effectué pour ne pas toucher au travail de l'option 1.
 
