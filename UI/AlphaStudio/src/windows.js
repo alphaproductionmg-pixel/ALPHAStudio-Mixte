@@ -3839,6 +3839,122 @@
   /* =====================================================================
      HISTORIQUE
      ===================================================================== */
+  function buildTempo() {
+    const snapshot = deviceState();
+    const st = {
+      tempoEvents: Array.isArray(snapshot.tempoEvents) ? snapshot.tempoEvents.slice() : [],
+      signatures: Array.isArray(snapshot.signatures) ? snapshot.signatures.slice() : [],
+      selectedTempo: -1,
+      selectedSignature: -1
+    };
+    const sortEvents = (list) => list.slice().sort((a, b) => Number(a.bars) - Number(b.bars));
+    function tempoRows() {
+      const rows = sortEvents(st.tempoEvents);
+      if (!rows.length) return '<tr><td colspan="3" class="empty-cell">Aucun événement tempo publié. Le tempo du projet reste appliqué.</td></tr>';
+      return rows.map((e, i) => '<tr data-tmrow="' + i + '"' + (st.selectedTempo === i ? ' class="sel"' : '') + '>' +
+        '<td>' + (Number(e.bars) || 1).toFixed(3).replace('.', ',') + '</td>' +
+        '<td>' + (Number(e.bpm) || 120).toFixed(3).replace('.', ',') + ' BPM</td>' +
+        '<td>' + (Number(e.bars) <= 1 ? 'Tempo initial' : 'Événement') + '</td></tr>').join('');
+    }
+    function signatureRows() {
+      const rows = sortEvents(st.signatures);
+      if (!rows.length) return '<tr><td colspan="3" class="empty-cell">Aucun changement enregistré — métrique initiale 4/4.</td></tr>';
+      return rows.map((e, i) => '<tr data-sigrow="' + i + '"' + (st.selectedSignature === i ? ' class="sel"' : '') + '>' +
+        '<td>' + (Number(e.bars) || 1).toFixed(3).replace('.', ',') + '</td>' +
+        '<td>' + (Number(e.numerator) || 4) + '/' + (Number(e.denominator) || 4) + '</td>' +
+        '<td>' + (Number(e.bars) <= 1 ? 'Métrique initiale' : 'Changement') + '</td></tr>').join('');
+    }
+    const html =
+      '<div class="w-toolbar" style="flex-wrap:wrap;gap:5px">' +
+      '<b class="w-lbl">Tempo</b><span class="w-lbl">Mesure</span><input class="w-input" data-tmbar value="1" type="number" min="1" step="0.001" style="width:72px">' +
+      '<span class="w-lbl">BPM</span><input class="w-input" data-tmbpm value="' + (Number(snapshot.bpm || snapshot.fixedTempo) || 120) + '" type="number" min="20" max="300" step="0.001" style="width:82px">' +
+      '<button class="w-btn on" data-tmadd>Ajouter / remplacer</button><button class="w-btn" data-tmdel>Supprimer sélection</button>' +
+      '</div>' +
+      '<div class="w-scroll" style="max-height:190px"><table class="mk-table"><thead><tr><th>Mesure</th><th>Tempo</th><th>Type</th></tr></thead><tbody data-tmbody>' + tempoRows() + '</tbody></table></div>' +
+      '<div class="w-toolbar" style="flex-wrap:wrap;gap:5px;border-top:1px solid #777">' +
+      '<b class="w-lbl">Signature</b><span class="w-lbl">Mesure</span><input class="w-input" data-sigbar value="1" type="number" min="1" step="0.001" style="width:72px">' +
+      '<span class="w-lbl">Temps</span><input class="w-input" data-signum value="4" type="number" min="1" max="64" step="1" style="width:48px">' +
+      '<span class="w-lbl">Unité</span><select class="w-input" data-sigden style="width:64px"><option>2</option><option selected>4</option><option>8</option><option>16</option><option>32</option><option>64</option></select>' +
+      '<button class="w-btn on" data-sigadd>Ajouter / remplacer</button><button class="w-btn" data-sigdel>Supprimer sélection</button>' +
+      '</div>' +
+      '<div class="w-scroll" style="max-height:170px"><table class="mk-table"><thead><tr><th>Mesure</th><th>Signature</th><th>Type</th></tr></thead><tbody data-sigbody>' + signatureRows() + '</tbody></table></div>' +
+      '<div class="aw-foot"><span>Éditeur de tempo et de métrique — commandes confirmées par le moteur</span><span style="flex:1"></span><span>20–300 BPM · dénominateur puissance de 2</span></div>';
+    return {
+      title: 'Piste de tempo <em>· Tempo & Time Signature</em>',
+      ac: '#c1a96d',
+      html,
+      after(body) {
+        const redraw = () => {
+          $('[data-tmbody]', body).innerHTML = tempoRows();
+          $('[data-sigbody]', body).innerHTML = signatureRows();
+          bindRows();
+        };
+        const refresh = () => {
+          const s = deviceState();
+          st.tempoEvents = Array.isArray(s.tempoEvents) ? s.tempoEvents.slice() : [];
+          st.signatures = Array.isArray(s.signatures) ? s.signatures.slice() : [];
+          st.selectedTempo = -1; st.selectedSignature = -1;
+          redraw();
+          if (A.applyEngineTransport) A.applyEngineTransport(s);
+        };
+        function bindRows() {
+          $('[data-tmrow]', body).forEach((tr) => tr.addEventListener('click', () => {
+            st.selectedTempo = Number(tr.dataset.tmrow); redraw();
+            const e = sortEvents(st.tempoEvents)[st.selectedTempo];
+            if (e) { $('[data-tmbar]', body).value = Number(e.bars) || 1; $('[data-tmbpm]', body).value = Number(e.bpm) || 120; }
+          }));
+          $('[data-sigrow]', body).forEach((tr) => tr.addEventListener('click', () => {
+            st.selectedSignature = Number(tr.dataset.sigrow); redraw();
+            const e = sortEvents(st.signatures)[st.selectedSignature];
+            if (e) { $('[data-sigbar]', body).value = Number(e.bars) || 1; $('[data-signum]', body).value = Number(e.numerator) || 4; $('[data-sigden]', body).value = String(Number(e.denominator) || 4); }
+          }));
+        }
+        bindRows();
+        $('[data-tmadd]', body).addEventListener('click', () => {
+          const bars = Number($('[data-tmbar]', body).value), bpm = Number($('[data-tmbpm]', body).value);
+          if (!Number.isFinite(bars) || bars < 1 || !Number.isFinite(bpm) || bpm < 20 || bpm > 300) {
+            A.showToast('Valeurs invalides : mesure ≥ 1 et tempo entre 20 et 300 BPM.', 'Piste de tempo'); return;
+          }
+          nativeChecked('addTempoEvent', { bars, bpm }).then((r) => {
+            if (!r.ok) { A.showToast('Événement tempo refusé : ' + (r.error || 'erreur moteur') + '.', 'Piste de tempo'); return; }
+            refresh(); A.showToast('Tempo ' + bpm.toFixed(3) + ' BPM ajouté à la mesure ' + bars + ' (moteur confirmé).', 'Piste de tempo');
+          });
+        });
+        $('[data-tmdel]', body).addEventListener('click', () => {
+          const e = sortEvents(st.tempoEvents)[st.selectedTempo];
+          if (!e) { A.showToast('Sélectionnez un événement tempo.', 'Piste de tempo'); return; }
+          if (Number(e.bars) <= 1) { A.showToast('Le tempo initial ne peut pas être supprimé.', 'Piste de tempo'); return; }
+          nativeChecked('removeTempoEvent', { bars: Number(e.bars) }).then((r) => {
+            if (!r.ok) { A.showToast('Suppression refusée : ' + (r.error || 'erreur moteur') + '.', 'Piste de tempo'); return; }
+            refresh(); A.showToast('Événement tempo supprimé (moteur confirmé).', 'Piste de tempo');
+          });
+        });
+        $('[data-sigadd]', body).addEventListener('click', () => {
+          const bars = Number($('[data-sigbar]', body).value);
+          const numerator = Number($('[data-signum]', body).value);
+          const denominator = Number($('[data-sigden]', body).value);
+          if (!Number.isFinite(bars) || bars < 1 || !Number.isInteger(numerator) || numerator < 1 || numerator > 64 ||
+              ![2, 4, 8, 16, 32, 64].includes(denominator)) {
+            A.showToast('Signature invalide : mesure ≥ 1, numérateur 1–64 et dénominateur 2/4/8/16/32/64.', 'Piste de tempo'); return;
+          }
+          nativeChecked('addSignature', { bars, numerator, denominator }).then((r) => {
+            if (!r.ok) { A.showToast('Signature refusée : ' + (r.error || 'erreur moteur') + '.', 'Piste de tempo'); return; }
+            refresh(); A.showToast('Signature ' + numerator + '/' + denominator + ' ajoutée à la mesure ' + bars + ' (moteur confirmé).', 'Piste de tempo');
+          });
+        });
+        $('[data-sigdel]', body).addEventListener('click', () => {
+          const e = sortEvents(st.signatures)[st.selectedSignature];
+          if (!e) { A.showToast('Sélectionnez un changement de signature.', 'Piste de tempo'); return; }
+          if (Number(e.bars) <= 1) { A.showToast('La métrique initiale ne peut pas être supprimée.', 'Piste de tempo'); return; }
+          nativeChecked('removeSignature', { bars: Number(e.bars) }).then((r) => {
+            if (!r.ok) { A.showToast('Suppression refusée : ' + (r.error || 'erreur moteur') + '.', 'Piste de tempo'); return; }
+            refresh(); A.showToast('Changement de signature supprimé (moteur confirmé).', 'Piste de tempo');
+          });
+        });
+      }
+    };
+  }
+
   function buildHistory() {
     /* AUDIT v6 — Historique RÉEL des traitements : chaque ligne provient du
        journal du moteur (commande réellement exécutée, horodatée, avec son
@@ -4324,6 +4440,7 @@
     vstinstr: { label: 'Instruments VST', x: 300, y: 170, w: 790, h: 392, build: buildVstInstr },
     connections: { label: 'Connexions VST', x: 300, y: 150, w: 720, h: 420, build: buildConns },
     markers: { label: 'Marqueurs', x: 470, y: 240, w: 566, h: 344, build: buildMarkers },
+    tempo: { label: 'Piste de tempo', x: 340, y: 150, w: 760, h: 560, build: buildTempo },
     history: { label: 'Historique des traitements hors ligne', x: 330, y: 180, w: 712, h: 362, build: buildHistory },
     shortcuts: { label: 'Aide-mémoire (ALPHA)', x: 380, y: 210, w: 700, h: 424, fit: true, build: buildShortcuts },
     projman: { label: 'Nettoyage', x: 330, y: 200, w: 700, h: 430, build: buildProjectManager }
