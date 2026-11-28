@@ -2287,8 +2287,8 @@ private:
            que s.bpm tandis que bpmAt() restait piloté par tempoEvents (événement
            à 120 BPM en mesure 1 par défaut) : la barre de transport et le calcul
            mesure→secondes pouvaient afficher des valeurs différentes. En mode
-           fixe, la carte ne contient que la valeur choisie ; en mode piste,
-           l'événement de mesure 1 suit le BPM du projet. */
+           fixe, fixedTempo reste actif et la carte Track est conservée ; en
+           mode piste, l'événement de mesure 1 suit le BPM de départ. */
         if (s.tempoMode == "fixed")
         {
             s.fixedTempo = s.bpm; // conserver la carte de tempo de piste pour le retour en mode Track
@@ -2303,6 +2303,7 @@ private:
                 if (s.tempoEvents.size() >= 1023) { err = "Carte de tempo pleine (1023 événements maximum)"; return false; }
                 s.tempoEvents.insert (s.tempoEvents.begin(), TempoEvent { 1.0, s.bpm });
             }
+            s.bpm = s.bpmAt (s.positionBars);
         }
         return true;
     }
