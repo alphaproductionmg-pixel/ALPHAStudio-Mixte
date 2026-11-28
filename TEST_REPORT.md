@@ -1,9 +1,13 @@
-# TEST_REPORT — ALPHA Studio 0.5.1
+# TEST_REPORT — ALPHA Studio 0.5.2
 
-Rapport des tests **réellement exécutés** pour la version 0.5.1
-(19 novembre 2026). Aucun résultat simulé : chaque ligne correspond à une
-commande exécutée dont le résultat est vérifiable. Ce qui n'a pas été testé
-est listé explicitement en section 4.
+Rapport des tests **réellement exécutés** pour la version 0.5.2
+(28 novembre 2026 — POINT 1 : architecture réelle des pistes et des canaux,
+corrections complémentaires et vérification indépendante). Aucun résultat
+simulé : chaque ligne correspond à une commande exécutée dont le résultat est
+vérifiable. Ce qui n'a pas été testé est listé explicitement en section 4.
+Les sections 3 → 3.7 conservent les résultats **historiques** des livraisons
+0.5.1 et des pushes POINT 1 précédents (compteurs de l'époque inclus) ; les
+résultats de la tête de branche sont en section 2 et en section 3.8.
 
 ## 1. Environnement de test
 
@@ -18,13 +22,14 @@ est listé explicitement en section 4.
 | Étape | Commande réelle | Résultat |
 |---|---|---|
 | Syntaxe JS | `node --check` sur audio-core.js, audio.js, native-bridge.js, src/*.js, tous les tests | OK |
-| Tests JS | `node --test tests/j1-core.test.js tests/j1-runtime.test.js tests/j1-static.test.js tests/j2-j6-native.test.js tests/cycle2-native.test.js tests/point1-native.test.js tests/point1-complementary-ui.test.js tests/repair-0.5.test.js tests/verified-results.test.js tests/disponibilite.test.js` | **81 tests, 81 pass, 0 fail** |
-| Noyau C++ | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS** — « OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 + point 1 (pistes/canaux) + corrections complémentaires du point 1 (architecture pistes/dossiers/références) : 12 groupes de tests PASS. » |
+| Tests JS | `node --test tests/*.test.js` (10 fichiers : j1-core, j1-runtime, j1-static, j2-j6-native, cycle2-native, point1-native, point1-complementary-ui, repair-0.5, verified-results, disponibilite) | **83 tests, 83 pass, 0 fail** |
+| Noyau C++ | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS** (dont 12.12 et 12.13, voir détail) — « OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 + point 1 (pistes/canaux) + corrections complémentaires du point 1 (architecture pistes/dossiers/références) : 12 groupes de tests PASS. » |
+| Moteur comportemental (JUCE 8.0.4 réel pompé) | harnais `tests/engine-behaviour.test.cpp` lié aux objets JUCE réels (recette §3.3) | **`BEHAVIOUR_OK`** — T1→T12 inchangés + **T13** `replaceState` par identité, **T14** sync moteur/modèle par identité, **T15** divergence moteur/modèle, **T16** persistance `.alpha` complète |
 | Syntaxe JUCE 8 | `tests/juce-syntax.sh` avec modules JUCE 8.0.4 réels, `-Werror` (Engine.h, Source/Main.cpp hôte WebView2, application de référence) | OK — **ce n'est pas une compilation MSVC** |
-| Livrable | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 248 814 octets** |
+| Livrable | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 253 084 octets** (version 0.5.2, pont natif apparié par identité) |
 | Hygiène | `git diff --check` | propre |
 
-### Détail des 81 tests JS (par fichier)
+### Détail des 83 tests JS (par fichier)
 
 - `j1-core` / `j1-runtime` / `j1-static` : moteur Web Audio J1 (contrat,
   runtime, preuves statiques).
@@ -41,8 +46,8 @@ est listé explicitement en section 4.
   rendu, SendProcessor, groupes avec détection de cycle, bus dynamiques,
   inserts de bus, mono/phase réels, XML .alpha étendu, CC 11/1 sur les
   départs) et de la synchronisation non destructive.
-- `point1-complementary-ui` (**10 nouveaux tests, corrections complémentaires
-  du POINT 1 — volets 4 et 5**) : cohérence moteur ↔ pont ↔ interface pour
+- `point1-complementary-ui` (**12 tests, corrections complémentaires du
+  POINT 1 — volets 4 et 5, puis vérification indépendante**) : cohérence moteur ↔ pont ↔ interface pour
   l'architecture des pistes et des canaux, exécutée avec le pont natif réel
   dans le faux navigateur (`tests/support/harness.js`) :
   - p1cx1 — la hiérarchie de dossiers publiée par le moteur est appliquée à
@@ -87,6 +92,16 @@ est listé explicitement en section 4.
     navigateur de greffons sans créer de canal), et le canal FX est créé
     réellement en stéréo — les formats mono/surround, non implémentés, sont
     annoncés comme tels sans rien créer.
+  - p1cx11 — **pont natif apparié par identité** : un commit d'interface
+    dont les canaux sont réordonnés, incomplets ou sans `parent` ne verse
+    aucune propriété sur un autre canal (le commit positionnel versait le
+    niveau/le bus/le routage d'une piste sur sa voisine) ; la ligne
+    « Aucune piste » ne crée plus de canal fantôme `native_0`.
+  - p1cx12 — **publication/commit cohérents** : `nativeIndex` vaut `-1` pour
+    un identifiant inconnu (plus de conversion chiffre→indice), la signature
+    de publication inclut `id` et `height` (un canal renommé ou redimensionné
+    rafraîchit réellement l'affichage) et la sélection de l'interface n'est
+    plus écrasée à chaque publication.
 - `cycle2-native` (**8 nouveaux tests, cycle 2**) :
   - c2a — `A.state.tempo` suit `bpmAt` à la position courante ; `bpm` jamais
     renvoyé au moteur dans `replaceState`.
@@ -103,8 +118,10 @@ est listé explicitement en section 4.
     Fixed-Track vérifiée).
 - `repair-0.5` (11 tests) : installateur Inno Setup, WebView2 Evergreen, CI
   Windows, ASIO réel, version application, fenêtre native Full HD/DPI,
-  interface fluide, audit A1→S9 — **assertions de version mises à jour
-  0.5.0 → 0.5.1** (iss, CMakeLists, Main.cpp, livrable HTML, workflow).
+  interface fluide, audit A1→S9 — assertions de version **0.5.2** (iss,
+  CMakeLists, Main.cpp, livrable HTML, workflow) après la montée 0.5.0 →
+  0.5.1 → 0.5.2 ; `j2f` (cohérence sources J2-J6 / workflow / livrable)
+  vérifie le nom d'installateur `ALPHAStudio-Setup-0.5.2-x64`.
 - `verified-results` (8 tests) : vérification fonctionnelle des résultats
   (audit utilisateur) : envois vérifiés de bout en bout, persistance
   multi-format, médias disque-d'abord, `openRecent` réel.
@@ -143,7 +160,7 @@ est listé explicitement en section 4.
     fusion `replaceState` des nouveaux champs.
 12. **point 1 intégral — références stables** (identité de bout en bout,
     routage validé, 12 types, migration) **et corrections complémentaires du
-    POINT 1** (`testPoint1ComplementaryArchitecture`, 11 sous-groupes) :
+    POINT 1** (`testPoint1ComplementaryArchitecture`, 13 sous-groupes) :
     - 12.1 cycles de dossiers refusés **avant** modification (auto-
       appartenance, dossier inexistant, parent non-dossier, cycle direct
       A→B→A, cycle indirect A→B→C→A, déplacement d'un dossier dans son
@@ -176,6 +193,29 @@ est listé explicitement en section 4.
       type Groupe/FX obligatoire, au moins un bus conservé, références
       réaffectées et signalées), réordonnancement de bus suivi par identité
       et non par indice, sortie de dossier (racine), reload exact.
+    - **12.12 `replaceState` apparié par identifiant stable** (défaut
+      prioritaire de la vérification indépendante) — huit scénarios sur les
+      valeurs réelles du modèle : réorganisation multi-pistes (ordre C, B, A,
+      F, G, D appliqué, chaque piste gardant **son** `parent`, **sa**
+      destination, **son** `busId`, mono/phase et départs) ; document partiel
+      sans `parent` ni `outputTrackId` ni `busId` (hiérarchie et routage
+      conservés) ; **clé présente mais vide** = modification volontaire
+      (appartenance et destination réellement retirées) ; piste absente du
+      document **conservée** avec note publiée ; **nouvelle piste sans id**
+      (identifiant unique fabriqué, aucune propriété héritée d'une voisine) ;
+      **ancien document sans AUCUN id** (repli positionnel historique, aucune
+      note parasite) ; **référence disparue** (un document périmé qui déclare
+      un dossier/une destination supprimé ne réintroduit rien, réparations
+      publiées) ; **bus sans identifiant** dans le document (identité héritée
+      par le nom, champs absents conservés).
+    - **12.13 bus dans `replaceState`** — réorganisation des bus (ordre du
+      document appliqué, chaque bus gardant son nom, son niveau et sa sortie
+      physique, indices de pistes et de départs **résolus par id** dans le
+      nouvel ordre) ; **document partiel** (deux bus sur quatre listés : les
+      deux autres sont **conservés** avec note, aucune référence cassée) ;
+      **ancien document sans id de bus** (appariement par nom, identifiants du
+      projet retrouvés et non remplacés) ; clé déclarée vs absente sur un bus ;
+      bus réellement **nouveau** (id unique, type FX).
 
 ## 3. Résultats — CI GitHub Actions (push `9e295fe`, cycle 2)
 
@@ -219,7 +259,7 @@ Toutes les commandes ci-dessous ont été réellement exécutées le 28 novembre
 | Syntaxe JUCE 8 | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/juce-syntax.sh` | OK (`-Werror`, Engine.h + hôte WebView2 + application de référence) |
 | Livrable | `python3 UI/AlphaStudio/build.py` | `alpha-studio.html` : **1 224 696 octets** |
 
-### Détail du harnais comportemental moteur (T1–T12, `tests/engine-behaviour.test.cpp`)
+### Détail du harnais comportemental moteur (T1–T16, `tests/engine-behaviour.test.cpp`)
 
 Ce harnais est **mesuré**, pas statique : il construit un `AlphaEngine` réel
 avec le graphe JUCE 8.0.4, le pompe bloc par bloc et vérifie les
@@ -261,6 +301,70 @@ avec le graphe JUCE 8.0.4, le pompe bloc par bloc et vérifie les
   aucun cycle. Résultat : `T12 architecture pistes/dossiers/bus (moteur
   réel) : PASS` puis `BEHAVIOUR_OK`.
 
+- **T13 — `replaceState` par identité stable sur le moteur réel**
+  (`testReplaceStateIdentity`) : cinq scénarios exécutés sur un `AlphaEngine`
+  vivant — commit **réordonné** (B, A, G, D : ordre appliqué, types/noms/
+  appartenance/destination/bus remis sur **leur** canal, routage A→G
+  **recâblé dans le graphe** (`countConn == 2`), modèle du noyau aligné) ;
+  commit **partiel** (structure, bus et niveaux conservés, renommage appliqué) ;
+  commit **incomplet** (les 4 canaux absents du document sont conservés,
+  l'édition appliquée, la note « incomplet » publiée dans `structureIssues`) ;
+  **nouvelle piste sans id** (identité unique, aucune propriété héritée, nœuds
+  du graphe réellement créés) ; **référence disparue** (piste G supprimée puis
+  redéclarée par un document périmé : `outputTrackId` vidé côté moteur **et**
+  côté modèle, aucun canal recréé, réparation publiée). `pump()` audio réel
+  après chaque scénario : la piste routée reste câblée, les 4 canaux sonnent.
+  Résultat : `T13 replaceState par identité stable (moteur réel + graphe) :
+  PASS`.
+- **T14 — synchronisation moteur ↔ modèle par identité**
+  (`testEngineIdentitySync`) : chaque canal doit rester attaché au **même
+  objet** du moteur (donc aux mêmes nœuds `srcId`/`tapId`/`faderId`, aux mêmes
+  greffons et aux mêmes voies de prise). Scénarios : suppression d'une piste
+  **au milieu** (les canaux suivants gardent leurs nœuds, l'ordre du moteur
+  suit le modèle) ; **déplacement** aller/retour (l'objet de chaque canal le
+  suit) ; suppression d'un **bus au milieu** (les autres bus gardent leur
+  objet, la piste concernée est **recâblée** sur un bus existant, mesuré) ;
+  **réorganisation des bus depuis l'interface** (`replaceState` : ordre inversé
+  appliqué au modèle **et** au moteur, chaque bus conserve ses nœuds, chaque
+  piste reste câblée sur **son** bus) ; **enregistrement réel** (3 pistes
+  armées → 3 voies, octets écrits, puis suppression d'une piste **pendant** la
+  prise : sa voie est détachée, aucune voie ne référence le canal supprimé, les
+  canaux survivants gardent **leur** fichier et leur prise est importée sur le
+  bon canal). Résultat : `T14 synchronisation moteur/modèle par identité
+  (pistes, bus, prises) : PASS`.
+- **T15 — divergence moteur/modèle et `.alpha`** (`testEngineModelDivergence`) :
+  un canal est retiré du **graphe seul** (sans commande du modèle), puis
+  `syncCoreFromEngine` est exécuté : les propriétés que le moteur ne porte pas
+  (hauteur, verrouillage, périphérique d'entrée, transposition) et les notes
+  MIDI restent sur **leur** canal ; réalignement du moteur par identité ;
+  sauvegarde `.alpha` puis rechargement → les trois canaux reviennent avec
+  leurs identifiants, leurs hauteurs et leurs notes (modèle **et** moteur).
+  Même scénario côté **bus** (retrait moteur seul, resynchronisation,
+  réalignement). Résultat : `T15 divergence moteur/modèle et .alpha (identité
+  des canaux) : PASS`.
+- **T16 — persistance `.alpha` complète et compatibilité ascendante**
+  (`testAlphaPersistence`) : projet réel (dossier, piste audio, instrument avec
+  2 notes MIDI, groupe, bus ajouté, départ pré-fader vers le groupe et départ
+  vers le bus, automation 2 points, EQ 3 bandes activé, dispositions/verrou/gel,
+  quick control, **instantané de mixage** pris avant une modification de
+  niveau) → `saveProject` → divergence volontaire → `loadProject` : tout
+  revient sur le **bon** canal, y compris l'instantané, dont le **rappel après
+  rechargement** restaure le niveau d'origine. Puis un `.alpha` **ancien**
+  (écrit à la main, sans élément `<STATE>`) est chargé par le chemin historique
+  (identifiants, hiérarchie de dossiers, mono/phase, entrée physique, départ,
+  bus, tempo conservés) et son **ré-enregistrement** le migre en `.alpha`
+  complet. Résultat : `T16 persistance .alpha complète + compatibilité
+  ascendante : PASS`.
+
+**Contre-preuves exécutées** (le code corrigé est nécessaire, les tests ne sont
+pas décoratifs) : avec `AlphaProjectCore.h` de `HEAD~`, T13 échoue **15 fois**
+puis **segmentation fault** (exit 139) ; avec `Engine.h` de `HEAD~`, T14/T15/T16
+échouent **33 fois** (11 + 11 + 11, exit 1) ; en retirant seulement l'élément
+`<STATE>` du `.alpha`, T15/T16 échouent **16 fois** ; avec la fusion des bus
+antérieure, le scénario « document partiel » de 12.13 **avorte**
+(`Assertion 'core.state.buses.size () == 4' failed`, exit 134) ; avec
+`native-bridge.js` de `HEAD~`, `p1cx11` et `p1cx12` échouent (`AssertionError`).
+
 Le harnais utilise l'API JUCE 8.0.4 réelle vérifiée par sondes :
 `AudioProcessorGraph::setBusesLayout` accepte `discreteChannels(n)`
 (probe4), `AudioGraphIOProcessor` dérive son play config des canaux totaux
@@ -274,6 +378,19 @@ du graphe, `addConnection` retourne bool.
   et **interdiction** de `sendMessageNow(`/`MidiOutput*` dans `TrackSource`.
 - `tests/j2-j6-native.test.js` (j2s) : les départs normalisés attendent
   désormais `targetId` (cible stable) en plus de `targetTrack`.
+- `tests/point1-native.test.js` (point1g) et `tests/j2-j6-native.test.js`
+  (j2f) — vérification indépendante : point1g vérifiait la forme
+  **positionnelle** de l'appariement moteur/modèle
+  (`if (ti < core.state.tracks.size()) ts = core.state.tracks[ti];`) et la
+  création des bus « au nombre »
+  (`while (buses.size() < core.state.buses.size()) createBus();`), c'est-à-dire
+  exactement le défaut corrigé. Ses assertions ont été **renforcées** vers la
+  forme corrigée (`coreTrackIndexOf (t->id)`, `reconcileTracksWithCore()`,
+  `reconcileBusesWithCore()`, `detachRecordingLanesOf()`, `sameInserts()`,
+  élément `<STATE>` du `.alpha`) **et** l'absence des formes anciennes est
+  désormais vérifiée ; j2f attend le nom d'installateur
+  `ALPHAStudio-Setup-0.5.2-x64`. Aucun test n'a été supprimé, contourné ni
+  assoupli.
 
 ### 3.4 CI des commits POINT 1 intégral (`f3f6bb2`, `94fbfc2`, `5a425f0`, `c2c67ab`)
 
@@ -345,6 +462,39 @@ en **MSVC Release** (ASIO SDK 2.3.4, WebView2 1.0.1901.177), construit
 l'installateur Inno Setup et exécute une installation/désinstallation
 silencieuse.
 
+### 3.8 Résultats — vérification indépendante du POINT 1 et version 0.5.2 (commit `9c9f2d0`, 28 novembre 2026)
+
+Périmètre : défauts structurels complémentaires du POINT 1 (architecture des
+pistes, canaux, dossiers, bus) signalés par la vérification indépendante, plus
+la synchronisation de version. Toutes les commandes ci-dessous ont été
+exécutées ; aucune n'est simulée.
+
+| Vérification | Commande réelle | Résultat |
+|---|---|---|
+| Modèle C++ (12 groupes, dont **12.12** et **12.13**) | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS** (RC=0), 0 échec |
+| Moteur comportemental (**T1→T16**, `AlphaEngine` réel pompé) | recette §3.3 → `/tmp/alpha-engine-test/behaviour` | **`BEHAVIOUR_OK`** (RC=0) — T13, T14, T15, T16 PASS ; T1→T12 inchangés |
+| Tests JS (10 fichiers) | `node --test tests/*.test.js` | **83 tests, 83 pass, 0 fail** |
+| Suite complète | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` | **5/5 étapes vertes** (RC=0) |
+| Livrable regroupé | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 253 084 octets** |
+| Cohérence de version | `grep -rn "0\.5\.1"` sur les sources, l'installateur, la CI, le livrable et les tests | **0 occurrence** hors mentions **historiques** (CHANGELOG 0.5.1, ISSUE_TRACKER colonne Version, ETAPES §8, POINT1-INTEGRAL §commits, runs CI 3.1/3.4) |
+| Hygiène | `git diff --check` | propre |
+
+CI du commit `9c9f2d0eea9b96cc2fb068ddd04f0df061736d69` :
+
+| Workflow | Run | Jobs | Résultat |
+|---|---|---|---|
+| Windows JUCE/WebView2 build | **46187200706** | « Tests internes C++17, J1 et pont J2-J6 » (JUCE 8.0.4 cloné, `tests/run.sh` complet : 12 groupes C++, **83 tests JS**, syntaxe JUCE `-Werror`) puis « Compilation Windows / WebView2 » (MSVC **Release**, ASIO SDK 2.3.4, WebView2 1.0.1901.177, Inno Setup, installation/désinstallation silencieuses) | **success** (4 min 23 s) — les deux jobs verts |
+| J1 Web Audio regression | **46187200700** | `bash tests/run.sh` (runner ubuntu) | **success** (35 s) |
+
+Artefacts produits par la CI Windows : **`ALPHAStudio-Setup-0.5.2-x64`**
+(9 278 034 octets — installateur aux métadonnées 0.5.2) et
+`ALPHA-Studio-Windows` (12 199 128 octets). Ce que la CI prouve : le modèle,
+le moteur et l'hôte WebView2 corrigés **compilent en MSVC Release `-Werror`**
+sur `windows-2022`, les tests internes y sont rejoués verts et l'installateur
+0.5.2 est construit puis installé/désinstallé silencieusement. Ce qu'elle ne
+prouve pas : aucun son sur carte audio matérielle, aucun greffon VST3 réel,
+aucune installation sur une machine utilisateur (W-1/W-2/W-3, C3).
+
 ## 4. Ce qui N'A PAS été testé (limites honnêtes)
 
 - **Chargement XML `.alpha` avec médias et plugins VST3 réels** : non testé —
@@ -353,8 +503,9 @@ silencieuse.
   multipiste, écoute Control Room sur moniteurs — aucun test matériel.
 - **Compilation MSVC en local** : seule la CI Windows compile avec MSVC ; le
   sandbox ne fait que la vérification syntaxique JUCE 8 `-Werror` avec g++.
-- **Installateur 0.5.1 sur une machine utilisateur** : installation/
-  désinstallation silencieuses testées en CI uniquement.
+- **Installateur 0.5.2 sur une machine utilisateur** : installation/
+  désinstallation silencieuses testées en CI uniquement (artefact
+  `ALPHAStudio-Setup-0.5.2-x64`).
 - **Audit visuel intégral des 59 fenêtres dans un vrai Chromium**
   (`pageerror`) : jamais effectué.
 - **Vidéo** : verrouillée avant test Windows utilisateur confirmé.

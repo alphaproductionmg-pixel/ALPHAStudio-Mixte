@@ -1,4 +1,4 @@
-# ARCHITECTURE — ALPHA Studio Mixte (0.5.1)
+# ARCHITECTURE — ALPHA Studio Mixte (0.5.2)
 
 Vue d'ensemble de l'architecture réelle du dépôt, à jour du cycle 2.
 Principe directeur : **le moteur C++ est la source de vérité** ; l'interface
@@ -22,7 +22,8 @@ confirmation réelle — jamais de succès simulé.
 │   • AlphaProjectCore.h — noyau C++17 sans dépendance : ProjectState     │
 │     (pistes, clips, médias, marqueurs+ids, tempo/signatures, keyCommands│
 │     workspaces, transport, punch), historique undo/redo/jump illimité,  │
-│     replaceState fusionnant, sérialisation .alphaproj, chargement .alpha│
+│     replaceState fusionnant PAR IDENTITÉ (pistes et bus), sérialisation │
+│     .alphaproj, .alpha : XML historique + état intégral <STATE>         │
 │   • Engine.h — moteur audio JUCE : AudioDeviceManager (ASIO/WASAPI),    │
 │     transport temps réel (tempoTick, bpmAt), automation (AutoR/AutoW),  │
 │     enregistrement (RecMode, Punch In/Out), MIDI (AutoQ, MMC), hôte     │
@@ -154,7 +155,23 @@ Chaîne de signal différenciée par type de canal, reconstruite par
 - **Vidéo verrouillée** jusqu'au test Windows utilisateur confirmé.
 - **Compatibilité ascendante** : `replaceState` fusionnant, alias d'actions
   (mixer→mix…), `punchEnabled` legacy arme punchIn+Out, anciens projets
-  `.alphaproj` chargés avec migration des champs manquants.
+  `.alphaproj` chargés avec migration des champs manquants, anciens `.alpha`
+  (sans élément `<STATE>`) chargés par les attributs XML historiques.
+- **Identité stable de bout en bout** (vérification indépendante POINT 1) :
+  `replaceState` apparie pistes **et** bus par identifiant (jamais par indice),
+  le moteur se réconcilie sur le modèle par identité
+  (`reconcileTracksWithCore`/`reconcileBusesWithCore`, `coreTrackIndexOf`,
+  `coreBusIndexOf`, `sameInserts`), le pont natif publie et commet par identité
+  (`nativeIndex = -1` pour un id inconnu), et un document partiel ne supprime
+  jamais un canal ni un bus en silence (conservation + note publiée dans
+  `structureNotes` → `structureIssues`).
+- **Persistance `.alpha` complète** : le XML historique (attributs `TRACK`,
+  `SEND`, `CLIP`, `INSERT`, `BUS`) reste écrit pour les versions antérieures,
+  et l'état **intégral** du modèle est embarqué dans l'élément `<STATE>`
+  (sérialisation `.alphaproj`) puis restauré en priorité — notes MIDI,
+  automation, FX, instantanés de mixage, disposition, verrou/gel,
+  transposition, périphérique d'entrée et quick controls ne sont plus perdus à
+  l'aller/retour.
 
 ## 5. Chaîne de construction et de test
 
@@ -166,7 +183,7 @@ tests/run.sh :
   → build.py + grep de contrôle + git diff --check
 CI Windows : CMake/MSVC Release (ASIO SDK, WebView2 NuGet)
   → payload → ISCC.exe (Inno Setup) → installation/désinstallation
-  silencieuses → artefact ALPHAStudio-Setup-0.5.1-x64.exe
+  silencieuses → artefact ALPHAStudio-Setup-0.5.2-x64.exe
 ```
 
 Règle de reconstruction : après toute édition de `UI/AlphaStudio/src/*` ou

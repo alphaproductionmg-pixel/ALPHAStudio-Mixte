@@ -14,11 +14,145 @@ une machine Windows réelle avec médias et plugins VST3).
 
 ---
 
-## Non publié — après 0.5.1 (POINT 1 : architecture réelle des pistes et canaux)
+## 0.5.2 — 28 novembre 2026 (POINT 1 : architecture réelle des pistes et canaux)
 
 Phase de correction POINT 1 (commits `ed7d378`, `9f7ba7f` et docs) : les six
 anomalies vérifiées dans le code sont corrigées **de bout en bout**
 (modèle C++ → moteur JUCE → pont natif → UI), sans simulation.
+Tout le travail POINT 1 (intégral + corrections complémentaires + vérification
+indépendante ci-dessous) est livré sous la version **0.5.2** : les
+déclarations de version des sources, du livrable, de l'installateur et de la
+CI sont synchronisées (voir « Synchronisation de version » plus bas).
+
+### POINT 1 — vérification indépendante : identité stable de bout en bout, version 0.5.2
+
+Reprise des défauts structurels constatés par la vérification indépendante du
+POINT 1, puis inspection complémentaire de tout le périmètre (pistes, canaux,
+dossiers, bus, départs, instantanés, persistance). Détail complet :
+`POINT1-INTEGRAL.md` §9.
+
+- **Modèle (`AlphaProjectCore.h`) — `replaceState()` n'utilise plus les
+  indices.** La fusion d'un document d'interface apparie désormais chaque piste
+  par **identifiant stable** (`id`), jamais par position : un tableau
+  réordonné, incomplet, partiel ou contenant une piste nouvelle ne peut plus
+  verser les propriétés d'une piste sur une autre. Les références structurelles
+  **déclarées** (`parent`, `outputTrackId`, `busId`, `sends`) sont reprises
+  telles quelles — une clé présente mais vide reste une modification
+  volontaire, une clé absente conserve la valeur du projet — puis validées sur
+  l'état **fusionné complet** (et non sur le document seul, dont la
+  normalisation effaçait à tort appartenance, destination et départs). Les
+  pistes que le document ne liste pas sont **conservées** dans leur ordre
+  relatif avec une note publiée dans `structureNotes` (la suppression passe par
+  `removeTrack`). Les anciens documents sans **aucun** identifiant retombent sur
+  l'appariement positionnel historique, sans note parasite ; une piste nouvelle
+  sans id reçoit un identifiant unique et n'hérite d'aucune propriété.
+- **Modèle — fusion des bus par identité.** Même règle pour les bus :
+  appariement par `id` (sinon par nom pour un document antérieur à l'identité
+  stable), champs conservés selon les clés réellement déclarées par l'entrée
+  **appariée** (plus de lecture par indice, qui pouvait croiser deux bus), et
+  bus du projet non listés **conservés** avec note. La réorganisation des bus
+  est réelle : l'ordre du document est appliqué, les identifiants et les
+  références des pistes/départs suivent par id.
+- **Moteur (`Engine.h`) — synchronisation modèle ↔ moteur par identité.**
+  `applyCoreState()` suivait le modèle **au nombre** d'éléments (destruction des
+  objets excédants en fin de liste, puis ré-étiquetage **par indice**) : après
+  la suppression ou le déplacement d'un canal au milieu, l'état propre à chaque
+  objet du moteur — instances de greffons, nœuds de prise pré-fader, voies
+  d'enregistrement armées — restait attaché à un **autre** canal. Remplacé par
+  `reconcileTracksWithCore()` / `reconcileBusesWithCore()` : les objets dont
+  l'identifiant a disparu sont retirés, ceux du modèle remis dans l'ordre réel,
+  seuls les identifiants nouveaux créent un objet. Les derniers appariements
+  positionnels (`syncCoreFromEngine`, `syncInsertsToCore`, `syncClipsFromCore`,
+  `reconcileInsertsWithCore`, `reconcileBusInsertsWithCore`, sélection des
+  pistes armées) sont passés par identité (`coreTrackIndexOf` /
+  `coreBusIndexOf`) ; la réconciliation des inserts compare aussi **l'identité
+  du greffon** (`sameInserts`), plus seulement le nombre.
+- **Moteur — suppression d'une piste pendant une prise.** `removeTrack()`
+  détache les voies d'enregistrement du canal supprimé
+  (`detachRecordingLanesOf`) : plus de pointeur vers un objet libéré lu par
+  `rebuildConnections()` / `recordingLaneTrackId()`, la prise déjà écrite est
+  conservée sur disque et les canaux survivants gardent **leur** fichier.
+- **Persistance `.alpha` complète.** Le format XML n'écrivait qu'une partie du
+  canal : notes MIDI, automation, état FX/EQ/dynamique, **instantanés de
+  mixage**, disposition (hauteur/visibilité), verrouillage, gel, transposition,
+  périphérique d'entrée et quick controls étaient perdus, `loadProject()`
+  reconstruisant le modèle depuis le moteur. L'état **intégral** du modèle
+  (même sérialisation que le `.alphaproj`) est désormais embarqué dans
+  l'élément `<STATE>` du `.alpha` et restauré en priorité au chargement ; les
+  attributs XML restent écrits et un `.alpha` antérieur (sans `<STATE>`) se
+  charge toujours par le chemin historique — un ancien projet ré-enregistré est
+  migré en `.alpha` complet.
+- **Pont natif (`native-bridge.js`)** — publication et commit appareillés par
+  identité (déjà corrigés dans cette phase) : `buildProjectState` n'envoie plus
+  de canal fantôme, `nativeIndex` vaut `-1` pour un identifiant inconnu (plus de
+  conversion chiffre→indice), la signature de publication inclut `id` et
+  `height`, et la sélection de l'interface n'est plus écrasée à chaque
+  publication.
+- **Synchronisation de version 0.5.2** — `CMakeLists.txt` (`project VERSION`,
+  `VERSION`/`SOVERSION` de la cible), `installer/ALPHAStudio.iss`
+  (`MyAppVersion`, `MyAppExeName`, sortie `ALPHAStudio-Setup-0.5.2-x64`),
+  `.github/workflows/windows-build.yml` (nom d'artefact et d'installateur),
+  `Engines/ALPHA-Studio/Source/Engine.h` (`alphaStudioVersion`),
+  `Source/Main.cpp` (métadonnées affichées), `UI/AlphaStudio/src/app.js`,
+  `src/body.html`, `src/layout.js` et le livrable régénéré
+  `UI/AlphaStudio/alpha-studio.html`, `UI/AlphaStudio/native-bridge.js`
+  (`appVersion` / `data-alpha-version`), `Integration/README.md`,
+  `THIRD_PARTY_NOTICES.md`, `ARCHITECTURE.md`, `FEATURE_STATUS.md`,
+  `ISSUE_TRACKER.md` et les assertions de version des tests
+  (`tests/repair-0.5.test.js`, `tests/j2-j6-native.test.js`). Les mentions
+  `0.5.1` **historiques** (livraisons précédentes, runs CI passés) sont
+  conservées telles quelles.
+
+### Tests de la vérification indépendante POINT 1 (tous exécutés)
+
+- **Modèle C++ (`tests/alpha-core.test.cpp`) : 12 groupes PASS**, dont le
+  groupe `testPoint1ComplementaryArchitecture` étendu de **12.12** (huit
+  scénarios `replaceState` : réorganisation multi-pistes, document partiel sans
+  `parent`/`outputTrackId`/`busId`, clé présente mais vide, piste absente du
+  document, nouvelle piste sans id, ancien document sans **aucun** id,
+  référence disparue, bus sans id) et de **12.13** (bus : réorganisation,
+  document partiel avec bus conservés, ancien document sans id apparié par nom,
+  clé déclarée vs absente, bus réellement nouveau).
+- **Moteur réel (`tests/engine-behaviour.test.cpp`) : `BEHAVIOUR_OK`**, avec
+  trois nouveaux harnais comportementaux — **T13** `testReplaceStateIdentity`
+  (commit réordonné/partiel/incomplet, nouvelle piste sans id, référence
+  disparue, recâblage **mesuré dans le graphe**, `pump()` audio réel),
+  **T14** `testEngineIdentitySync` (suppression d'une piste **et** d'un bus au
+  milieu, déplacement, réorganisation des bus depuis l'interface : chaque canal
+  garde **ses propres nœuds** `srcId/tapId/faderId`, prises d'enregistrement
+  réelles écrites puis voie du canal supprimé détachée), **T15**
+  `testEngineModelDivergence` (listes moteur/modèle volontairement divergentes,
+  resynchronisation et `.alpha` : les valeurs non portées par le moteur restent
+  sur leur canal) et **T16** `testAlphaPersistence` (aller/retour `.alpha`
+  complet : notes MIDI, automation, FX, disposition, verrou/gel, quick control,
+  départs, dossiers, bus, **instantané rappelé après rechargement**, plus la
+  compatibilité ascendante d'un `.alpha` sans état embarqué et sa migration).
+- **Contre-preuves réellement exécutées** (le code corrigé est nécessaire) :
+  avec `AlphaProjectCore.h` de `HEAD`, T13 échoue **15 fois** puis provoque une
+  **faute de segmentation** (exit 139) ; avec `Engine.h` de `HEAD`, les trois
+  nouveaux harnais échouent **33 fois** (T14 : 11, T15 : 11, T16 : 11, exit 1) ;
+  sans le seul élément `<STATE>` du `.alpha` (le reste du code corrigé), T15/T16
+  échouent **16 fois** ; avec la fusion des bus antérieure, le scénario
+  « document partiel » de 12.13 **avorte** (`Assertion … buses.size () == 4
+  failed`, exit 134) ; avec `native-bridge.js` de `HEAD`, les tests d'interface
+  `p1cx11`/`p1cx12` échouent (`AssertionError`).
+- **Interface/pont (JS) : 83 tests PASS** (10 fichiers) — dont
+  `tests/point1-complementary-ui.test.js` (12 tests, `p1cx11` et `p1cx12`
+  ajoutés pour l'appariement par identité du pont) ; livrable régénéré
+  (`python3 UI/AlphaStudio/build.py`) : **1 253 084 octets**.
+- `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` : **5/5 étapes vertes**.
+- **Aucun test existant supprimé, contourné ni assoupli.** Le test statique
+  `point1g` vérifiait la forme **positionnelle** de l'appariement
+  moteur/modèle (`if (ti < core.state.tracks.size()) ts = …`) et la création des
+  bus « au nombre » : ses assertions ont été **renforcées** vers la forme
+  corrigée (appariement par `coreTrackIndexOf`, `reconcileTracksWithCore` /
+  `reconcileBusesWithCore`, `detachRecordingLanesOf`, `sameInserts`, élément
+  `<STATE>` du `.alpha`) et l'absence des formes anciennes est désormais
+  vérifiée.
+- **Non testé** (inchangé, limites honnêtes) : carte audio et MIDI physiques
+  (W-1/W-3), `.alpha` avec médias et VST3 réels (C3), installateur sur machine
+  utilisateur (W-2), vidéo (V-1), audit visuel navigateur (N-2), interface
+  dans WebView2 réel avec le moteur natif en ligne (N-5).
 
 ### POINT 1 intégral (A–T) — finalisation complète, commits `f3f6bb2`, `94fbfc2`, `5a425f0`
 
