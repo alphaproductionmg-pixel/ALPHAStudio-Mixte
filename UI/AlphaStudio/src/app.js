@@ -380,8 +380,37 @@
     const s2 = Math.floor(sec % 60), f = Math.floor((sec - Math.floor(sec)) * fps);
     return pad(h, 2) + ':' + pad(m, 2) + ':' + pad(s2, 2) + ':' + pad(f, 2);
   }
+  function secondsAtBar(bar) {
+    const target = Math.max(1, Number(bar) || 1);
+    const tempos = (Array.isArray(state.tempoEvents) ? state.tempoEvents : [])
+      .slice().sort((a, b) => Number(a.bars) - Number(b.bars));
+    const signatures = (Array.isArray(state.signatures) ? state.signatures : [])
+      .slice().sort((a, b) => Number(a.bars) - Number(b.bars));
+    const fixed = Math.max(20, Math.min(300, Number(state.tempo) || 120));
+    let cursor = 1, seconds = 0;
+    for (let guard = 0; cursor < target && guard < 10000; guard++) {
+      let next = target;
+      tempos.forEach((e) => { const b = Number(e.bars); if (b > cursor + 1e-9) next = Math.min(next, b); });
+      signatures.forEach((e) => { const b = Number(e.bars); if (b > cursor + 1e-9) next = Math.min(next, b); });
+      let bpm = fixed, numerator = 4, denominator = 4;
+      if (state.tempoMode === 'track') {
+        tempos.forEach((e) => { if (Number(e.bars) <= cursor) bpm = Number(e.bpm) || bpm; });
+      }
+      signatures.forEach((e) => {
+        if (Number(e.bars) <= cursor) {
+          numerator = Number(e.numerator) || 4;
+          denominator = Number(e.denominator) || 4;
+        }
+      });
+      const quarterNotesPerBar = numerator * 4 / denominator;
+      seconds += (next - cursor) * quarterNotesPerBar * 60 / Math.max(20, Math.min(300, bpm));
+      cursor = next;
+    }
+    return seconds;
+  }
+
   function rulerLabel(bar, fmt) {
-    const sec = (bar - 1) * (240 / 120);
+    const sec = secondsAtBar(bar);
     switch (fmt) {
       case 'tc': return fmtTc(sec);
       case 'sec': return sec.toFixed(1).replace('.', ',') + ' s';
@@ -971,7 +1000,7 @@
 
   /* ---------------------------------------------------- AFFICHEURS / INFOS */
   function updateLcd() {
-    const sec = (state.pos - 1) * 2; /* 120 BPM : 1 mesure 4/4 = 2 s */
+    const sec = secondsAtBar(state.pos); /* temps réel calculé depuis tempo + signatures */
     $('#lcdPos').textContent = fmtPos(state.pos);
     $('#lcdTime').textContent = fmtTime(sec);
     $('#lcdTc').textContent = fmtTc(sec);
