@@ -283,7 +283,8 @@ montée de version 0.5.1.
      d'une mesure. Les clics conservent leur enveloppe au-delà des blocs audio.
    - Les signatures ne peuvent être ajoutées qu'au début d'une mesure entière ;
      le moteur accepte les dénominateurs 2, 4, 8 et 16. Les conversions de
-     timecode UI utilisent `secondsAtBar`, donc la carte tempo et la métrique.
+     timecode UI utilisent `secondsAtBar` et la cadence du projet ; les frames
+     sont normalisées sans dépasser le nombre d'images par seconde.
 
 7. **Vérifications transverses**
    - R1 (concurrence sync/commandes) et R2 (alignement index UI↔moteur)
