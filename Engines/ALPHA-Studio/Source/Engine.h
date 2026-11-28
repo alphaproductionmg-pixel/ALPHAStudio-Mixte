@@ -52,15 +52,153 @@ static inline String alphaAudioSuffix (const String& name, const std::string& by
 
 struct Transport
 {
+    static constexpr int maxTempoSegments = 2048;
+    struct TempoSegment
+    {
+        int64 startSamples = 0;
+        double startBars = 1.0, bpm = 120.0;
+        int numerator = 4, denominator = 4;
+    };
+    struct PublishedTempoSegment
+    {
+        std::atomic<int64> startSamples { 0 };
+        std::atomic<double> startBars { 1.0 }, bpm { 120.0 };
+        std::atomic<int> numerator { 4 }, denominator { 4 };
+    };
+    struct TempoMapSnapshot
+    {
+        int count = 0;
+        std::array<TempoSegment, maxTempoSegments> segments {};
+    };
+
     std::atomic<bool> playing { false }, looping { false }, metronome { false };
     std::atomic<int64> pos { 0 }, loopStart { 0 }, loopEnd { 0 };
     std::atomic<double> sampleRate { 44100.0 }, bpm { 120.0 };
-    // Métrique publiée sans verrou au thread audio : début de mesure et
-    // durée d'un temps (noire, croche, etc.) calculés depuis la carte projet.
+    // Métrique publiée sans verrou au thread audio.
     std::atomic<int64> barStartSamples { 0 };
     std::atomic<double> beatSamples { 22050.0 };
     std::atomic<int> beatsPerBar { 4 };
+    // Position musicale exacte, fractionnaire, à la position audio publiée.
     std::atomic<double> currentBar { 1.0 };
+
+    // Carte pré-calculée côté message thread puis publiée par séquence.
+    // Les champs atomiques évitent toute data race pendant une mise à jour.
+    std::array<PublishedTempoSegment, maxTempoSegments> publishedTempoMap {};
+    std::atomic<int> publishedTempoCount { 1 };
+    std::atomic<uint64_t> tempoMapRevision { 0 };
+    // Copie privée du thread audio, rafraîchie au début de chaque callback.
+    TempoMapSnapshot audioTempoMap;
+
+    void publishTempoMap (const std::vector<TempoSegment>& segments)
+    {
+        tempoMapRevision.fetch_add (1, std::memory_order_acq_rel); // impair = écriture
+        const int count = jlimit (1, maxTempoSegments, (int) segments.size());
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& src = segments[(size_t) i];
+            auto& dst = publishedTempoMap[(size_t) i];
+            dst.startSamples.store (src.startSamples, std::memory_order_relaxed);
+            dst.startBars.store (src.startBars, std::memory_order_relaxed);
+            dst.bpm.store (src.bpm, std::memory_order_relaxed);
+            dst.numerator.store (src.numerator, std::memory_order_relaxed);
+            dst.denominator.store (src.denominator, std::memory_order_relaxed);
+        }
+        publishedTempoCount.store (count, std::memory_order_relaxed);
+        tempoMapRevision.fetch_add (1, std::memory_order_release); // pair = stable
+    }
+
+    bool refreshAudioTempoMap()
+    {
+        for (int attempt = 0; attempt < 4; ++attempt)
+        {
+            const auto before = tempoMapRevision.load (std::memory_order_acquire);
+            if (before & 1u) continue;
+            const int count = jlimit (1, maxTempoSegments, publishedTempoCount.load (std::memory_order_relaxed));
+            TempoMapSnapshot next;
+            next.count = count;
+            for (int i = 0; i < count; ++i)
+            {
+                const auto& src = publishedTempoMap[(size_t) i];
+                auto& dst = next.segments[(size_t) i];
+                dst.startSamples = src.startSamples.load (std::memory_order_relaxed);
+                dst.startBars = src.startBars.load (std::memory_order_relaxed);
+                dst.bpm = src.bpm.load (std::memory_order_relaxed);
+                dst.numerator = src.numerator.load (std::memory_order_relaxed);
+                dst.denominator = src.denominator.load (std::memory_order_relaxed);
+            }
+            const auto after = tempoMapRevision.load (std::memory_order_acquire);
+            if (before == after && ! (after & 1u))
+            {
+                audioTempoMap = next;
+                return true;
+            }
+        }
+        return false; // conserver le dernier instantané cohérent
+    }
+
+    int tempoSegmentAtSample (int64 sample, int hint = 0) const noexcept
+    {
+        const int count = audioTempoMap.count;
+        if (count <= 1) return 0;
+        int i = jlimit (0, count - 1, hint);
+        while (i > 0 && audioTempoMap.segments[(size_t) i].startSamples > sample) --i;
+        while (i + 1 < count && audioTempoMap.segments[(size_t) (i + 1)].startSamples <= sample) ++i;
+        return i;
+    }
+
+    int tempoSegmentAtBars (double bars) const noexcept
+    {
+        const int count = audioTempoMap.count;
+        int i = 0;
+        while (i + 1 < count && audioTempoMap.segments[(size_t) (i + 1)].startBars <= bars + 1.0e-10) ++i;
+        return i;
+    }
+
+    double barsAtSample (int64 sample, double rate, int* segmentHint = nullptr) const noexcept
+    {
+        const int i = tempoSegmentAtSample (sample, segmentHint != nullptr ? *segmentHint : 0);
+        if (segmentHint != nullptr) *segmentHint = i;
+        const auto& seg = audioTempoMap.segments[(size_t) i];
+        const double quarterNotes = (double) jmax (1, seg.numerator) * 4.0 / (double) jmax (1, seg.denominator);
+        const double secondsPerBar = quarterNotes * 60.0 / jlimit (20.0, 300.0, seg.bpm);
+        return seg.startBars + (double) (sample - seg.startSamples) / (jmax (8000.0, rate) * secondsPerBar);
+    }
+
+    int64 sampleAtBars (double bars) const noexcept
+    {
+        const auto& seg = audioTempoMap.segments[(size_t) tempoSegmentAtBars (bars)];
+        const double quarterNotes = (double) jmax (1, seg.numerator) * 4.0 / (double) jmax (1, seg.denominator);
+        const double secondsPerBar = quarterNotes * 60.0 / jlimit (20.0, 300.0, seg.bpm);
+        return seg.startSamples + (int64) std::llround ((bars - seg.startBars) * secondsPerBar
+                                                        * jmax (8000.0, sampleRate.load()));
+    }
+
+    int64 beatKeyAtSample (int64 sample, double rate, int* segmentHint = nullptr) const noexcept
+    {
+        const double bars = barsAtSample (sample, rate, segmentHint);
+        const int bar = (int) std::floor (bars + 1.0e-10);
+        const int i = segmentHint != nullptr ? *segmentHint : tempoSegmentAtSample (sample);
+        const int numerator = jmax (1, audioTempoMap.segments[(size_t) i].numerator);
+        const int beat = jlimit (0, numerator - 1,
+                                 (int) std::floor ((bars - bar) * numerator + 1.0e-8));
+        return (int64) bar * 64 + beat;
+    }
+
+    void updateMusicalPosition (int64 sample, double rate) noexcept
+    {
+        if (audioTempoMap.count <= 0) return;
+        int hint = 0;
+        const double bars = barsAtSample (sample, rate, &hint);
+        const auto& seg = audioTempoMap.segments[(size_t) hint];
+        const double bar = std::floor (bars + 1.0e-10);
+        bpm.store (jlimit (20.0, 300.0, seg.bpm), std::memory_order_relaxed);
+        beatsPerBar.store (jmax (1, seg.numerator), std::memory_order_relaxed);
+        const double beatSeconds = 60.0 / jlimit (20.0, 300.0, seg.bpm)
+                                   * 4.0 / (double) jmax (1, seg.denominator);
+        beatSamples.store (jmax (1.0, beatSeconds * rate), std::memory_order_relaxed);
+        currentBar.store (bars, std::memory_order_relaxed);
+        barStartSamples.store (sampleAtBars (bar), std::memory_order_relaxed);
+    }
 };
 
 static constexpr int kPeakBlock = 256;
@@ -488,9 +626,9 @@ public:
         bool autoMute = false;
         if (clock != nullptr && clock->playing.load())
         {
-            const double samplesPerBar = std::max (1.0, clock->beatSamples.load() * std::max (1, clock->beatsPerBar.load()));
-            const double bars = clock->currentBar.load()
-                + (double) (clock->pos.load() - clock->barStartSamples.load()) / samplesPerBar;
+            // currentBar est déjà la position musicale fractionnaire exacte,
+            // calculée depuis le segment tempo actif au début du bloc audio.
+            const double bars = clock->currentBar.load (std::memory_order_relaxed);
             for (int i = 0; i < activeAutomation.count; ++i)
             {
                 const auto& c = activeAutomation.curves[(size_t) i];
@@ -547,24 +685,38 @@ public:
             {
                 if (clock->metronome.load())
                 {
-                    const double spb = jmax (1.0, clock->beatSamples.load());
-                    const int64 barStart = clock->barStartSamples.load();
-                    const int beatsInBar = jmax (1, clock->beatsPerBar.load());
-                    const int64 samplesPerBar = std::max<int64> (1, (int64) std::llround (spb * beatsInBar));
+                    // Détection des temps depuis la carte exacte, y compris
+                    // lorsqu'un tempo change au milieu d'une mesure ou d'un temps.
+                    int previousHint = 0;
+                    int64 previousBeat = clock->beatKeyAtSample (pos - 1, sr, &previousHint);
+                    int segmentHint = clock->tempoSegmentAtSample (pos);
+                    int64 clickStart = std::numeric_limits<int64>::min();
+                    int clickBeat = 0;
                     for (int i = 0; i < n; ++i)
                     {
-                        const int64 a = pos + i;
-                        const int64 rel = a - barStart;
-                        if (rel < 0) continue;
-                        const int64 inBar = rel % samplesPerBar;
-                        const int64 beat = (int64) ((double) inBar / spb);
-                        const double off = (double) inBar - (double) beat * spb;
-                        if (off < 0.03 * sr)
+                        const int64 at = pos + i;
+                        const double musicalBar = clock->barsAtSample (at, sr, &segmentHint);
+                        const int barIndex = (int) std::floor (musicalBar + 1.0e-10);
+                        const int segmentIndex = segmentHint;
+                        const int numerator = jmax (1, clock->audioTempoMap.segments[(size_t) segmentIndex].numerator);
+                        const int beat = jlimit (0, numerator - 1,
+                            (int) std::floor ((musicalBar - barIndex) * numerator + 1.0e-8));
+                        const int64 beatKey = (int64) barIndex * 64 + beat;
+                        if (beatKey != previousBeat)
                         {
+                            clickStart = at;
+                            clickBeat = beat;
+                        }
+                        previousBeat = beatKey;
+                        const int64 offSamples = at - clickStart;
+                        if (clickStart != std::numeric_limits<int64>::min() && offSamples >= 0
+                            && offSamples < (int64) (0.03 * sr))
+                        {
+                            const double off = (double) offSamples;
                             const float env = (float) std::exp (-off / (0.006 * sr));
-                            const float frequency = beat == 0 ? 1600.0f : 1050.0f;
-                            const float s = env * 0.4f * (float) std::sin (MathConstants<double>::twoPi * frequency * off / sr);
-                            b.addSample (0, i, s); b.addSample (1, i, s);
+                            const float frequency = clickBeat == 0 ? 1600.0f : 1050.0f;
+                            const float sample = env * 0.4f * (float) std::sin (MathConstants<double>::twoPi * frequency * off / sr);
+                            b.addSample (0, i, sample); b.addSample (1, i, sample);
                         }
                     }
                 }
@@ -894,6 +1046,7 @@ public:
     {
         if (totalChannels <= 0 || numSamples <= 0 || numSamples > blockSize) return;
         const double blockStart = Time::getMillisecondCounterHiRes();
+        transport.refreshAudioTempoMap();
         workBuffer.clear();
         for (int ch = 0; ch < jmin (totalChannels, numInputChannels); ++ch)
             if (inputChannelData != nullptr && inputChannelData[ch] != nullptr)
@@ -918,6 +1071,7 @@ public:
             for (int ch = 0; ch < totalChannels; ++ch)
                 segmentPointers[(size_t) ch] = workBuffer.getWritePointer (ch) + done;
             AudioBuffer<float> segment (segmentPointers.data(), totalChannels, chunk);
+            transport.updateMusicalPosition (transport.pos.load(), sampleRate);
             midi.clear();
             graph.processBlock (segment, midi);
             done += chunk;
@@ -928,6 +1082,7 @@ public:
             for (int ch = 0; ch < totalChannels; ++ch)
                 segmentPointers[(size_t) ch] = workBuffer.getWritePointer (ch) + done;
             AudioBuffer<float> segment (segmentPointers.data(), totalChannels, remaining);
+            transport.updateMusicalPosition (transport.pos.load(), sampleRate);
             midi.clear();
             graph.processBlock (segment, midi);
         }
@@ -2102,13 +2257,43 @@ public:
         const int numerator = jlimit (1, 64, signature.numerator);
         const int denominator = (signature.denominator > 0 ? signature.denominator : 4);
         const double beatSeconds = 60.0 / safeBpm * 4.0 / (double) denominator;
-        const double bar = std::floor (bars);
+        const double bar = std::floor (bars + 1.0e-10);
         const double barStartSeconds = tempoTrack ? core.state.secondsAtBars (bar)
                                                   : core.state.secondsAtBarsFixedTempo (bar, safeBpm);
         transport.barStartSamples.store ((int64) std::llround (barStartSeconds * rate));
         transport.beatSamples.store (jmax (1.0, beatSeconds * rate));
         transport.beatsPerBar.store (numerator);
-        transport.currentBar.store (bar);
+        transport.currentBar.store (bars);
+
+        // Pré-calcul de tous les segments tempo/métrique côté thread message.
+        // Le callback audio ne lit jamais les vecteurs mutables de ProjectState.
+        std::vector<double> boundaries { 1.0 };
+        if (tempoTrack)
+            for (const auto& event : core.state.tempoEvents)
+                if (std::isfinite (event.bars) && event.bars >= 1.0) boundaries.push_back (event.bars);
+        for (const auto& event : core.state.signatures)
+            if (std::isfinite (event.bars) && event.bars >= 1.0) boundaries.push_back (event.bars);
+        std::sort (boundaries.begin(), boundaries.end());
+        boundaries.erase (std::unique (boundaries.begin(), boundaries.end(),
+            [] (double a, double b) { return std::fabs (a - b) < 1.0e-9; }), boundaries.end());
+        if (boundaries.size() > (size_t) Transport::maxTempoSegments)
+            boundaries.resize ((size_t) Transport::maxTempoSegments);
+        std::vector<Transport::TempoSegment> segments;
+        segments.reserve (boundaries.size());
+        for (const double startBar : boundaries)
+        {
+            const auto sig = core.state.signatureAt (startBar);
+            const double segmentBpm = tempoTrack ? core.state.bpmAt (startBar) : fixedBpm;
+            const double startSeconds = tempoTrack ? core.state.secondsAtBars (startBar)
+                                                   : core.state.secondsAtBarsFixedTempo (startBar, fixedBpm);
+            segments.push_back ({ (int64) std::llround (startSeconds * rate), startBar,
+                                  jlimit (20.0, 300.0, segmentBpm),
+                                  jlimit (1, 64, sig.numerator),
+                                  jmax (1, sig.denominator) });
+        }
+        if (segments.empty())
+            segments.push_back ({ 0, 1.0, safeBpm, numerator, denominator });
+        transport.publishTempoMap (segments);
 
         if (core.state.tempoMode == "track")
         {
@@ -2192,10 +2377,12 @@ public:
         for (auto& t : tracks) if (t->source != nullptr) t->source->dispatch.store (nullptr);
         bool ok = true;
         uint32_t ditherSeed = 0x12345678u;
+        transport.refreshAudioTempoMap();
         while (written < totalOut)
         {
             const int thisOut = (int) std::min<int64> ((int64) outBlock, totalOut - written);
             buffer.clear();
+            transport.updateMusicalPosition (transport.pos.load(), transport.sampleRate.load());
             graph.processBlock (buffer, midi);
             out.clear();
             for (int ch = 0; ch < 2; ++ch)
