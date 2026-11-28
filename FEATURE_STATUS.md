@@ -91,3 +91,19 @@
 | Installateur `ALPHAStudio-Setup-0.5.1-x64.exe` | ⏳ | construit par la CI à chaque push ; installation réelle utilisateur à faire en 0.5.1 |
 | Bootstrapper WebView2 Evergreen | ✅ | test silencieux CI |
 | Mentions tierces (THIRD_PARTY_NOTICES) | ✅ | présentes, SDK Steinberg non redistribué |
+
+
+## Option 7 — tempo et signatures (branche isolée, validation en cours)
+
+| Fonction | État du code | Vérification |
+|---|---|---|
+| Conversion mesure → secondes avec changements de signature | Implémentée | Tests 4/4 → 3/4 → 7/8 ajoutés |
+| Conversion secondes → mesure avec carte de tempo et métrique | Implémentée | Tests aller-retour sur positions fractionnaires ajoutés |
+| Mode FIX : tempo fixe + changements de signature | Implémenté | Tests dédiés ajoutés |
+| Mode TRACK : suivi des événements de tempo à la position réelle | Implémenté | Test moteur du transport ajouté |
+| Métronome : durée du temps et accent selon la métrique | Implémenté dans le moteur | Compilation/test CI en cours |
+| Boucles en mode TRACK/FIX | Recalculées selon la conversion du mode | Compilation/test CI en cours |
+| Affichage de la carte de tempo | Courbe réelle depuis snapshot moteur | Test JS/CI |
+| Édition UI des événements tempo/signature | À vérifier et compléter | Pas encore validée |
+| Tests matériels audio Windows | Non exécutés | Nécessitent la machine utilisateur |
+
