@@ -55,3 +55,12 @@ test('les signatures sont limitées aux positions de mesure entière et aux dén
 test('la ligne de tempo affiche le tempo actif en mode fixe et la carte en mode piste', () => {
   assert.match(app, /const activeTempoEvents = state\.tempoMode === 'track'/);
 });
+
+test('le timecode utilise la conversion réelle tempo/signature', () => {
+  const start = app.indexOf('setTimecode: () =>');
+  const end = app.indexOf('quantize: () =>', start);
+  assert.ok(start >= 0 && end > start);
+  const action = app.slice(start, end);
+  assert.match(action, /secondsAtBar \(bars\)/);
+  assert.doesNotMatch(action, /\(bars - 1\) \* 4 \* 60/);
+});
