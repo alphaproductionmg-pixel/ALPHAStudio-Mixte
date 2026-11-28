@@ -3402,12 +3402,17 @@ private:
         if (! std::isfinite (bpm) || bpm < 20.0 || bpm > 300.0)
         { err = "Tempo invalide : la plage autorisée est 20 à 300 BPM"; return false; }
         for (auto& e : s.tempoEvents)
-            if (std::fabs (e.bars - bars) < 1e-9) { e.bpm = bpm; s.bpm = s.bpmAt (s.positionBars); return true; }
+            if (std::fabs (e.bars - bars) < 1e-9)
+            {
+                e.bpm = bpm;
+                s.bpm = s.tempoMode == "track" ? s.bpmAt (s.positionBars) : s.fixedTempo;
+                return true;
+            }
         if (s.tempoEvents.size() >= 1023)
         { err = "Carte de tempo pleine (1023 événements maximum)"; return false; }
         s.tempoEvents.push_back ({ bars, bpm });
         std::sort (s.tempoEvents.begin(), s.tempoEvents.end(), [] (const TempoEvent& a, const TempoEvent& b) { return a.bars < b.bars; });
-        s.bpm = s.bpmAt (s.positionBars);
+        s.bpm = s.tempoMode == "track" ? s.bpmAt (s.positionBars) : s.fixedTempo;
         return true;
     }
     static bool removeTempoEvent (ProjectState& s, const JsonValue& p, std::string& err)
@@ -3419,7 +3424,7 @@ private:
             if (std::fabs (s.tempoEvents[i].bars - bars) < 1e-9)
             {
                 s.tempoEvents.erase (s.tempoEvents.begin() + static_cast<long> (i));
-                s.bpm = s.bpmAt (s.positionBars);
+                s.bpm = s.tempoMode == "track" ? s.bpmAt (s.positionBars) : s.fixedTempo;
                 return true;
             }
         err = "Aucun événement de tempo à cette mesure";
