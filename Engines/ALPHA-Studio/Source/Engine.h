@@ -1947,8 +1947,7 @@ public:
         if (armed.empty()) return TR ("Aucune piste enregistrable");
 
         const double bpm = transport.bpm.load(), rate = sr();
-        const double spb = alphaSamplesPerBar (bpm, rate);
-        /* cycle 2 (demande 6) — Punch In/Out RÉELS et indépendants : le point
+                /* cycle 2 (demande 6) — Punch In/Out RÉELS et indépendants : le point
            d'entrée n'est armé que si « Punch In » est activé, la sortie auto
            que si « Punch Out » l'est. Un projet ancien qui n'a que
            punchEnabled (les deux drapeaux absents) arme les deux, comme avant. */
@@ -1956,9 +1955,11 @@ public:
         const bool punchIn = core.state.punchInEnabled || legacyPunch;
         const bool punchOut = core.state.punchOutEnabled || legacyPunch;
         const bool punch = punchIn || punchOut;
-        const int64 gateStart = punchIn ? alphaBarsToSamples (core.state.punchInBars, bpm, rate) : transport.pos.load();
-        const int64 gateEnd = punchOut ? alphaBarsToSamples (core.state.punchOutBars, bpm, rate) : std::numeric_limits<int64>::max() / 4;
-        const int64 precountSamples = (int64) (core.state.precountBars * spb);
+        const int64 gateStart = punchIn ? projectBarsToSamples (core.state.punchInBars) : transport.pos.load();
+        const int64 gateEnd = punchOut ? projectBarsToSamples (core.state.punchOutBars) : std::numeric_limits<int64>::max() / 4;
+        const double gateStartBars = punchIn ? core.state.punchInBars : projectSamplesToBars (gateStart);
+        const double precountStartBars = std::max (1.0, gateStartBars - std::max (0.0, core.state.precountBars));
+        const int64 precountSamples = std::max<int64> (0, gateStart - projectBarsToSamples (precountStartBars));
         const int64 startPos = std::max<int64> (0, gateStart - precountSamples);
         recLatencySamples = (int64) (core.state.latencyMs * rate / 1000.0);
 
@@ -2033,8 +2034,8 @@ public:
                 auto& cl = lane.track->source->clips.back();
                 cl.name = TR ("Prise ") + String ((int) lane.track->source->clips.size());
                 const int recTi = (int) (std::find_if (tracks.begin(), tracks.end(), [&lane] (const std::unique_ptr<Track>& t) { return t.get() == lane.track; }) - tracks.begin());
-                const double takeStartBars = alphaSamplesToBars (cl.start, bpm, rate);
-                const double takeLenBars = alphaSamplesToBarLength (cl.len, bpm, rate);
+                const double takeStartBars = projectSamplesToBars (cl.start);
+                const double takeLenBars = projectSamplesToBarLength (cl.start, cl.len);
                 /* cycle 2 (demande 6) — RecMode réel : « Remplacer » supprime
                    les événements déjà présents sous la prise avant de
                    l'ajouter ; « Conserver » et « Prises » empilent la prise
@@ -2314,9 +2315,9 @@ public:
                 c.id = alphaString (cc.id);
                 c.name = alphaString (cc.name);
                 c.media = cc.media;
-                c.start = alphaBarsToSamples (cc.startBars, bpm, rate);
-                c.offset = alphaBarLengthToSamples (cc.offsetBars, bpm, rate);
-                c.len = alphaBarLengthToSamples (cc.lenBars, bpm, rate);
+                c.start = projectBarsToSamples (cc.startBars);
+                c.offset = projectBarLengthToSamples (cc.startBars, cc.offsetBars);
+                c.len = projectBarLengthToSamples (cc.startBars, cc.lenBars);
                 c.len = std::min (c.len, (int64) std::max<int64> ((int64) 0, (int64) c.data->getNumSamples() - c.offset));
                 c.loop = cc.loop;
                 if (c.len > 0) source->clips.push_back (c);
@@ -2336,8 +2337,8 @@ public:
         s.masterDb = masterDb;
         s.looping = transport.looping.load();
         s.metronome = transport.metronome.load();
-        s.loopStartBars = alphaSamplesToBars (transport.loopStart.load(), bpm, rate);
-        s.loopEndBars = alphaSamplesToBars (transport.loopEnd.load(), bpm, rate);
+        s.loopStartBars = projectSamplesToBars (transport.loopStart.load());
+        s.loopEndBars = projectSamplesToBars (transport.loopEnd.load());
         for (size_t ti = 0; ti < tracks.size(); ++ti)
         {
             auto* t = tracks[ti].get();
@@ -2401,9 +2402,9 @@ public:
                 ac.id = c.id.toStdString();
                 ac.name = c.name.toStdString();
                 ac.media = c.media.toStdString();
-                ac.startBars = alphaSamplesToBars (c.start, bpm, rate);
-                ac.lenBars = alphaSamplesToBarLength (c.len, bpm, rate);
-                ac.offsetBars = alphaSamplesToBarLength (c.offset, bpm, rate);
+                ac.startBars = projectSamplesToBars (c.start);
+                ac.lenBars = projectSamplesToBarLength (c.start, c.len);
+                ac.offsetBars = projectSamplesToBarLength (c.start, c.offset);
                 ac.loop = c.loop;
                 ts.clips.push_back (ac);
             }
@@ -2533,7 +2534,7 @@ public:
         addClip["name"] = alpha::JsonValue (f.getFileNameWithoutExtension().toStdString());
         addClip["media"] = alpha::JsonValue (relativeMedia (f, effectiveRoot()).toStdString());
         addClip["startBars"] = alpha::JsonValue (jmax (1.0, startBars));
-        addClip["lenBars"] = alpha::JsonValue (alphaSamplesToBarLength (probe.len, core.state.bpm, sr()));
+        addClip["lenBars"] = alpha::JsonValue (projectSamplesToBarLength (projectBarsToSamples (startBars), probe.len));
         if (! core.command ("addClip", addClip)) return alphaString (core.lastError);
         applyCoreState (true);
         markDirty();
@@ -3732,7 +3733,7 @@ public:
             {
                 const double fps = jlimit (1.0, 100.0, core.state.info.timecodeFps);
                 const double bars = alpha::jNumber (p, "bars", core.state.positionBars);
-                const double seconds = (double) alphaBarsToSamples (bars, core.state.bpm, sr()) / jmax (8000.0, sr());
+                const double seconds = projectSecondsAtBars (bars);
                 const int64 frames = (int64) std::llround (seconds * fps);
                 hh = (int) (frames / (int64) (fps * 3600.0));
                 mm = (int) ((frames / (int64) (fps * 60.0)) % 60);
@@ -4219,7 +4220,7 @@ public:
         if (c.data == nullptr || c.data->getNumSamples() == 0) return TR ("Aucun échantillon chargé");
         const double rate = jmax (8000.0, sr()), bpm = transport.bpm.load();
         const int newLen = (int) jlimit<int64> (16, 40000000,
-                            alphaBarLengthToSamples (targetBars, bpm, rate));
+                            projectBarLengthToSamples (projectSamplesToBars (c.start), targetBars));
         const int oldLen = c.data->getNumSamples();
         if (newLen == oldLen) return {};
         const int chans = c.data->getNumChannels();
@@ -4338,8 +4339,8 @@ public:
                     alpha::JsonValue r (alpha::JsonValue::Type::Object);
                     r["startSeconds"] = alpha::JsonValue ((double) silentStart / rate);
                     r["endSeconds"] = alpha::JsonValue ((double) (silentStart + silentLen) / rate);
-                    r["startBars"] = alpha::JsonValue (alphaSamplesToBars (c.start + (int64) silentStart, bpm, rate));
-                    r["endBars"] = alpha::JsonValue (alphaSamplesToBars (c.start + (int64) (silentStart + silentLen), bpm, rate));
+                    r["startBars"] = alpha::JsonValue (projectSamplesToBars (c.start + (int64) silentStart));
+                    r["endBars"] = alpha::JsonValue (projectSamplesToBars (c.start + (int64) (silentStart + silentLen)));
                     regions.array.push_back (r);
                 }
                 if (openLen >= minOpen) { silentStart = -1; silentLen = 0; }
@@ -5270,7 +5271,7 @@ public:
     String storeWorkspaceReal (const alpha::JsonValue& p)
     {
         alpha::JsonValue q = p;
-        q["positionBars"] = alpha::JsonValue (alphaSamplesToBars (transport.pos.load(), transport.bpm.load(), sr()));
+        q["positionBars"] = alpha::JsonValue (projectSamplesToBars (transport.pos.load()));
         if (! core.command ("storeWorkspace", q)) { lastStatus = alphaString (core.lastError); return lastStatus; }
         lastStatus = TR ("Espace de travail mémorisé : ") + alphaString (alpha::jString (q, "name"));
         if (onChanged) onChanged();
@@ -5288,7 +5289,7 @@ public:
         if (w == nullptr && index >= 0 && index < (int) core.state.workspaces.size())
             w = &core.state.workspaces[(size_t) index];
         if (w != nullptr)
-            seek (alphaBarsToSamples (w->positionBars, transport.bpm.load(), sr()));
+            seek (projectBarsToSamples (w->positionBars));
         lastStatus = TR ("Espace de travail rappelé : ") + alphaString (core.state.recalledWorkspace);
         if (onChanged) onChanged();
         return {};
@@ -5615,7 +5616,7 @@ public:
             else { const auto e = startRecording (nullptr); if (e.isNotEmpty()) { lastStatus = e; return e; } }
             return {};
         }
-        if (cmd == "seek") { seek (alphaBarsToSamples (alpha::jNumber (p, "bars", 1.0), transport.bpm.load(), sr())); return {}; }
+        if (cmd == "seek") { seek (projectBarsToSamples (alpha::jNumber (p, "bars", 1.0))); return {}; }
         if (cmd == "tempo") return dispatchCore ("setTempo", p, false);
         if (cmd == "newProject") { newProject(); return {}; }
         if (cmd == "loadDemo") { loadDemo(); return {}; }
@@ -5665,7 +5666,7 @@ public:
                                            [] (const alpha::AutomationCurve& c) { return c.param == "Volume"; });
                     }
                     const double db = alpha::jNumber (q, "value", core.state.tracks[(size_t) ti].volumeDb);
-                    const double bars = alphaSamplesToBars (transport.pos.load(), transport.bpm.load(), sr());
+                    const double bars = projectSamplesToBars (transport.pos.load());
                     const alpha::AutomationPoint pt { bars, std::pow (10.0, jlimit (-60.0, 12.0, db) / 20.0) };
                     auto& pts = it->points;
                     bool replaced = false;
@@ -6380,7 +6381,7 @@ public:
     std::string stateJson()
     {
         auto j = core.apiState();
-        j["positionBars"] = alpha::JsonValue (alphaSamplesToBars (transport.pos.load(), transport.bpm.load(), sr()));
+        j["positionBars"] = alpha::JsonValue (projectSamplesToBars (transport.pos.load()));
         j["playing"] = alpha::JsonValue (transport.playing.load());
         j["recording"] = alpha::JsonValue (isRecording());
         j["looping"] = alpha::JsonValue (transport.looping.load());
