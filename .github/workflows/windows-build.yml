@@ -124,7 +124,7 @@ jobs:
           Copy-Item 'installer/THIRD_PARTY_NOTICES.md' $stage -Force
           if (-not (Test-Path (Join-Path $stage 'ALPHA Studio.exe'))) { throw 'EXE absent du payload' }
           if (-not (Test-Path (Join-Path $stage 'UI/AlphaStudio/alpha-studio.html'))) { throw 'Interface absente du payload' }
-      - name: Construire l'installateur Inno Setup 0.5.1
+      - name: Construire l'installateur Inno Setup 0.5.2
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -142,8 +142,8 @@ jobs:
           if (-not $iscc) { throw 'ISCC.exe introuvable après installation Inno Setup' }
           & $iscc 'installer/ALPHAStudio.iss' /Q
           if ($LASTEXITCODE -ne 0) { throw "ISCC a échoué avec le code $LASTEXITCODE" }
-          $setup = Join-Path $PWD 'installer/ALPHAStudio-Setup-0.5.1-x64.exe'
-          if (-not (Test-Path $setup)) { throw 'Installateur ALPHAStudio-Setup-0.5.1-x64.exe absent' }
+          $setup = Join-Path $PWD 'installer/ALPHAStudio-Setup-0.5.2-x64.exe'
+          if (-not (Test-Path $setup)) { throw 'Installateur ALPHAStudio-Setup-0.5.2-x64.exe absent' }
           Write-Host "Installateur : $setup ($((Get-Item $setup).Length) octets)"
       - name: Publier l'exécutable et l'interface
         uses: actions/upload-artifact@v4
@@ -154,17 +154,17 @@ jobs:
             build/**/Release/*.dll
             build/**/Release/UI/AlphaStudio/**
           if-no-files-found: warn
-      - name: Publier l'installateur Windows 0.5.1
+      - name: Publier l'installateur Windows 0.5.2
         uses: actions/upload-artifact@v4
         with:
-          name: ALPHAStudio-Setup-0.5.1-x64
-          path: installer/ALPHAStudio-Setup-0.5.1-x64.exe
+          name: ALPHAStudio-Setup-0.5.2-x64
+          path: installer/ALPHAStudio-Setup-0.5.2-x64.exe
           if-no-files-found: error
       - name: Test silencieux installation / désinstallation
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $setup = (Resolve-Path 'installer/ALPHAStudio-Setup-0.5.1-x64.exe').Path
+          $setup = (Resolve-Path 'installer/ALPHAStudio-Setup-0.5.2-x64.exe').Path
           $install = Join-Path $env:RUNNER_TEMP 'ALPHAStudio-SilentTest'
           $log = Join-Path $env:RUNNER_TEMP 'alpha-install.log'
           Remove-Item -Recurse -Force $install -ErrorAction SilentlyContinue
