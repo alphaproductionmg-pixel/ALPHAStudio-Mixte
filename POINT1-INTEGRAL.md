@@ -345,6 +345,7 @@ Commits (branche `arena/42ddc677-alphastudio-mixte`, tous poussés) :
 | `1d4a68f` | pont + UI + tests JS + docs (volet 5 : hiérarchie appliquée à l'affichage, bus par identité stable, commandes vérifiées) |
 | `54fe310` | représentation fidèle des 12 types (volet 4) + test p1cx9 + docs |
 | `8fa6dc3` | création des canaux fidèle au type choisi (volets 4 et 5) + test p1cx10 + docs |
+| `65125d5` | traçabilité CI (volet 8) : `TEST_REPORT.md` §3.7 et §7.6 — documentation seule |
 
 Runs CI (tous **success**, détails en `TEST_REPORT.md` §3.6 et §3.7) :
 **46179360294** / **46179360295** (`1d4a68f`), **46179901343** /
@@ -354,3 +355,69 @@ le moteur et l'hôte en **MSVC Release** (ASIO SDK 2.3.4, WebView2) et produit
 l'installateur Inno Setup avec installation/désinstallation silencieuses ; le
 job « Tests internes » rejoue `tests/run.sh` avec JUCE 8.0.4 réel (12 groupes
 C++, 81 tests JS, syntaxe `-Werror`).
+
+Le commit `65125d5` ne modifie que `TEST_REPORT.md` et `POINT1-INTEGRAL.md` :
+il ne déclenche donc **aucun** run CI — les deux workflows sont filtrés par
+chemins (`Source/**`, `Engines/ALPHA-Studio/Source/**`, `UI/AlphaStudio/**`,
+`tests/**`, `installer/**`, `docs/**`, workflows) et les fichiers Markdown de
+la racine n'y figurent pas. Ce n'est pas une régression : le dernier commit de
+code, `8fa6dc3`, est vert sur les deux workflows.
+
+## 8. RAPPORT FINAL — corrections complémentaires du POINT 1 (volet 8)
+
+### 8.1 Ce qui a été fait
+
+Dix défauts réels ont été constatés, corrigés et **couverts par un test
+exécuté**, sur les quatre couches :
+
+| # | Couche | Défaut réel | Correction | Preuve |
+|---|---|---|---|---|
+| a | modèle | un dossier pouvait devenir son propre descendant (`parent` écrit sans contrôle) | `canParent` vérifié avant toute écriture de `parent` (`addTrack`, `setTrackParent`, `moveTrack`, `replaceState`) | 12.1, 12.6, T12 |
+| b | modèle | un ancien projet cyclique était « réparé » en silence | `repairParentHierarchy` détache réellement le cycle et **publie** `structureNotes` | 12.2, T12 |
+| c | modèle | `addTrack` acceptait n'importe quel type et n'importe quel parent | type parmi les 12 validés, parent existant et capable d'accueillir | 12.6, T12 |
+| d | modèle | `setChannelType` ne changeait rien de structurel | conséquences réelles (voies, routage, capacités de dossier) | 12.6 |
+| e | modèle | instantanés appariés **par indice** | appariement **par identifiant** + `remapTrackReferences` | 12.8 |
+| f | modèle | `replaceState` écrasait `parent`/`outputTrackId`/`bus` | fusion par identifiant, champs structurels conservés | 12.9, p1cx9 |
+| g | modèle/moteur | bus repérés **par indice**, pas d'`addBus`/`removeBus`, `.alpha` sans bus | `BusState.id`, `TrackState.busId`, `SendState.busId`, `addBus`/`removeBus`, `BUS`/`SEND` dans `.alpha` | 12.4, 12.10, 12.11, T12 |
+| h | UI/pont | interface non câblée sur la structure réelle (`parent`/`kids`/`open` non publiés, signature incomplète, `structureIssues` non exposé, bus par nom, duplication/suppression locales, piste invisible si son dossier disparaissait) | publication complète, `openByFolder`, bus par **identité**, commandes **vérifiées**, appartenance invalide → racine | p1cx1→p1cx8, T12 |
+| h′ | pont | **représentation non fidèle** : toutes les lignes natives à 64 px (hauteur du projet ignorée, voies de timeline non fines) | `LANE_HEIGHTS` par type (dossier/marqueurs/tempo 26, règle 22, arrangeur 30) + hauteur réellement mémorisée pour les canaux à événements | p1cx1, p1cx9 |
+| i | UI | **type de canal perdu à la création** : les entrées de menu « Audio/MIDI/Instrument/Dossier/Groupe » appelaient `addTrack` **sans argument** (toutes créaient une piste audio) et « FX » ouvrait le navigateur de greffons sans créer de canal ; « Ajouter un canal FX » Mono/Stéréo/Surround transmettait un format **ignoré** | menu proposant les **12 types** avec transmission réelle de chacun ; `addFxChannel` crée réellement le canal FX stéréo (`channelType: 'fx'`, envoi vérifié) et annonce **non implémenté** pour mono/surround sans rien créer ; repli Web annoncé comme ligne locale | p1cx10 |
+
+### 8.2 Les 12 types — vérifiés individuellement
+
+`audio`, `instrument`, `midi`, `group`, `fx`, `folder`, `sampler`, `marker`,
+`tempo`, `video`, `arrange`, `ruler` (+ `automation` comme voie d'automation) :
+création (12.6, p1cx10), identité et unicité des identifiants (12.4, p1cx1,
+p1cx9), propriétés (12.6, p1cx9), comportement structurel — capacités de
+dossier, cycles refusés, suppression avec nettoyage des références (12.1, 12.3,
+12.5, T12), **représentation** par type (p1cx9), save/reload `.alpha` (12.10,
+T12), compatibilité dossiers/groupes/bus (12.7, 12.11, p1cx5, p1cx7) et
+conversion de type (12.6, `setChannelType` avec conséquences structurelles).
+
+### 8.3 Résultats finaux (toutes commandes réellement exécutées)
+
+| Vérification | Commande | Résultat |
+|---|---|---|
+| Modèle C++17 | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS** |
+| Moteur réel (JUCE 8.0.4 pompé) | harnais `tests/engine-behaviour.test.cpp` lié aux objets JUCE réels | **« T12 architecture pistes/dossiers/bus (moteur réel) : PASS »** puis **BEHAVIOUR_OK** (T1–T12) |
+| Tests JS | `node --test tests/*.test.js` | **81 tests, 81 pass, 0 fail** (dont 10 nouveaux `point1-complementary-ui`) |
+| Suite complète | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` | **5/5 étapes vertes** |
+| Livrable | `python3 UI/AlphaStudio/build.py` | **1 248 814 octets** |
+| Syntaxe JUCE `-Werror` | `tests/juce-syntax.sh` | OK (g++ ; MSVC réel = CI) |
+| Propreté | `git diff --check` | propre |
+| CI Windows (MSVC Release, ASIO SDK 2.3.4, WebView2, Inno Setup) | run **46180355060** sur `8fa6dc3` | **success** — les deux jobs verts |
+| CI J1 | run **46180355098** sur `8fa6dc3` | **success** (33 s) |
+
+### 8.4 Ce qui reste ouvert (honnête, inchangé)
+
+- **C3 / W-3** : aucun son n'a été mesuré sur carte audio matérielle, aucun
+  greffon VST3 réel chargé — la CI compile et installe, elle ne joue pas.
+- **W-1 / W-2** : installation sur une machine utilisateur non exécutée
+  (seulement installation/désinstallation silencieuses sur le runner).
+- **N-2 / N-3 / N-4 / N-5** : limites déjà documentées (dont N-5, canaux FX
+  mono/surround **non implémentés** — désormais annoncés comme tels au lieu
+  d'être perdus en silence).
+- **V-1** : piste vidéo publiée et verrouillée, pas de décodage vidéo réel.
+- **D9** : latence des inserts jamais implémentée.
+
+Le point 2 n'a **pas** été commencé.
