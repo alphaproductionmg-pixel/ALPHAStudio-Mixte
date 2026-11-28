@@ -18,19 +18,29 @@ est listé explicitement en section 4.
 | Étape | Commande réelle | Résultat |
 |---|---|---|
 | Syntaxe JS | `node --check` sur audio-core.js, audio.js, native-bridge.js, src/*.js, tous les tests | OK |
-| Tests JS | `node --test tests/j1-core.test.js tests/j1-runtime.test.js tests/j1-static.test.js tests/j2-j6-native.test.js tests/cycle2-native.test.js tests/repair-0.5.test.js tests/verified-results.test.js tests/disponibilite.test.js` | **64 tests, 64 pass, 0 fail** |
-| Noyau C++ | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **10 groupes PASS** — « OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 (C4/C6/C8/transport) : 10 groupes de tests PASS. » |
+| Tests JS | `node --test tests/j1-core.test.js tests/j1-runtime.test.js tests/j1-static.test.js tests/j2-j6-native.test.js tests/cycle2-native.test.js tests/point1-native.test.js tests/repair-0.5.test.js tests/verified-results.test.js tests/disponibilite.test.js` | **71 tests, 71 pass, 0 fail** |
+| Noyau C++ | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **11 groupes PASS** — « OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 + point 1 (pistes/canaux) : 11 groupes de tests PASS. » |
 | Syntaxe JUCE 8 | `tests/juce-syntax.sh` avec modules JUCE 8.0.4 réels, `-Werror` (Engine.h, Source/Main.cpp hôte WebView2, application de référence) | OK — **ce n'est pas une compilation MSVC** |
 | Livrable | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 206 702 octets** |
 | Hygiène | `git diff --check` | propre |
 
-### Détail des 64 tests JS (par fichier)
+### Détail des 71 tests JS (par fichier)
 
 - `j1-core` / `j1-runtime` / `j1-static` : moteur Web Audio J1 (contrat,
   runtime, preuves statiques).
 - `j2-j6-native` (10 tests) : pont natif simulé — projet, historique,
   édition, punch/automation/EQ/dynamique/LUFS, modèle MIDI, préférences,
   Control Room, vidéo verrouillée, installateur/ASIO/fenêtre native.
+- `point1-native` (**7 nouveaux tests, POINT 1**) : identité réelle des
+  canaux publiée à l'UI (types exacts, ids uniques, mono/phase/routage/
+  départs avec cible) ; id unique de bout en bout (clips et commits
+  `replaceState`) ; clamp dynamique des bus (6 bus, indice 5 conservé) ;
+  commandes réelles de canal (setChannelType/setTrackRouting/setSend/
+  addSend/removeSend/setBusRouting) ; création de piste native avec
+  `channelType` ; preuves statiques de l'architecture moteur (modes de
+  rendu, SendProcessor, groupes avec détection de cycle, bus dynamiques,
+  inserts de bus, mono/phase réels, XML .alpha étendu, CC 11/1 sur les
+  départs) et de la synchronisation non destructive.
 - `cycle2-native` (**8 nouveaux tests, cycle 2**) :
   - c2a — `A.state.tempo` suit `bpmAt` à la position courante ; `bpm` jamais
     renvoyé au moteur dans `replaceState`.
@@ -58,7 +68,7 @@ est listé explicitement en section 4.
   été remplacée par la vérification de l'implémentation **réelle**
   (`nativeChecked('setTrackTempo'`, `Engine::tempoTick`).
 
-### Détail des 10 groupes C++
+### Détail des 11 groupes C++
 
 1. j2a — JSON/`.alphaproj` round-trip.
 2. j2b — historique illimité, undo/redo/jump.
@@ -79,6 +89,12 @@ est listé explicitement en section 4.
     + grille valide/RecMode valide ; punch In/Out indépendants, legacy
     punchEnabled arme les deux), persistance des nouveaux champs et fusion
     C1 (clés absentes conservées, clé présente = intention réelle).
+11. **point 1 (nouveau)** — pistes/canaux : ids uniques après
+    suppressions + duplications (newTrackId), types réels conservés,
+    mono/phase par canal, départs pré/post-fader avec cible FX/Groupe
+    validée (propre piste et cible non-FX refusées, chemin field/value ET
+    chemin direct), clamp dynamique des bus, persistance `.alphaproj` et
+    fusion `replaceState` des nouveaux champs.
 
 ## 3. Résultats — CI GitHub Actions (push `9e295fe`, cycle 2)
 
@@ -113,6 +129,11 @@ Le présent complément (section 3.1) est poussé après vérification de ces ru
 - **Audit visuel intégral des 59 fenêtres dans un vrai Chromium**
   (`pageerror`) : jamais effectué.
 - **Vidéo** : verrouillée avant test Windows utilisateur confirmé.
+- **Rendu sonore réel de l'architecture POINT 1** (modes de rendu par type
+  de canal, sommation Groupe/FX, départs SendProcessor, sorties MIDI
+  physiques, bus dynamiques) : code réel, compilation JUCE 8 `-Werror` et
+  tests harnais/statiques verts, mais **aucun son produit ni vérifié sur
+  carte audio** — même limite matérielle que l'audio moteur (W-1/W-3).
 
 ## 5. Reproduction
 

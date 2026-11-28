@@ -14,6 +14,66 @@ une machine Windows réelle avec médias et plugins VST3).
 
 ---
 
+## Non publié — après 0.5.1 (POINT 1 : architecture réelle des pistes et canaux)
+
+Phase de correction POINT 1 (commits `ed7d378`, `9f7ba7f` et docs) : les six
+anomalies vérifiées dans le code sont corrigées **de bout en bout**
+(modèle C++ → moteur JUCE → pont natif → UI), sans simulation.
+
+### Corrections
+
+- **Types de canaux différenciés dans le moteur** : `TrackSource` à modes de
+  rendu réels (audio = clips seuls ; instrument = clips + notes MIDI vers les
+  greffons instruments insérés via connexion MIDI réelle du graphe, synthé
+  intégré seulement en repli ; MIDI = aucun audio, envoi réel au
+  périphérique physique sur le canal choisi ; Groupe/FX = source
+  silencieuse, clips non décodés). `setChannelType` est structurel :
+  convertir un canal retire réellement ses clips du moteur.
+- **Vraie architecture Group/FX** : bus dynamiques (`createBus`/`removeBus`,
+  plus de limite à 4), un nœud `SendProcessor` dédié par départ (niveau dB
+  réel, activé/coupé, prise pré-fader après inserts ou post-fader), inserts
+  de bus réels, plafond d'inserts moteur aligné sur le modèle (8), faux
+  départ `volDb + sendDb` supprimé du fader, solo/mono de bus réels, sortie
+  physique individuelle par bus, CC MIDI 11/1 recâblés sur les départs
+  réels, export hors ligne sans arrosage MIDI physique.
+- **Routage démontré et réel** : piste → inserts → fader → destination
+  résolue par nom (Groupe avec sommation et détection de cycle, Bus, sinon
+  master) ; départs vers canaux FX/Groupe avec cible validée par le modèle ;
+  bus → inserts → fader → sortie physique ou master ; entrée
+  d'enregistrement = paire physique de la piste armée.
+- **Identité préservée dans le pont natif** : les 11 types de canaux
+  (audio/instrument/midi/group/fx/marker/folder/video/tempo/arrange/ruler)
+  sont publiés et renvoyés tels quels (plus de réduction à audio/midi) ;
+  `trackRows` aligné sur les canaux publiés ; résolution des indices par
+  position réelle (le chiffre d'un id `native_N` n'est plus jamais pris pour
+  un indice) ; mono/phase/destination/canaux MIDI/entrée/départs transitent
+  sans perte.
+- **Ids uniques** : `newTrackId()` partagé addTrack/duplicateTrack, clips
+  dupliqués suffixés, id conservé moteur → pont → commits → modèle
+  (`syncCoreFromEngine` non destructif) et dans le format `.alpha`
+  (id/type/mono/phase/out/midich/inch + éléments SEND).
+- **Synchronisation réelle quand les propriétés/types changent** :
+  `applyCoreState` applique type/mono/phase/routage/sends et suit le nombre
+  de bus du modèle ; UI : `addTrack` crée le canal natif avec son
+  `channelType`, menus Type/Destination/Entrée réels (confirmation moteur),
+  bascules Phase Ø et Mono écrites dans le projet, départs lus de l'état
+  réel avec leur cible.
+
+### Tests
+
+- Noyau C++ : **11 groupes PASS** (nouveau groupe « point 1 » : ids uniques,
+  types, mono/phase, départs avec cible validée, clamp dynamique des bus,
+  persistance et fusion).
+- JS : **71 tests PASS** dont nouveau `tests/point1-native.test.js` (7
+  tests : identité publiée, id unique de bout en bout, clamp dynamique,
+  commandes réelles de canal, création native avec type, preuves statiques
+  moteur et synchronisation).
+- Compilation JUCE 8 `-Werror` (Engine.h, hôte WebView2, application de
+  référence) : OK. `python3 UI/AlphaStudio/build.py` : livrable régénéré.
+- **Non testé** : rendu sonore réel de l'architecture (aucune carte audio en
+  sandbox) — suivi dans ISSUE_TRACKER (W-3), à valider sur Windows avec
+  médias et VST3, comme le chargement `.alpha` (C3).
+
 ## 0.5.1 — 19 novembre 2026 (cycle 2 : synchronisation UI↔moteur et transport réel)
 
 Version livrée sur la branche `arena/42ddc677-alphastudio-mixte`,

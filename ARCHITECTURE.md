@@ -63,6 +63,40 @@ confirmation réelle — jamais de succès simulé.
    - transport réel appliqué à la barre et aux fenêtres (demande 6) ;
    - `commandResult` notifie les `sendChecked` en attente (C10).
 
+### 2.1bis Graphe audio réel (POINT 1)
+
+Chaîne de signal différenciée par type de canal, reconstruite par
+`rebuildConnections()` à chaque changement structurel :
+
+1. **Source de piste** (`TrackSource`, produit aussi du MIDI) selon le
+   `channelType` du modèle : `audio` = clips seuls ; `instrument` = clips +
+   notes MIDI ajoutées au buffer (transmises par connexion MIDI réelle du
+   graphe, `midiChannelIndex`, aux greffons instruments insérés qui
+   `acceptsMidi()` ; synthétiseur intégré uniquement en repli, sans insert
+   instrument) ; `midi` = aucun audio, notes envoyées au périphérique MIDI
+   physique (`MidiOutput`, canal MIDI de la piste) ; `group`/`fx` = source
+   silencieuse, clips non décodés. L'inversion de phase est appliquée
+   pré-inserts ; l'entrée d'enregistrement suit la paire physique de la
+   piste armée.
+2. **Inserts VST3** (max 8, cohérent modèle/moteur) chaînés après la source.
+3. **Fader du canal** (`FaderProcessor` : gain = volumeDb seul — plus de
+   faux départ `sendDb` —, pan cos/sin, EQ 4 bandes + dynamique,
+   automation, somme **mono réelle** par canal, mute/solo/écoute).
+4. **Départs auxiliaires** : un nœud `SendProcessor` par départ du modèle
+   (gain dB réel, activé/coupé), pris **pré-fader** (après inserts) ou
+   **post-fader**, vers sa cible réelle : canal FX/Groupe (`targetTrack`,
+   validé par le modèle) ou bus.
+5. **Canaux sommants** : un Groupe reçoit la sortie des pistes dont la
+   destination porte son nom (cycle détecté et ignoré — retombe sur le bus) ;
+   un canal FX ne reçoit que les départs qui le ciblent ; leur propre sortie
+   suit ensuite leur destination (autre Groupe, Bus…).
+6. **Bus dynamiques** (`createBus`/`removeBus` : le nombre de bus suit le
+   modèle) : inserts de bus réels avant fader, solo/mono de bus, sortie
+   physique individuelle (paire `outputChannel`) si le périphérique l'expose,
+   sinon somme vers le master.
+7. **Master → Control Room → sortie** ; enregistreur sur l'entrée physique ;
+   export hors ligne = le même graphe (MIDI physique coupé pendant le rendu).
+
 ### 2.2 UI → Moteur (commandes vérifiées)
 
 1. Toute commande modifiant le projet ou le moteur passe par

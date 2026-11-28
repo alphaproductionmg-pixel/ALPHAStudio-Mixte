@@ -37,6 +37,8 @@
 | Tempo : setTempo/setFixedTempo (20–400)/setTempoMode/add/removeTempoEvent (C8) | ✅ | groupe C++ cycle 2 + test JS c2a |
 | Signatures : addSignature, signatureAt | ✅ | groupe C++ cycle 2 |
 | Transport persisté : autoRead/Write/KeepVisible/AutoQ(+grille)/RecMode/Punch In-Out | ✅ | groupe C++ cycle 2 |
+| POINT 1 — ids de piste uniques (addTrack/duplicateTrack après suppressions), clips dupliqués suffixés | ✅ | groupe C++ point 1 |
+| POINT 1 — types de canaux du modèle (audio/instrument/midi/group/fx/marker/folder/video/tempo/arrange/ruler), mono/phase par canal, départs avec cible FX/Groupe validée, bus dynamiques | ✅ | groupe C++ point 1 (11 groupes) |
 | Chargement projets XML `.alpha` (inserts VST3, C3) | ⏳ | code + tests unitaires verts, **non validé sans test réel médias + VST3 sur Windows** |
 
 ## 2. Moteur audio JUCE (Engine.h / Main.cpp)
@@ -54,6 +56,9 @@
 | ASIO (SDK 2.3.4), WASAPI/DirectSound, panneau ASIO | 🟡 | intégration CI (compilation, SDK) ; **aucun test sur matériel audio** |
 | Sorties MIDI, MMC (machineControl) | 🟡 | commandes réelles ; jamais « MTC réel » (MMC seulement) |
 | Rendu/export WAV, stems, export piste | 🟡 | code réel + sélecteurs Windows ; export réel à tester |
+| POINT 1 — architecture différenciée des canaux : modes de rendu réels (audio/instrument/MIDI physique/Groupe-FX silencieux), MIDI du graphe vers les instruments insérés | 🟡 | code réel + compilation JUCE 8 `-Werror` + tests statiques point1f/point1g ; **rendu sonore à tester sur Windows** (W-3) |
+| POINT 1 — routage réel : Groupes par nom avec sommation et détection de cycle, départs pré/post-fader (nœud SendProcessor par départ, cible FX/Groupe), bus dynamiques avec inserts et sortie physique individuelle | 🟡 | idem (W-3) |
+| POINT 1 — mono/inversion de phase réels par canal, entrée d'enregistrement = paire physique de la piste armée, CC 11/1 sur les départs réels, export hors ligne sans MIDI physique | 🟡 | idem (W-3) |
 | Hôte VST3 (inserts, scan, bypass, routing bus) | ⏳ | nécessite le test Windows avec plugins réels |
 | WebView2 : fenêtre native unique, DPI, échelles UI/polices | 🟡 | installateur testé silencieusement en CI ; usage réel confirmé une fois par l'utilisateur (0.5.0), à re-confirmer en 0.5.1 |
 | Confirmation réelle des commandes hôtes (`reportHostCommand`) | ✅ | tests JS c2f/c2g + assertions cycle2-native |
@@ -72,6 +77,7 @@
 | C10 UI : ~85 commandes en `sendChecked`, échec → toast réel, jamais de faux succès | ✅ | tests JS c2f + repair/disponibilité |
 | R1 : purge du commit différé avant commande vérifiée | ✅ | test JS c2g |
 | Projets récents réels (`openRecent`, menu depuis state.recents) | ✅ | test JS verified-results |
+| POINT 1 — identité réelle des canaux affichée (type exact, id unique, mono/phase/routage/départs publiés et renvoyés sans perte) ; commandes nativeSend/nativeSetType/nativeRoute/nativeBusRouting ; addTrack crée le canal natif avec son type ; menus Type/Destination/Entrée et bascules Phase Ø/Mono écrits dans le projet | ✅ | tests JS point1a→point1e (7 tests) |
 | Fonctions non implémentées annoncées comme telles (ReWire, VST System Link, 9-pin, Process Tempo, Tempo Record, macros, Touch Collect, entrée timecode) | ✅ (honnêteté) / ❌ (fonctions) | test disponibilité ; les fonctions elles-mêmes restent non implémentées |
 
 ## 4. Livrable et installation
