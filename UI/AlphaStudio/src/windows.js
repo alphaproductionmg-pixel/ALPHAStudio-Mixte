@@ -3872,7 +3872,7 @@
       '</div>' +
       '<div class="w-scroll" style="max-height:190px"><table class="mk-table"><thead><tr><th>Mesure</th><th>Tempo</th><th>Type</th></tr></thead><tbody data-tmbody>' + tempoRows() + '</tbody></table></div>' +
       '<div class="w-toolbar" style="flex-wrap:wrap;gap:5px;border-top:1px solid #777">' +
-      '<b class="w-lbl">Signature</b><span class="w-lbl">Mesure</span><input class="w-input" data-sigbar value="1" type="number" min="1" step="0.001" style="width:72px">' +
+      '<b class="w-lbl">Signature</b><span class="w-lbl">Mesure</span><input class="w-input" data-sigbar value="1" type="number" min="1" step="1" style="width:72px">' +
       '<span class="w-lbl">Temps</span><input class="w-input" data-signum value="4" type="number" min="1" max="64" step="1" style="width:48px">' +
       '<span class="w-lbl">Unité</span><select class="w-input" data-sigden style="width:64px"><option>2</option><option selected>4</option><option>8</option><option>16</option><option>32</option><option>64</option></select>' +
       '<button class="w-btn on" data-sigadd>Ajouter / remplacer</button><button class="w-btn" data-sigdel>Supprimer sélection</button>' +
@@ -3933,9 +3933,10 @@
           const bars = Number($('[data-sigbar]', body).value);
           const numerator = Number($('[data-signum]', body).value);
           const denominator = Number($('[data-sigden]', body).value);
-          if (!Number.isFinite(bars) || bars < 1 || !Number.isInteger(numerator) || numerator < 1 || numerator > 16 ||
+          if (!Number.isFinite(bars) || bars < 1 || !Number.isInteger(bars) ||
+              !Number.isInteger(numerator) || numerator < 1 || numerator > 16 ||
               ![2, 4, 8, 16].includes(denominator)) {
-            A.showToast('Signature invalide : mesure ≥ 1, numérateur 1–16 et dénominateur 2/4/8/16.', 'Piste de tempo'); return;
+            A.showToast('Signature invalide : mesure entière ≥ 1, numérateur 1–16 et dénominateur 2/4/8/16.', 'Piste de tempo'); return;
           }
           nativeChecked('addSignature', { bars, numerator, denominator }).then((r) => {
             if (!r.ok) { A.showToast('Signature refusée : ' + (r.error || 'erreur moteur') + '.', 'Piste de tempo'); return; }
