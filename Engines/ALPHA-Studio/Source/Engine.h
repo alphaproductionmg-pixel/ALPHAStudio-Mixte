@@ -1946,8 +1946,8 @@ public:
         if (armed.empty() && ! tracks.empty()) armed.push_back (tracks.front().get());
         if (armed.empty()) return TR ("Aucune piste enregistrable");
 
-        const double bpm = transport.bpm.load(), rate = sr();
-                /* cycle 2 (demande 6) — Punch In/Out RÉELS et indépendants : le point
+        const double rate = sr();
+        /* cycle 2 (demande 6) — Punch In/Out RÉELS et indépendants : le point
            d'entrée n'est armé que si « Punch In » est activé, la sortie auto
            que si « Punch Out » l'est. Un projet ancien qui n'a que
            punchEnabled (les deux drapeaux absents) arme les deux, comme avant. */
@@ -4218,7 +4218,6 @@ public:
         if (ci < 0 || ci >= (int) source->clips.size()) return TR ("Événement invalide");
         auto& c = source->clips[(size_t) ci];
         if (c.data == nullptr || c.data->getNumSamples() == 0) return TR ("Aucun échantillon chargé");
-        const double rate = jmax (8000.0, sr()), bpm = transport.bpm.load();
         const int newLen = (int) jlimit<int64> (16, 40000000,
                             projectBarLengthToSamples (projectSamplesToBars (c.start), targetBars));
         const int oldLen = c.data->getNumSamples();
@@ -5745,7 +5744,7 @@ public:
         {
             const auto e = importAudioData (alphaString (alpha::jString (p, "name", "Import.wav")),
                                             alphaString (alpha::jString (p, "base64")),
-                                            alpha::jNumber (p, "startBars", alphaSamplesToBars (transport.pos.load(), transport.bpm.load(), sr())),
+                                            alpha::jNumber (p, "startBars", projectSamplesToBars (transport.pos.load())),
                                             alpha::jInt (p, "trackIndex", -1));
             if (e.isNotEmpty()) { lastStatus = e; return e; }
             return {};
@@ -6190,8 +6189,8 @@ public:
                     if (c.data == nullptr || c.data->getNumSamples() == 0) continue;
                     const float mag = c.data->getMagnitude (0, c.data->getNumSamples());
                     if ((double) mag < silent)
-                        gaps.emplace_back (alphaSamplesToBars (c.start, bpm, rate),
-                                           alphaSamplesToBars (c.start + c.len, bpm, rate));
+                        gaps.emplace_back (projectSamplesToBars (c.start),
+                                           projectSamplesToBars (c.start + c.len));
                 }
             }
             if (gaps.empty()) { lastStatus = TR ("Aucun écart silencieux à fermer sur cette piste."); return {}; }
