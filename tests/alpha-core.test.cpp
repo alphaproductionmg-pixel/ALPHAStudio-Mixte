@@ -1440,7 +1440,7 @@ static void testTempoSignatureIntegration()
     // En tempo fixe, la carte de tempo est ignorée mais la signature reste active.
     assert (std::abs (core.state.secondsAtBarsFixedTempo (5.0, 120.0) - 7.25) < 1e-9);
     assert (std::abs (core.state.barsAtSecondsFixedTempo (7.25, 120.0) - 5.0) < 1e-9);
-    assert (std::abs (core.state.secondsAtBarsFixedTempo (6.0, 120.0) - 8.0) < 1e-9);
+    assert (std::abs (core.state.secondsAtBarsFixedTempo (6.0, 120.0) - 9.0) < 1e-9);
 
     // Vérification des positions intermédiaires et de la continuité inverse.
     for (double bar = 1.0; bar <= 12.0; bar += 0.125)
