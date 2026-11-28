@@ -468,6 +468,8 @@ static void testAuditV6ExtendedModel()
     assert (! core.command ("addSignature", commandPayload ({ { "bars", JsonValue (17.5) }, { "numerator", JsonValue (5) }, { "denominator", JsonValue (8) } })));
     assert (core.lastError.find ("mesure entière") != std::string::npos);
     assert (! core.command ("addSignature", commandPayload ({ { "bars", JsonValue (17.0) }, { "numerator", JsonValue (5) }, { "denominator", JsonValue (32) } })));
+    assert (! core.command ("addSignature", commandPayload ({ { "bars", JsonValue (17.0) }, { "numerator", JsonValue (5.5) }, { "denominator", JsonValue (8) } })));
+    assert (! core.command ("addSignature", commandPayload ({ { "bars", JsonValue (17.0) }, { "numerator", JsonValue (5) }, { "denominator", JsonValue (8.5) } })));
     assert (core.command ("removeSignature", commandPayload ({ { "bars", JsonValue (9.0) } })));
 
     // --- informations projet réelles
