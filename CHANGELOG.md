@@ -6,6 +6,8 @@
   changements de métrique.
 - Le transport recalcule la position musicale depuis le temps écoulé et suit
   la carte de tempo sans repartir du BPM précédent.
+- Les clips audio, leurs longueurs/décalages, le punch, les prises enregistrées, les points de boucle, les recherches, les espaces de travail, l'import audio et les positions de détection convertissent maintenant les mesures en échantillons avec la carte réelle du projet.
+- L'automation lit la position musicale depuis les paramètres de mesure publiés au moteur audio, au lieu de supposer un 4/4 constant.
 - Le métronome reçoit la métrique courante et accentue le premier temps de
   chaque mesure ; les bornes de boucle suivent la carte en mode TRACK.
 - La piste de tempo affiche les événements réellement reçus du moteur au lieu
