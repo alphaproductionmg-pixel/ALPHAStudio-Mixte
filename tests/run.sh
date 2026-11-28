@@ -36,7 +36,7 @@ g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.
 /tmp/alpha-core-tests
 
 echo "== 3b/5 : test exécutable du transport musical indépendant de JUCE =="
-g++ -std=c++17 -Wall -Wextra -Werror -O1 -o /tmp/alpha-tempo-transport-tests tests/tempo-transport-runtime.test.cpp
+g++ -std=c++17 -Wall -Wextra -Werror -O1 -I. -o /tmp/alpha-tempo-transport-tests tests/tempo-transport-runtime.test.cpp
 /tmp/alpha-tempo-transport-tests
 
 echo "== 4/5 : tests J1 → J6, cycle 2 et contrat tempo/signature option 7 =="
