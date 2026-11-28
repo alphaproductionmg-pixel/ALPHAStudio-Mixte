@@ -71,5 +71,7 @@ test('le timecode utilise la conversion réelle tempo/signature', () => {
   assert.ok(start >= 0 && end > start);
   const action = app.slice(start, end);
   assert.match(action, /secondsAtBar \(bars\)/);
+  assert.match(action, /const fps = Math.max/);
+  assert.match(action, /totalFrames % fps/);
   assert.doesNotMatch(action, /\(bars - 1\) \* 4 \* 60/);
 });
