@@ -2814,6 +2814,10 @@ public:
             te->setAttribute ("mono", t->mono);
             te->setAttribute ("phase", t->phaseInvert);
             te->setAttribute ("out", t->outputDevice);
+            /* POINT 1 (finalisation) — références STABLES du .alpha :
+               destination par id de piste et dossier parent. */
+            te->setAttribute ("outTrackId", t->outputTrackId);
+            te->setAttribute ("parent", t->parent);
             te->setAttribute ("midich", t->midiChannel);
             te->setAttribute ("inch", t->inputChannel);
             for (const auto& snd : t->sends)
@@ -2824,6 +2828,7 @@ public:
                 se->setAttribute ("pre", snd.preFader);
                 se->setAttribute ("on", snd.enabled);
                 se->setAttribute ("tgt", snd.targetTrack);
+                se->setAttribute ("tgtId", alphaString (snd.targetId));   // cible stable
             }
             for (auto& ins : t->inserts)
             {
@@ -2882,6 +2887,8 @@ public:
             t->mono = te->getBoolAttribute ("mono");
             t->phaseInvert = te->getBoolAttribute ("phase");
             t->outputDevice = te->getStringAttribute ("out");
+            t->outputTrackId = te->getStringAttribute ("outTrackId");
+            t->parent = te->getStringAttribute ("parent");
             t->midiChannel = jlimit (1, 16, te->getIntAttribute ("midich", 1));
             t->inputChannel = std::max (0, te->getIntAttribute ("inch", 0));
             t->sends.clear();
@@ -2893,6 +2900,7 @@ public:
                 snd.preFader = se->getBoolAttribute ("pre");
                 snd.enabled = se->getBoolAttribute ("on", true);
                 snd.targetTrack = std::max (-1, se->getIntAttribute ("tgt", -1));
+                snd.targetId = se->getStringAttribute ("tgtId").toStdString();
                 t->sends.push_back (snd);
             }
             for (auto* ce : te->getChildWithTagNameIterator ("CLIP"))
@@ -3821,7 +3829,12 @@ public:
         out["clipIndex"] = alpha::JsonValue (clipIndex);
         if (trackIndex < 0 || trackIndex >= (int) tracks.size())
         { out["error"] = alpha::JsonValue ("Indice de piste invalide"); return out; }
-        auto& clips = tracks[(size_t) trackIndex]->source->clips;
+        /* POINT 1 (finalisation) — accès aux clips protégé : le thread audio
+           et les mutations du thread message partagent source->clips ; toute
+           lecture hors verrou risquait un vecteur réalloué en pleine analyse. */
+        auto& src = *tracks[(size_t) trackIndex]->source;
+        const SpinLock::ScopedLockType sl (src.lock);
+        auto& clips = src.clips;
         if (clipIndex < 0 || clipIndex >= (int) clips.size() || clips[(size_t) clipIndex].data == nullptr)
         { out["error"] = alpha::JsonValue ("Aucun échantillon audio chargé pour cet événement"); return out; }
 

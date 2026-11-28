@@ -2280,7 +2280,9 @@
       const nm = ((typeof trackById === 'function' && trackById(id)) || {}).name;
       for (let i = 0; i < list.length; i++)
         if (String(list[i].id || '') === String(id || '') || (nm && String(list[i].name || '') === String(nm))) return i;
-      const rows = TRACKS.filter((x) => x && x.num && ['folder', 'video', 'marker', 'tempo', 'ruler', 'arrange'].indexOf(x.kind) < 0);
+      /* POINT 1 (finalisation) — les 12 types sont publiés 1:1 par le
+         moteur : aucune exclusion, sinon l'indice de secours se décale. */
+      const rows = TRACKS.filter((x) => x && x.num);
       for (let i = 0; i < rows.length; i++) if (rows[i].id === id) return i;
       return Number(st.selectedTrack) || 0;
     },
@@ -2923,7 +2925,7 @@
       let found = null;
       (st.tracks || []).forEach((t, i) => { (t.clips || []).forEach((c) => { if (media && String(c.media || '') === String(media)) found = i; }); });
       if (found === null) { toast('Aucun événement ne référence le dernier média du Pool.', 'Pool'); return; }
-      const rows = TRACKS.filter((x) => x && x.num && ['folder', 'video', 'marker', 'tempo', 'ruler', 'arrange'].indexOf(x.kind) < 0);
+      const rows = TRACKS.filter((x) => x && x.num);   // POINT 1 : 12 types réels, aucune exclusion
       const t = rows[found];
       if (t) { setTrackSel([t.id]); state.selectedTrack = t.id; renderTracks(); renderLanes(); renderOverview(); updateInspector(); updateStatus();
         const el = document.querySelector('[data-track="' + t.id + '"]'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }

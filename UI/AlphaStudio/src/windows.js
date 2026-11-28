@@ -64,7 +64,11 @@
     const name = ((A.trackById && A.trackById(id)) || {}).name;
     for (let i = 0; i < list.length; i++)
       if (String(list[i].id || '') === String(id || '') || (name && String(list[i].name || '') === String(name))) return i;
-    const rows = (A.TRACKS || []).filter((x) => x && x.num && ['folder', 'video', 'marker', 'tempo', 'ruler', 'arrange'].indexOf(x.kind) < 0);
+    /* POINT 1 (finalisation) — les 12 types (dont folder/marker/tempo/
+       arrange/ruler/video/automation) sont des canaux réels du modèle,
+       publiés 1:1 par le moteur : aucune exclusion, sinon l'indice de
+       secours se décale et les commandes frappent la mauvaise piste. */
+    const rows = (A.TRACKS || []).filter((x) => x && x.num);
     for (let i = 0; i < rows.length; i++) if (rows[i].id === id) return i;
     return selectedNativeIndex();
   };
@@ -1503,19 +1507,29 @@
             if (old) { old.remove(); return; }
             const items = [];
             if (k === 'type') {
-              [['audio', 'Audio'], ['instrument', 'Instrument'], ['midi', 'MIDI'], ['group', 'Groupe'], ['fx', 'FX']]
-                .forEach((e) => items.push({ label: e[1], run: () => nativeCheckedSay('setChannelType', { index: ti, channelType: e[0] },
+              /* POINT 1 (finalisation) — les 12 types RÉELS du modèle sont
+                 proposés ; les voies d'organisation/timeline (dossier,
+                 marqueur, tempo, arrangeur, règle, vidéo, automation) sont
+                 des canaux à part entière, jamais dégradés en audio. */
+              [['audio', 'Audio'], ['instrument', 'Instrument'], ['midi', 'MIDI'], ['group', 'Groupe'], ['fx', 'FX'],
+               ['folder', 'Dossier'], ['marker', 'Marqueur'], ['tempo', 'Tempo'], ['arrange', 'Arrangeur'],
+               ['ruler', 'Règle'], ['video', 'Vidéo'], ['automation', 'Automation']]
+                .forEach((e) => items.push({ label: e[1], run: () => nativeCheckedSay('setChannelType', { index: ti, type: e[0] },
                   'Canal « ' + t.name + ' » converti en ' + e[1] + ' — appliqué au moteur (rendu, clips et routage).', 'Réglages de canal') }));
             } else if (k === 'output') {
-              items.push({ label: 'Sortie principale', run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: '' },
+              items.push({ label: 'Sortie principale', run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: '', outputTrackId: '' },
                 'Destination de « ' + t.name + ' » : sortie principale (via son bus).', 'Réglages de canal') });
               (deviceState().buses || []).forEach((bb, bi) => items.push({ label: 'Bus ' + String(bb.name || String.fromCharCode(65 + bi)),
-                run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: String(bb.name || '') },
+                run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: String(bb.name || ''), outputTrackId: '' },
                   'Destination de « ' + t.name + ' » : bus « ' + (bb.name || '') + ' ».', 'Réglages de canal') }));
               (deviceState().tracks || []).forEach((tt2, gi) => {
-                if (gi !== ti && (tt2.channelType === 'group' || tt2.kind === 'group'))
-                  items.push({ label: 'Groupe ' + String(tt2.name || ''), run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: String(tt2.name || '') },
-                    '« ' + t.name + ' » sommée dans le Groupe « ' + (tt2.name || '') + ' ».', 'Réglages de canal') });
+                /* Destination Groupe/FX par ID STABLE (§F/§N) : le nom n'est
+                   plus l'identité de routage ; un renommage ou un décalage
+                   d'indices ne déconnecte plus la somme. */
+                if (gi !== ti && (tt2.channelType === 'group' || tt2.channelType === 'fx' || tt2.kind === 'group' || tt2.kind === 'fx'))
+                  items.push({ label: (tt2.channelType === 'fx' || tt2.kind === 'fx' ? 'FX ' : 'Groupe ') + String(tt2.name || ''),
+                    run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputTrackId: String(tt2.id || ''), outputDevice: String(tt2.name || '') },
+                    '« ' + t.name + ' » sommée dans « ' + (tt2.name || '') + ' » (par ID stable).', 'Réglages de canal') });
               });
             } else {
               const isMidi = (t.channelType === 'midi' || t.channelType === 'instrument');

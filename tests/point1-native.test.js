@@ -216,11 +216,27 @@ test('point1f — architecture moteur : le graphe différencie réellement les c
   assert.match(src, /if \(ct == "instrument"\) return 1;/);
   assert.match(src, /if \(ct == "midi"\) return 2;/);
   assert.match(src, /if \(ct == "group" \|\| ct == "fx"\) return 3;/);
-  // MIDI réel : sortie physique et connexion MIDI du graphe vers les instruments.
+  // MIDI réel : connexion MIDI du graphe vers les instruments qui l'acceptent.
   assert.match(src, /bool producesMidi\(\) const override \{ return true; \}/);
   assert.match(src, /AudioProcessorGraph::midiChannelIndex/);
-  assert.match(src, /midiOutDevice/);
-  assert.match(src, /sendMessageNow/);
+  /* POINT 1 (finalisation) — §E : architecture MIDI temps réel horodatée.
+     Le callback audio ne doit PLUS appeler sendMessageNow ni manipuler un
+     MidiOutput brut : les notes passent par la FIFO sans verrou du
+     répartiteur (AlphaMidiDispatch) pompée par un thread dédié. */
+  assert.match(src, /class AlphaMidiDispatch/);
+  assert.match(src, /d->push \(cs, stOn/);
+  assert.match(src, /dispatch\.store \(t->channelType == "midi" \? &midiDispatch : nullptr\)/);
+  const tsStart = src.indexOf('class TrackSource');
+  const tsEnd = src.indexOf('class FaderProcessor');
+  const trackSource = src.slice(tsStart, tsEnd);
+  assert.ok(!/sendMessageNow\s*\(/.test(trackSource),
+    'appel sendMessageNow interdit dans TrackSource (callback audio)');
+  assert.ok(!/MidiOutput\*/.test(trackSource),
+    'aucun pointeur brut MidiOutput dans TrackSource');
+  // §M : publication RT sûre — plus d'abandon de bloc sur try-lock.
+  assert.ok(!/SpinLock::ScopedTryLockType tl \(lock\);\s*\n\s*if \(! tl\.isLocked\(\)\) return;/.test(trackSource),
+    'le try-lock ne doit plus abandonner le bloc audio');
+  assert.match(trackSource, /dataRevision/);
   // Départs réels : nœud SendProcessor dédié, prise pré/post-fader, cible FX/Groupe.
   assert.match(src, /class SendProcessor/);
   assert.match(src, /syncSendNodes/);

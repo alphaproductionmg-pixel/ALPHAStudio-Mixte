@@ -5573,7 +5573,9 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       const nm = ((typeof trackById === 'function' && trackById(id)) || {}).name;
       for (let i = 0; i < list.length; i++)
         if (String(list[i].id || '') === String(id || '') || (nm && String(list[i].name || '') === String(nm))) return i;
-      const rows = TRACKS.filter((x) => x && x.num && ['folder', 'video', 'marker', 'tempo', 'ruler', 'arrange'].indexOf(x.kind) < 0);
+      /* POINT 1 (finalisation) — les 12 types sont publiés 1:1 par le
+         moteur : aucune exclusion, sinon l'indice de secours se décale. */
+      const rows = TRACKS.filter((x) => x && x.num);
       for (let i = 0; i < rows.length; i++) if (rows[i].id === id) return i;
       return Number(st.selectedTrack) || 0;
     },
@@ -6216,7 +6218,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       let found = null;
       (st.tracks || []).forEach((t, i) => { (t.clips || []).forEach((c) => { if (media && String(c.media || '') === String(media)) found = i; }); });
       if (found === null) { toast('Aucun événement ne référence le dernier média du Pool.', 'Pool'); return; }
-      const rows = TRACKS.filter((x) => x && x.num && ['folder', 'video', 'marker', 'tempo', 'ruler', 'arrange'].indexOf(x.kind) < 0);
+      const rows = TRACKS.filter((x) => x && x.num);   // POINT 1 : 12 types réels, aucune exclusion
       const t = rows[found];
       if (t) { setTrackSel([t.id]); state.selectedTrack = t.id; renderTracks(); renderLanes(); renderOverview(); updateInspector(); updateStatus();
         const el = document.querySelector('[data-track="' + t.id + '"]'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
@@ -8123,7 +8125,11 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     const name = ((A.trackById && A.trackById(id)) || {}).name;
     for (let i = 0; i < list.length; i++)
       if (String(list[i].id || '') === String(id || '') || (name && String(list[i].name || '') === String(name))) return i;
-    const rows = (A.TRACKS || []).filter((x) => x && x.num && ['folder', 'video', 'marker', 'tempo', 'ruler', 'arrange'].indexOf(x.kind) < 0);
+    /* POINT 1 (finalisation) — les 12 types (dont folder/marker/tempo/
+       arrange/ruler/video/automation) sont des canaux réels du modèle,
+       publiés 1:1 par le moteur : aucune exclusion, sinon l'indice de
+       secours se décale et les commandes frappent la mauvaise piste. */
+    const rows = (A.TRACKS || []).filter((x) => x && x.num);
     for (let i = 0; i < rows.length; i++) if (rows[i].id === id) return i;
     return selectedNativeIndex();
   };
@@ -9562,19 +9568,29 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
             if (old) { old.remove(); return; }
             const items = [];
             if (k === 'type') {
-              [['audio', 'Audio'], ['instrument', 'Instrument'], ['midi', 'MIDI'], ['group', 'Groupe'], ['fx', 'FX']]
-                .forEach((e) => items.push({ label: e[1], run: () => nativeCheckedSay('setChannelType', { index: ti, channelType: e[0] },
+              /* POINT 1 (finalisation) — les 12 types RÉELS du modèle sont
+                 proposés ; les voies d'organisation/timeline (dossier,
+                 marqueur, tempo, arrangeur, règle, vidéo, automation) sont
+                 des canaux à part entière, jamais dégradés en audio. */
+              [['audio', 'Audio'], ['instrument', 'Instrument'], ['midi', 'MIDI'], ['group', 'Groupe'], ['fx', 'FX'],
+               ['folder', 'Dossier'], ['marker', 'Marqueur'], ['tempo', 'Tempo'], ['arrange', 'Arrangeur'],
+               ['ruler', 'Règle'], ['video', 'Vidéo'], ['automation', 'Automation']]
+                .forEach((e) => items.push({ label: e[1], run: () => nativeCheckedSay('setChannelType', { index: ti, type: e[0] },
                   'Canal « ' + t.name + ' » converti en ' + e[1] + ' — appliqué au moteur (rendu, clips et routage).', 'Réglages de canal') }));
             } else if (k === 'output') {
-              items.push({ label: 'Sortie principale', run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: '' },
+              items.push({ label: 'Sortie principale', run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: '', outputTrackId: '' },
                 'Destination de « ' + t.name + ' » : sortie principale (via son bus).', 'Réglages de canal') });
               (deviceState().buses || []).forEach((bb, bi) => items.push({ label: 'Bus ' + String(bb.name || String.fromCharCode(65 + bi)),
-                run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: String(bb.name || '') },
+                run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: String(bb.name || ''), outputTrackId: '' },
                   'Destination de « ' + t.name + ' » : bus « ' + (bb.name || '') + ' ».', 'Réglages de canal') }));
               (deviceState().tracks || []).forEach((tt2, gi) => {
-                if (gi !== ti && (tt2.channelType === 'group' || tt2.kind === 'group'))
-                  items.push({ label: 'Groupe ' + String(tt2.name || ''), run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: String(tt2.name || '') },
-                    '« ' + t.name + ' » sommée dans le Groupe « ' + (tt2.name || '') + ' ».', 'Réglages de canal') });
+                /* Destination Groupe/FX par ID STABLE (§F/§N) : le nom n'est
+                   plus l'identité de routage ; un renommage ou un décalage
+                   d'indices ne déconnecte plus la somme. */
+                if (gi !== ti && (tt2.channelType === 'group' || tt2.channelType === 'fx' || tt2.kind === 'group' || tt2.kind === 'fx'))
+                  items.push({ label: (tt2.channelType === 'fx' || tt2.kind === 'fx' ? 'FX ' : 'Groupe ') + String(tt2.name || ''),
+                    run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputTrackId: String(tt2.id || ''), outputDevice: String(tt2.name || '') },
+                    '« ' + t.name + ' » sommée dans « ' + (tt2.name || '') + ' » (par ID stable).', 'Réglages de canal') });
               });
             } else {
               const isMidi = (t.channelType === 'midi' || t.channelType === 'instrument');
@@ -18913,17 +18929,13 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     }
     return typeof value === 'object' ? value : null;
   };
-  /* POINT 1 — alignement RÉEL sur les canaux publiés par le moteur : les
-     voies marker/vidéo/tempo/règle/arrangeur sont des canaux à part entière
-     du modèle (channelType dédié) ; les exclure ici décalait d'un cran
-     l'association ligne ↔ piste du snapshot dès qu'une telle voie existait
-     (clips commités sur la mauvaise piste, types mélangés). Seuls les
-     dossiers — regroupements purement locaux — restent hors de la liste,
-     comme dans nativeTrackIndex de windows.js. */
-  const trackRows = () => (A.TRACKS || []).filter((t, i) => {
-    if (i < 4 || !t) return false;
-    return t.kind !== 'folder';
-  });
+  /* POINT 1 (finalisation) — alignement RÉEL 1:1 sur les canaux publiés par
+     le moteur : les 12 types (audio, instrument, midi, group, fx, folder,
+     marker, tempo, arrange, ruler, video, automation) sont des canaux à part
+     entière du modèle ; applyState affiche exactement snapshot.tracks à
+     partir de la ligne 4. Exclure un type ici décalerait l'association
+     ligne ↔ piste (clips commités sur la mauvaise piste). Aucune exclusion. */
+  const trackRows = () => (A.TRACKS || []).filter((t, i) => i >= 4 && !!t);
   /* POINT 1 — résolution par POSITION RÉELLE : l'id publié par le moteur est
      unique (« native_N » avec N quelconque après suppressions/duplications) ;
      le chiffre de l'id n'est plus jamais pris pour l'indice du canal — seule
@@ -18989,11 +19001,16 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
        type exact, mono, inversion de phase, destination (Groupe/Bus),
        canaux MIDI et entrée physique, départs auxiliaires validés. */
     const NATIVE_CHANNEL_TYPES = ['audio', 'instrument', 'midi', 'group', 'fx', 'marker',
-      'folder', 'video', 'tempo', 'arrange', 'ruler'];
+      'folder', 'video', 'tempo', 'arrange', 'ruler', 'automation'];
     out.channelType = NATIVE_CHANNEL_TYPES.indexOf(t.channelType) >= 0 ? t.channelType : 'audio';
     out.mono = !!t.mono;
     out.phaseInvert = !!t.phaseInvert;
     out.outputDevice = String(t.outputDevice || '');
+    /* POINT 1 (finalisation) — identités de routage STABLES conservées :
+       destination par id de piste et appartenance à un dossier survivent à
+       l'aller-retour UI ↔ moteur (aucune propriété perdue, §P). */
+    out.outputTrackId = String(t.outputTrackId || '');
+    out.parent = String(t.parent || '');
     out.midiChannel = Math.round(clamp(t.midiChannel, 1, 16, 1));
     out.inputChannel = Math.round(clamp(t.inputChannel, 0, 64, 0));
     out.sends = (Array.isArray(t.sends) ? t.sends : []).map((sd) => ({
@@ -19001,7 +19018,11 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       db: clamp(sd && sd.db, -60, 12, -60),
       preFader: !!(sd && sd.preFader),
       enabled: sd ? sd.enabled !== false : true,
-      targetTrack: Math.round(num(sd && sd.targetTrack, -1))
+      targetTrack: Math.round(num(sd && sd.targetTrack, -1)),
+      /* POINT 1 (finalisation) — cible du départ par ID STABLE : conservée
+         à l'aller-retour ; le moteur la résout en indice à chaque
+         reconstruction (suppressions/duplications sans corruption). */
+      targetId: String((sd && sd.targetId) || '')
     }));
     return out;
   }
@@ -19020,7 +19041,10 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     'projectPath', 'autosavePath', 'videoPolicy', 'commandResult',
     'masterLevelL', 'masterLevelR', 'masterPeak', 'masterLufs',
     'fontScale', 'uiScale', 'dpiScale', 'devicePixelRatio', 'appVersion',
-    'safeArea', 'playing', 'recording'
+    'safeArea', 'playing', 'recording',
+    /* POINT 1 (finalisation) — mesures natives publiées pour l'affichage et
+       la vérification (§J/§K/§E/§N) : elles ne font pas partie du projet. */
+    'routingIssues', 'recordingLanes', 'midiDispatchSent', 'midiDispatchDropped'
   ];
   function normaliseProject(snapshot) {
     snapshot = snapshot || {};
@@ -19232,7 +19256,10 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     return send('removeSend', { index: idx, sendIndex: sendIdx });
   };
   A.nativeSetType = function (idx, channelType) {
-    return send('setChannelType', { index: idx, channelType: channelType });
+    /* POINT 1 (finalisation) — les deux clés sont transmises : « type »
+       (clé historique du modèle) et « channelType » (clé du pont). Plus
+       aucun risque de conversion silencieusement ignorée. */
+    return send('setChannelType', { index: idx, type: channelType, channelType: channelType });
   };
   A.nativeRoute = function (idx, patch) {
     return send('setTrackRouting', Object.assign({ index: idx }, patch || {}));
@@ -19261,6 +19288,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
   }
 
   let lastRecentsSignature = '';
+  let lastRoutingIssuesSignature = '';
   function applyState(snapshot) {
     snapshot = parseSnapshot(snapshot);
     if (!snapshot || !Array.isArray(snapshot.tracks)) return;
@@ -19309,7 +19337,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
          n'est réduite à un type générique. L'id UNIQUE du modèle remplace
          l'id d'index fabriqué. */
       const NATIVE_KINDS = ['audio', 'instrument', 'midi', 'group', 'fx', 'marker', 'folder',
-        'video', 'tempo', 'arrange', 'ruler'];
+        'video', 'tempo', 'arrange', 'ruler', 'automation'];
       const nativeTracks = snapshot.tracks.map((t, i) => ({
         id: String(t.id || ('native_' + i)),
         kind: NATIVE_KINDS.indexOf(t.kind) >= 0 ? t.kind : (NATIVE_KINDS.indexOf(t.channelType) >= 0 ? t.channelType : (t.instrument ? 'instrument' : 'audio')),
@@ -19320,6 +19348,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
         db: Number(t.volumeDb || 0), pan: Number(t.pan || 0),
         mute: !!t.mute, solo: !!t.solo, rec: !!t.arm,
         mon: !!t.mono, phase: !!t.phaseInvert, out: String(t.outputDevice || ''),
+        outTrackId: String(t.outputTrackId || ''), parentId: String(t.parent || ''),
         midich: Number(t.midiChannel || 1), inch: Number(t.inputChannel || 0),
         sends: Array.isArray(t.sends) ? clone(t.sends) : [], vol: 70
       }));
@@ -19400,6 +19429,20 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       }
       const status = document.getElementById('sbStatus');
       if (status) status.textContent = snapshot.status || snapshot.device || 'Moteur JUCE/WebView2';
+      /* POINT 1 (finalisation) — §N/§K : les problèmes de routage RÉELS
+         remontés par le moteur (connexions refusées, sorties physiques
+         indisponibles, boucles) sont affichés, jamais masqués. Le message
+         apparaît une fois par changement de liste. */
+      const issues = Array.isArray(snapshot.routingIssues) ? snapshot.routingIssues : [];
+      const issuesSignature = JSON.stringify(issues);
+      if (issuesSignature !== lastRoutingIssuesSignature) {
+        lastRoutingIssuesSignature = issuesSignature;
+        if (issues.length && A.showToast)
+          A.showToast('Routage signalé par le moteur : ' + issues.join(' · '), 'Graphe audio');
+        A.state.routingIssues = issues;
+      }
+      /* §J : voies d'enregistrement indépendantes réellement actives. */
+      A.state.recordingLanes = Array.isArray(snapshot.recordingLanes) ? clone(snapshot.recordingLanes) : [];
       /* J1.d : les niveaux publiés par AlphaEngine animent les compteurs. */
       if (window.ALPHA_AUDIO_METERS && window.ALPHA_AUDIO_METERS.fromNative) {
         window.ALPHA_AUDIO_METERS.fromNative(snapshot);
@@ -19547,11 +19590,20 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       /* AUDIT v6 (A96) : le type choisi dans l'interface (audio, MIDI,
          instrument, groupe, FX…) est transmis au moteur comme channelType. */
       const kind = typeof arg === 'string' ? arg : 'audio';
+      /* POINT 1 (finalisation) — défaut corrigé : les voies
+         marker/tempo/video/arrange/ruler/automation étaient DÉGRADÉES en
+         pistes audio (et folder en groupe) avant l'envoi au moteur. Les 12
+         types réels du modèle sont désormais transmis tels quels ; chaque
+         type conserve son comportement propre côté moteur. */
       const NAMES = { audio: 'Piste audio', midi: 'Piste MIDI', instrument: 'Piste instrument',
-        group: 'Piste groupe', fx: 'Canal FX', folder: 'Dossier', sampler: 'Piste d’échantillonnage' };
+        group: 'Piste groupe', fx: 'Canal FX', folder: 'Dossier', sampler: 'Piste d’échantillonnage',
+        marker: 'Piste marqueur', tempo: 'Piste tempo', video: 'Piste vidéo',
+        arranger: 'Piste arrangeur', arrange: 'Piste arrangeur', ruler: 'Piste règle',
+        automation: 'Piste automation' };
       const CT = { audio: 'audio', midi: 'midi', instrument: 'instrument', group: 'group', fx: 'fx',
-        folder: 'group', sampler: 'instrument', automation: 'audio', markers: 'audio',
-        marker: 'audio', tempo: 'audio', video: 'audio', arranger: 'audio', ruler: 'audio' };
+        folder: 'folder', sampler: 'instrument', automation: 'automation', markers: 'marker',
+        marker: 'marker', tempo: 'tempo', video: 'video', arranger: 'arrange', arrange: 'arrange',
+        ruler: 'ruler' };
       const n = trackRows().length + 1;
       send('addTrack', { name: (NAMES[kind] || 'Piste audio') + ' ' + n, channelType: CT[kind] || 'audio' });
     };

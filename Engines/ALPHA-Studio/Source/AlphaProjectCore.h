@@ -2844,7 +2844,13 @@ private:
     {
         const int i = jInt (p, "index", -1);
         if (! trackValid (s, i, err)) return false;
-        const auto type = jString (p, "type", s.tracks[static_cast<size_t> (i)].channelType);
+        /* POINT 1 (finalisation) — défaut §P corrigé : le pont natif envoie
+           la clé « channelType » (comme addTrack) alors que cette commande
+           ne lisait que « type » : la conversion demandée par l'interface
+           retombait en SILENCE sur le type courant (succès simulé). Les deux
+           clés sont acceptées, « type » restant prioritaire. */
+        const auto type = p.has ("type") ? jString (p, "type", s.tracks[static_cast<size_t> (i)].channelType)
+                                         : jString (p, "channelType", s.tracks[static_cast<size_t> (i)].channelType);
         /* POINT 1 (finalisation) — les 12 types réels sont acceptés et
            conservent leur identité : audio, instrument, midi, group, fx et
            les voies d'organisation/timeline (folder, marker, tempo, arrange,
