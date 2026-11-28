@@ -60,6 +60,7 @@ struct Transport
     std::atomic<int64> barStartSamples { 0 };
     std::atomic<double> beatSamples { 22050.0 };
     std::atomic<int> beatsPerBar { 4 };
+    std::atomic<double> currentBar { 1.0 };
 };
 
 static constexpr int kPeakBlock = 256;
@@ -487,7 +488,9 @@ public:
         bool autoMute = false;
         if (clock != nullptr && clock->playing.load())
         {
-            const double bars = alphaSamplesToBars (clock->pos.load(), clock->bpm.load(), clock->sampleRate.load());
+            const double samplesPerBar = std::max (1.0, clock->beatSamples.load() * std::max (1, clock->beatsPerBar.load()));
+            const double bars = clock->currentBar.load()
+                + (double) (clock->pos.load() - clock->barStartSamples.load()) / samplesPerBar;
             for (int i = 0; i < activeAutomation.count; ++i)
             {
                 const auto& c = activeAutomation.curves[(size_t) i];
@@ -2106,6 +2109,7 @@ public:
         transport.barStartSamples.store ((int64) std::llround (barStartSeconds * rate));
         transport.beatSamples.store (jmax (1.0, beatSeconds * rate));
         transport.beatsPerBar.store (numerator);
+        transport.currentBar.store (bar);
 
         if (core.state.tempoMode == "track")
         {
@@ -2791,7 +2795,7 @@ public:
         transport.bpm.store (120.0);
         transport.looping.store (true);
         transport.loopStart.store (0);
-        transport.loopEnd.store (alphaBarsToSamples (9.0, 120.0, sr()));
+        transport.loopEnd.store (projectBarsToSamples (9.0));
         lastStatus = TR ("Démo 4 pistes chargée : Espace pour écouter.");
         if (onChanged) onChanged();
     }
@@ -3938,7 +3942,7 @@ public:
         out["channels"] = alpha::JsonValue (channels);
         out["samples"] = alpha::JsonValue (length);
         out["durationSeconds"] = alpha::JsonValue ((double) length / rate);
-        out["durationBars"] = alpha::JsonValue (alphaSamplesToBarLength (length, transport.bpm.load(), rate));
+        out["durationBars"] = alpha::JsonValue (projectSamplesToBarLength (0, length));
         out["peak"] = alpha::JsonValue (peak);
         out["peakDb"] = alpha::JsonValue (Decibels::gainToDecibels (peak, -120.0));
         out["minSample"] = alpha::JsonValue (minSample);
