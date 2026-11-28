@@ -1250,6 +1250,42 @@ public:
     FaderProcessor* master = nullptr;
 
     double sr() const { return transport.sampleRate.load(); }
+
+    // Conversions centrales du projet : toutes les positions musicales du
+    // moteur passent par la carte tempo/signature, jamais par un 4/4 constant.
+    double projectSecondsAtBars (double bars) const
+    {
+        return core.state.tempoMode == "track"
+            ? core.state.secondsAtBars (bars)
+            : core.state.secondsAtBarsFixedTempo (bars, core.state.fixedTempo);
+    }
+    double projectBarsAtSeconds (double seconds) const
+    {
+        return core.state.tempoMode == "track"
+            ? core.state.barsAtSeconds (seconds)
+            : core.state.barsAtSecondsFixedTempo (seconds, core.state.fixedTempo);
+    }
+    int64 projectBarsToSamples (double bars) const
+    {
+        return (int64) std::llround (std::max (0.0, projectSecondsAtBars (bars)) * sr());
+    }
+    int64 projectBarLengthToSamples (double startBars, double lengthBars) const
+    {
+        const double start = std::max (1.0, startBars);
+        return std::max<int64> (0, projectBarsToSamples (start + std::max (0.0, lengthBars))
+                                   - projectBarsToSamples (start));
+    }
+    double projectSamplesToBars (int64 samples) const
+    {
+        return projectBarsAtSeconds (std::max<int64> (0, samples) / std::max (8000.0, sr()));
+    }
+    double projectSamplesToBarLength (int64 startSamples, int64 lengthSamples) const
+    {
+        const double start = projectSamplesToBars (startSamples);
+        const double end = projectSamplesToBars (startSamples + std::max<int64> (0, lengthSamples));
+        return std::max (0.0, end - start);
+    }
+
     int bs() const { if (auto* d = deviceManager.getCurrentAudioDevice()) return d->getCurrentBufferSizeSamples(); return 512; }
     void updateAudioDeviceDetails()
     {
