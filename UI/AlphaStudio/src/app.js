@@ -1034,6 +1034,21 @@
   /* Raccourcis d’écriture des menus : mi(libellé, raccourci, action, argument) et ms(libellé, sous-menu) */
   const mi = (t, sc, act, a) => ({ t: t, sc: sc || '', act: act || '', a: a });
   const ms = (t, items) => ({ t: t, items: items });
+  /* AUDIT v6 — « Ouvrir récemment » RÉEL : la liste vient des projets récents
+     publiés par le moteur (recents.xml / state.recents) ; clic = openRecent,
+     chargé par le moteur (échec réel annoncé si le fichier a disparu).
+     Plus aucun nom de projet inventé. */
+  function recentItems() {
+    const b = window.ALPHA_NATIVE;
+    const st = (b && typeof b.getState === 'function' && b.getState()) || {};
+    const rec = Array.isArray(st.recents) ? st.recents.slice(0, 8) : [];
+    const items = rec.length
+      ? rec.map((r) => mi(String(r.name || r.path || '—'), '', 'recent', String(r.name || r.path || '')))
+      : [mi('(aucun projet récent — la liste est vide)', '', 'noRecent')];
+    items.push(SEP);
+    items.push(mi('Vider la liste', '', 'clearRecent'));
+    return items;
+  }
   const mk = (t, sc, act, chk, val) => ({ t: t, sc: sc || '', act: act || '', chk: chk, val: val });
 
   const MENUS = [
@@ -1047,14 +1062,7 @@
         mi('Dossier de projet\u2026', '', 'newFolder')
       ]),
       mi('Ouvrir\u2026', 'Ctrl+O', 'openProject'),
-      ms('Ouvrir r\u00e9cemment', [
-        mi('D\u00e9mo_Alpha_01', '', 'recent', 'D\u00e9mo_Alpha_01'),
-        mi('Session_Mars_v3', '', 'recent', 'Session_Mars_v3'),
-        mi('Montage_Pub_30s', '', 'recent', 'Montage_Pub_30s'),
-        mi('Maquette_Album_02', '', 'recent', 'Maquette_Album_02'),
-        SEP,
-        mi('Vider la liste', '', 'clearRecent')
-      ]),
+      ms('Ouvrir r\u00e9cemment', recentItems()),
       mi('Fermer', 'Ctrl+W', 'closeProject'),
       SEP,
       mi('Enregistrer', 'Ctrl+S', 'saveProject'),
@@ -1625,6 +1633,11 @@
 
   function renderMenus() {
     const bar = $('#menubar');
+    /* le sous-menu « Ouvrir récemment » est régénéré à chaque rendu : il suit
+       la liste RÉELLE publiée par le moteur (state.recents). */
+    MENUS.forEach((m) => (m.items || []).forEach((it) => {
+      if (it && it.t === 'Ouvrir r\u00e9cemment' && Array.isArray(it.items)) it.items = recentItems();
+    }));
     function itemHTML(it) {
       if (it === SEP) return '<div class="dd-sep"></div>';
       const hasSub = !!it.items;
@@ -2017,7 +2030,7 @@
       WIN('devices');
       toast('Panneau de configuration MIDI : Périphériques ▸ Configuration des périphériques ▸ onglet MIDI (entrées, sorties, « Toutes les entrées MIDI », suivi de tempo).', 'MIDI');
     },
-    trackTemplateOut: () => toast('Modèle de piste exporté : le fichier .trackpreset contient les inserts, départs et contrôles de la piste sélectionnée.', 'Presets de piste'),
+    trackTemplateOut: () => toast('Exporter un modèle de piste : NON IMPLÉMENTÉ — aucun fichier .trackpreset n’est écrit ; le moteur ne stocke pas encore de presets de piste.', 'Presets de piste'),
     renameMarker: (i) => renameMarker(i),
     gotoMarker: (bar) => { setPos(bar); $('#sbStatus').textContent = 'Aller au marqueur : ' + fmtPos(bar); },
     delMarker: (i) => {
@@ -2102,10 +2115,10 @@
     },
     menuSetup: () => WIN('menusetup'),
     midimonitor: () => WIN('midimonitor'),
-    midiReset: () => toast('Reset envoyé : tous les contrôleurs MIDI de la piste sélectionnée sont réinitialisés (modulation, pitch bend, volume).', 'MIDI'),
-    midiDup: () => toast('Notes doublées retirées : les notes commençant à la même position et de même hauteur sont fusionnées.', 'MIDI'),
-    midiQLen: () => toast('Quantifier les longueurs : les fins de notes sont alignées sur la valeur de quantification choisie.', 'MIDI'),
-    legato: () => toast('Legato : chaque note est prolongée jusqu’au début de la suivante (notes liées).', 'MIDI'),
+    midiReset: () => toast('Reset des contrôleurs MIDI : NON IMPLÉMENTÉ — aucun message n’est écrit sur la sortie MIDI (le moteur sait envoyer program change et CC via « MIDI Device Manager », pas de reset global).', 'MIDI'),
+    midiDup: () => toast('Supprimer les notes doublées : NON IMPLÉMENTÉ — aucune modification des notes n’est effectuée ni envoyée au moteur.', 'MIDI'),
+    midiQLen: () => toast('Quantifier les longueurs de notes : NON IMPLÉMENTÉ — le moteur quantifie les débuts de notes (quantizeMidi), pas les fins.', 'MIDI'),
+    legato: () => toast('Legato : NON IMPLÉMENTÉ — aucune note n’est prolongée ni réécrite dans le moteur.', 'MIDI'),
     transpose: () => WIN('transpose'),
     transposeMidi: (v) => {
       const semitones = Number(v) || 0;
@@ -2135,8 +2148,8 @@
       $('#sbStatus').textContent = 'Transposition ' + (semitones > 0 ? '+' : '') + semitones + ' sur ' + list.length + ' partie(s) MIDI (aperçu local, moteur hors ligne)';
     },
     velocity: () => WIN('velocitydlg'),
-    touchAssign: () => toast('Contrôleur tactile : choisissez le nombre de voies (8, 16 ou 24) dans Périphériques ▸ Périphériques Remote. L’affectation des 8 Quick Controls est envoyée au contrôleur.', 'Périphériques Remote'),
-    touchPage: () => toast('Page de Quick Controls suivante (le contrôleur affiche les paramètres suivants de la banque).', 'Périphériques Remote'),
+    touchAssign: () => toast('Périphériques Remote / contrôleur tactile : NON IMPLÉMENTÉ — aucune affectation n’est envoyée à un contrôleur ; les Quick Controls sont stockés dans le projet mais aucun protocole Remote (Mackie/HUI) n’existe dans le moteur.', 'Périphériques Remote'),
+    touchPage: () => toast('Pagination des Quick Controls sur contrôleur : NON IMPLÉMENTÉ — aucun protocole Remote dans le moteur.', 'Périphériques Remote'),
     jogShuttle: (v) => {
       ACTIONS.setJog(Number(v) || 0);
       toast('Vitesse de shuttle : <b>' + String(v).replace('.', ',') + '×</b> — la molette bloquée avance ou recule à cette vitesse (transport piloté par le moteur natif).', 'Jog / Shuttle');
@@ -2267,7 +2280,7 @@
       PARTS.filter((p) => p.sel).forEach((p) => { p.z = 0; });
       renderLanes(); $('#sbStatus').textContent = 'Événements sélectionnés au plan arrière';
     },
-    toRealCopy: () => toast('Les copies partagées (Alt+glisser) deviennent indépendantes : les copies deviennent indépendantes dans le projet natif.', 'Copie partagée'),
+    toRealCopy: () => toast('Rendre les copies indépendantes : NON IMPLÉMENTÉ — le moteur ne distingue pas copies partagées et copies réelles ; rien n’a été modifié.', 'Copie partagée'),
     removeFades: () => {
       const sel = PARTS.filter((p) => p.sel);
       sel.forEach((p) => { p.fadeIn = 0; p.fadeOut = 0; });
@@ -2384,7 +2397,7 @@
     },
     precount: () => { state.precount = !state.precount; updateStatus(); toast('Précompte ' + (state.precount ? 'activé (1 mesure)' : 'désactivé') + '.', 'Transport'); },
     editMode: () => { state.editMode = !state.editMode; toast('Mode Édition ' + (state.editMode ? 'activé : le curseur suit les sélections et les éditions' : 'désactivé') + '.', 'Transport'); },
-    extSync: () => { state.sync = !state.sync; updateStatus(); toast('Synchronisation externe ' + (state.sync ? 'activée (ASIO / MTC)' : 'désactivée') + '.', 'Synchronisation'); },
+    extSync: () => { state.sync = !state.sync; updateStatus(); toast(state.sync ? 'Synchronisation externe : NON IMPLÉMENTÉE — aucun MTC/LTC n’est écouté par le moteur ; ce bouton ne verrouille rien (affichage local).' : 'Synchronisation externe désactivée (affichage local).', 'Synchronisation'); },
     muteAll: () => { TRACKS.forEach((t) => { if (t.num) t.mute = true; }); renderTracks(); toast('Mute global : toutes les pistes sont muettes.', 'Mixer'); },
     soloAll: () => { TRACKS.forEach((t) => { if (t.num) t.solo = false; }); renderTracks(); toast('Solo global annulé sur toutes les pistes.', 'Mixer'); },
 
@@ -2441,9 +2454,16 @@
     useFmt: (a) => { state.fmt = a; renderRuler(); renderLanes(); toast('Format d’affichage de la règle : ' + ({ bars: 'Barres + temps', tc: 'Timecode', sec: 'Secondes', smp: 'Échantillons' }[a] || a) + '.', 'Règle'); },
     recent: (a) => {
       const b = window.ALPHA_NATIVE;
-      if (b && b.send) { b.send('openRecent', { name: String(a) }); return; }
-      toast('Ouverture du projet récent « ' + a + ' » : disponible dans l\u2019application native.', 'Fichier');
+      if (b && b.sendChecked) {
+        b.sendChecked('openRecent', { name: String(a) }).then((r) => {
+          if (r && r.ok) toast('Projet récent ouvert : « ' + a + ' »' + (r.detail ? ' — ' + r.detail : '') + '.', 'Fichier');
+          else toast('Échec réel : ' + ((r && r.error) || 'raison inconnue') + ' — aucun projet ouvert.', 'Fichier');
+        });
+        return;
+      }
+      toast('Ouverture du projet récent « ' + a + ' » : moteur natif hors ligne — rien n’a été ouvert.', 'Fichier');
     },
+    noRecent: () => toast('Aucun projet récent : la liste du moteur est vide. Ouvrez ou enregistrez un projet pour l’alimenter.', 'Fichier'),
 
     /* ---- actions des menus contextuels ---- */
     auditionEvent: () => {
@@ -4452,6 +4472,7 @@
     TRACKS: TRACKS,
     TRACK_CTL: TRACK_CTL,
     renderTracksNow: () => { renderTracks(); renderLanes(); renderOverview(); updateCursor(); },
+    renderMenusNow: () => renderMenus(),
     editing: { removeParts: removeParts, splitAt: splitAt, nudgeParts: nudgeParts, undoOnce: undoOnce,
                toolbarSetup: toolbarSetup, rulerMenu: rulerMenu, applyToolbarItems: applyToolbarItems },
     state: state,

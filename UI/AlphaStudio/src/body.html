@@ -79,7 +79,7 @@
       </svg>
       <span class="lg-name">ALPHA<em>&nbsp;STUDIO</em></span>
     </div>
-    <div class="win-title"><b>Démo_Alpha_01</b> — Fenêtre de projet&nbsp;&nbsp;·&nbsp;&nbsp;ALPHA Studio 0.5.0</div>
+    <div class="win-title" id="winTitle"><b>(sans titre)</b> — Fenêtre de projet&nbsp;&nbsp;·&nbsp;&nbsp;ALPHA Studio 0.5.0</div>
     <div class="winbtns">
       <button class="winbtn alpha-fit" data-alpha-command="windowFitToScreen" title="Adapter à l'écran">⤢</button>
       <button class="winbtn" data-alpha-command="windowMinimize" title="Réduire"><svg><use href="#i-min"/></svg></button>
@@ -361,7 +361,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
   <!-- ================= BARRE D'ÉTAT ================= -->
   <div id="statusbar">
     <div class="sb-cell"><span class="sb-led"></span><span id="sbStatus">Prêt</span></div>
-    <div class="sb-cell"><span class="sb-k">Projet</span><span class="sb-v">Démo_Alpha_01</span><span class="sb-sep"></span><span class="sb-k">Tempo</span><span class="sb-v">120,000</span><span class="sb-sep"></span><span class="sb-k">Signature</span><span class="sb-v">4/4</span></div>
+    <div class="sb-cell"><span class="sb-k">Projet</span><span class="sb-v" id="sbProject">(sans titre)</span><span class="sb-sep"></span><span class="sb-k">Tempo</span><span class="sb-v" id="sbTempo">—</span><span class="sb-sep"></span><span class="sb-k">Signature</span><span class="sb-v" id="sbSig">—</span></div>
     <div class="sb-cell"><span class="sb-k">Fréq.</span><span class="sb-v">48 000 Hz</span><span class="sb-sep"></span><span class="sb-k">Résolution</span><span class="sb-v">24 bit</span><span class="sb-sep"></span><span class="sb-k">Piste</span><span class="sb-v" id="sbTrack">07 · Voix Lead</span></div>
     <div class="sb-cell"><span class="sb-k">Outil</span><span class="sb-v" id="sbTool">Flèche</span><span class="sb-sep"></span><span class="sb-k">Accrochage</span><span class="sb-v" id="sbSnap">Grille · Barre</span></div>
     <div class="sb-cell"><span class="sb-k">Espace de travail</span><span class="sb-v" id="sbWorkspace">—</span><span class="sb-sep"></span><span class="sb-k">Fenêtres</span><span class="sb-v" id="sbWins">0</span></div>

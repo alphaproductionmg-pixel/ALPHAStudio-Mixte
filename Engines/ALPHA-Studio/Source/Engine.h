@@ -4292,6 +4292,45 @@ public:
         return {};
     }
 
+    /* AUDIT v6 — ouvrir un projet récent : l'entrée est cherchée dans la liste
+       réelle (recents.xml / state.recents) ; le fichier est chargé s'il existe.
+       Aucun succès annoncé si le projet est introuvable. */
+    String openRecentReal (const alpha::JsonValue& p)
+    {
+        const auto name = alphaString (alpha::jString (p, "name"));
+        if (name.isEmpty()) { lastStatus = TR ("openRecent : nom de projet absent."); return lastStatus; }
+        for (const auto& r : core.state.recents)
+        {
+            if (alphaString (r.name) != name && alphaString (r.path) != name) continue;
+            const File f (alphaString (r.path));
+            if (! f.existsAsFile())
+            {
+                lastStatus = TR ("Projet récent introuvable sur le disque : ") + f.getFullPathName();
+                if (onChanged) onChanged();
+                return lastStatus;
+            }
+            if (f.hasFileExtension (".alpha"))
+            {
+                const auto err = loadProject (f);
+                if (err.isNotEmpty() && err.contains (TR ("invalide"))) { lastStatus = err; return lastStatus; }
+            }
+            else if (! loadProjectJson (f))
+            {
+                lastStatus = TR ("Fichier projet illisible : ") + f.getFullPathName();
+                if (onChanged) onChanged();
+                return lastStatus;
+            }
+            addRecentReal (f);
+            lastStatus = TR ("Projet récent ouvert : ") + f.getFileName();
+            setCommandDetail (lastStatus);
+            if (onChanged) onChanged();
+            return {};
+        }
+        lastStatus = TR ("« ") + name + TR (" » n'est pas dans la liste des projets récents.");
+        if (onChanged) onChanged();
+        return lastStatus;
+    }
+
     String clearRecentsReal()
     {
         if (! core.command ("clearRecents", alpha::JsonValue())) { lastStatus = alphaString (core.lastError); return lastStatus; }
@@ -5106,6 +5145,7 @@ public:
         if (cmd == "getProjectLibrary") { libraryResult = projectLibraryJson(); return {}; }
         if (cmd == "closeProject") { const auto e = closeProjectReal(); if (e.isNotEmpty()) return e; return {}; }
         if (cmd == "clearRecents") { const auto e = clearRecentsReal(); if (e.isNotEmpty()) return e; return {}; }
+        if (cmd == "openRecent") { const auto e = openRecentReal (p); if (e.isNotEmpty()) return e; return {}; }
         if (cmd == "removeEmptyTracks")
         {
             const auto e = dispatchCore ("removeEmptyTracks", p, true);

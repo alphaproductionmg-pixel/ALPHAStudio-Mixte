@@ -285,6 +285,7 @@
     root.dataset.alphaVersion = String(snapshot.appVersion || '0.5.0');
   }
 
+  let lastRecentsSignature = '';
   function applyState(snapshot) {
     snapshot = parseSnapshot(snapshot);
     if (!snapshot || !Array.isArray(snapshot.tracks)) return;
@@ -292,6 +293,18 @@
     try {
       lastSnapshot = clone(snapshot);
       applyDisplayMetrics(snapshot);
+      /* AUDIT v6 — titre de fenêtre et barre d'état suivent le projet RÉEL du
+         moteur (nom, tempo, signature) au lieu de valeurs figées inventées. */
+      const realName = (snapshot.name && String(snapshot.name).trim()) ? String(snapshot.name).trim() : '(sans titre)';
+      const setTxt = (sel, txt) => { const el = document.querySelector(sel); if (el && el.textContent !== txt) el.textContent = txt; };
+      setTxt('#sbProject', realName);
+      setTxt('#winTitle b', realName);
+      if (Number.isFinite(Number(snapshot.bpm))) setTxt('#sbTempo', Number(snapshot.bpm).toFixed(3).replace('.', ','));
+      const sigs = snapshot.signatures;
+      if (Array.isArray(sigs) && sigs.length && sigs[sigs.length - 1]) {
+        const sg = sigs[sigs.length - 1];
+        setTxt('#sbSig', (sg.beats || 4) + '/' + (sg.unit || 4));
+      }
       lastProjectSignature = JSON.stringify(normaliseProject(snapshot));
       const signature = JSON.stringify(snapshot.tracks.map(t => ({
         name: t.name, volumeDb: t.volumeDb, pan: t.pan, mute: t.mute,
@@ -354,6 +367,12 @@
       /* J1.d : les niveaux publiés par AlphaEngine animent les compteurs. */
       if (window.ALPHA_AUDIO_METERS && window.ALPHA_AUDIO_METERS.fromNative) {
         window.ALPHA_AUDIO_METERS.fromNative(snapshot);
+      }
+      /* AUDIT v6 — le menu « Ouvrir récemment » suit la liste RÉELLE du moteur. */
+      const recentsSignature = JSON.stringify(snapshot.recents || []);
+      if (recentsSignature !== lastRecentsSignature) {
+        lastRecentsSignature = recentsSignature;
+        if (A.renderMenusNow) A.renderMenusNow();
       }
       const historySignature = JSON.stringify(snapshot.history || []) + ':' + String(snapshot.historyIndex || 0);
       if (historySignature !== lastHistorySignature) {

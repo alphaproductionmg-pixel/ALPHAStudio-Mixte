@@ -52,9 +52,19 @@ test('disponibilité — aucune annonce de réussite inventée (sources et livra
     'OUT 15 / OUT 16',                               // affectations Control Room fictives
     'Sony 9-pin (Alpha)',                            // appareil de télécommande fictif
     'Nord Lead (externe)',                            // instrument externe fictif
-    'Synchronisation ASIO appliquée'                  // synchro pilote inventée
+    'Synchronisation ASIO appliquée',                 // synchro pilote inventée
+    'Reset envoyé : tous les contrôleurs',            // reset MIDI inventé
+    'Notes doublées retirées',                        // fusion de notes inventée
+    'Modèle de piste exporté',                        // fichier .trackpreset inventé
+    'deviennent indépendantes dans le projet natif',  // copie réelle inventée
+    'est envoyée au contrôleur',                      // affectation Remote inventée
+    'Démo_Alpha_01',                                  // projet récent fictif
+    'Session_Mars_v3',                                // projet récent fictif
+    'Montage_Pub_30s',                                // projet récent fictif
+    'Maquette_Album_02'                               // projet récent fictif
   ];
-  const cibles = { 'windows.js': W1, 'windows2.js': W2, 'windows3.js': W3, 'alpha-studio.html': HTML };
+  const APP = read('UI/AlphaStudio/src/app.js');
+  const cibles = { 'windows.js': W1, 'windows2.js': W2, 'windows3.js': W3, 'app.js': APP, 'alpha-studio.html': HTML };
   for (const [nom, contenu] of Object.entries(cibles))
     for (const faux of FAUX)
       assert.ok(!contenu.includes(faux), `annonce inventée encore présente dans ${nom} : « ${faux} »`);
@@ -202,4 +212,29 @@ test('disponibilité — livrable reconstruit avec les capacités réelles', () 
     'setKeyCommand', 'removeKeyCommand', 'resetKeyCommands', 'addSignature', 'exportOmf', 'importOmf'])
     assert.ok(HTML.includes(commande), `commande réelle absente du livrable : ${commande}`);
   assert.ok(HTML.length > 1000000, 'livrable reconstruit (taille cohérente)');
+});
+
+test('disponibilité — projets récents : commande openRecent réelle, menu dynamique', () => {
+  const APP = read('UI/AlphaStudio/src/app.js');
+  // le moteur charge réellement le projet récent (Engine.h)
+  assert.match(ENGINE, /String openRecentReal/);
+  assert.match(ENGINE, /cmd == "openRecent"/);
+  // l'UI passe par l'envoi vérifié et régénère le menu depuis state.recents
+  assert.match(APP, /sendChecked\('openRecent'/);
+  assert.match(APP, /function recentItems\(\)/);
+  assert.match(APP, /st\.recents/);
+});
+
+test('disponibilité — MIDI/Remote/warp : mentions non implémenté explicites (app.js)', () => {
+  const APP = read('UI/AlphaStudio/src/app.js');
+  for (const mention of [
+    'Reset des contrôleurs MIDI : NON IMPLÉMENTÉ',
+    'Supprimer les notes doublées : NON IMPLÉMENTÉ',
+    'Quantifier les longueurs de notes : NON IMPLÉMENTÉ',
+    'Legato : NON IMPLÉMENTÉ',
+    'Exporter un modèle de piste : NON IMPLÉMENTÉ',
+    'Rendre les copies indépendantes : NON IMPLÉMENTÉ',
+    'Périphériques Remote / contrôleur tactile : NON IMPLÉMENTÉ',
+    'Synchronisation externe : NON IMPLÉMENTÉE'
+  ]) assert.ok(APP.includes(mention), 'mention manquante dans app.js : ' + mention);
 });

@@ -560,7 +560,7 @@
         return '<tr' + (st.tcCol === 'Aucune' ? ' class="notc"' : '') + '><td class="tmc">' + fmtS(p) + '</td>' + tds + '</tr>';
       }).join('');
       return {
-        html: '<div class="ts-head"><span class="pj">Démo_Alpha_01</span><span class="ed">Régie A</span>' +
+        html: '<div class="ts-head"><span class="pj">' + esc(realProjectName()) + '</span><span class="ed">Régie A</span>' +
           '<span class="hd">Feuille de pistes — session 1</span></div>' +
           '<table class="ts" style="min-width:' + (118 + tracks.length * 112) + 'px"><thead><tr>' +
           '<th class="thc" style="width:112px">Position</th>' +
@@ -585,7 +585,7 @@
       '<label>Colonne temps</label><button class="w-btn" data-tstc style="min-width:118px">' + st.tcCol + ' ▾</button>' +
       '<label class="dlg-check" style="margin:0"><input type="checkbox" data-tslead> Sans zéros initiaux</label>' +
       '<span class="grp">En-tête</span>' +
-      '<label>Projet</label><span class="w-field">Démo_Alpha_01</span>' +
+      '<label>Projet</label><span class="w-field">' + esc(realProjectName()) + '</span>' +
       '<label>Ingénieur</label><span class="w-field">Régie A</span>' +
       '<label>En-tête</label><span class="w-field">Feuille de pistes — session 1</span>' +
       '<span class="grp">Filtres</span>' +
@@ -658,11 +658,21 @@
     };
   }
 
+  /* AUDIT v6 — nom RÉEL du projet publié par le moteur (state.project.name).
+     Aucun nom de projet inventé dans les feuilles de pistes et dialogues. */
+  function realProjectName() {
+    try {
+      const n = A && A.project && A.project.name;
+      if (n && String(n).trim()) return String(n).trim();
+    } catch (e) { /* A peut ne pas être exposé */ }
+    return '(sans titre)';
+  }
+
   /* =====================================================================
      5. CONFIGURATION DU PROJET / PRÉFÉRENCES / PÉRIPHÉRIQUES
      ===================================================================== */
   const PROJECT = {
-    name: 'Démo_Alpha_01', start: '0001.01.01.000', length: '0064.01.01.000',
+    name: '(sans titre)', start: '0001.01.01.000', length: '0064.01.01.000',
     frameRate: '25 ips', sampleRate: '48 000 Hz', bitDepth: '24 bit', tempo: '120,000', signature: '4/4',
     recordPath: 'Alpha_Audio/', display: 'Barres + Temps'
   };
@@ -671,7 +681,7 @@
     const html =
       '<div class="dlg"><div class="dlg-body" style="display:block;overflow:auto;padding:10px">' +
       '<h5>Configuration du projet</h5>' +
-      dlgRow('Nom du projet', 'Démo_Alpha_01') +
+      dlgRow('Nom du projet', esc(realProjectName())) +
       dlgRow('Début', PROJECT.start) +
       dlgRow('Longueur', PROJECT.length) +
       dlgRow('Décalage d’affichage', '0:00:00:00', true) +
@@ -1775,7 +1785,7 @@
     };
     const BUS = ['Stéréo Out', 'Bus Drums', 'FX 1 · Réverb Space', 'Voix lead', 'Basses', 'Metronome'];
     const st = {
-      name: 'Démo_Alpha_01_mix', path: 'Alpha/Audio/Mixdown', useProj: true,
+      name: realProjectName() + '_mix', path: 'Alpha/Audio/Mixdown', useProj: true,
       fmt: 'Broadcast Wave (.wav)', samp: '48 000 Hz', bits: '24 bit', dith: 'Aucun',
       bwf: true, outputs: 'Stéréo Out', mono: false, split: false,
       rt: false, upd: false, pool: true, track: true, close: false, audition: '0,0 dB'
