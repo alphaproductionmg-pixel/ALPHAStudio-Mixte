@@ -547,14 +547,16 @@ public:
                     const double spb = jmax (1.0, clock->beatSamples.load());
                     const int64 barStart = clock->barStartSamples.load();
                     const int beatsInBar = jmax (1, clock->beatsPerBar.load());
+                    const int64 samplesPerBar = jmax<int64> (1, (int64) std::llround (spb * beatsInBar));
                     for (int i = 0; i < n; ++i)
                     {
                         const int64 a = pos + i;
                         const int64 rel = a - barStart;
                         if (rel < 0) continue;
-                        const int64 beat = (int64) ((double) rel / spb);
-                        const double off = (double) rel - (double) beat * spb;
-                        if (beat < beatsInBar && off < 0.03 * sr)
+                        const int64 inBar = rel % samplesPerBar;
+                        const int64 beat = (int64) ((double) inBar / spb);
+                        const double off = (double) inBar - (double) beat * spb;
+                        if (off < 0.03 * sr)
                         {
                             const float env = (float) std::exp (-off / (0.006 * sr));
                             const float frequency = beat == 0 ? 1600.0f : 1050.0f;
