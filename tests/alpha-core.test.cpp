@@ -859,7 +859,7 @@ static void testAuditDisponibilite()
     assert (std::abs (core.state.bpmAt (10.0) - 100.0) < 1e-9);
     JsonValue d1 (JsonValue::Type::Object); d1["bars"] = JsonValue (1.0);
     assert (! core.command ("removeTempoEvent", d1));                      // le projet garde un tempo
-    assert (core.lastError.find ("conserver un tempo") != std::string::npos);
+    assert (core.lastError.find ("tempo initial ne peut pas être supprimé") != std::string::npos);
 
     // --- signature réelle (utilisée par le Beat Calculator)
     JsonValue sig (JsonValue::Type::Object);
