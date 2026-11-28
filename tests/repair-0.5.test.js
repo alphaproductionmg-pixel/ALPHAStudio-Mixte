@@ -30,7 +30,7 @@ test('réparation 0.5.0 — installateur Inno Setup, WebView2 Evergreen et CI Wi
   assert.match(workflow, /Désinstallation silencieuse/);
   assert.match(workflow, /\/DIR=\$install/);
   assert.doesNotMatch(workflow, /DIR=\\\"/);
-  assert.ok(workflow.indexOf("name: Publier l'installateur Windows 0.5.1") < workflow.indexOf('name: Test silencieux installation / désinstallation'));
+  assert.ok(workflow.indexOf("name: Publier l'installateur Windows 0.5.2") < workflow.indexOf('name: Test silencieux installation / désinstallation'));
   assert.match(workflow, /ALPHAStudio-Setup-0\.5\.1-x64\.exe/);
   assert.match(workflow, /name: ALPHAStudio-Setup-0\.5\.1-x64/);
   assert.doesNotMatch(workflow, /CMAKE_BUILD_TYPE/);
