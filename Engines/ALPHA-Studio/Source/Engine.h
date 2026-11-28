@@ -702,15 +702,16 @@ public:
                         const int beat = jlimit (0, numerator - 1,
                             (int) std::floor ((musicalBar - barIndex) * numerator + 1.0e-8));
                         const int64 beatKey = (int64) barIndex * 64 + beat;
-                        if (beatKey != previousBeat)
+                        previousBeat = beatKey;
+                        const double beatStartBar = (double) barIndex + (double) beat / (double) numerator;
+                        if (beatKey != previousBeat || i == 0)
                         {
-                            clickStart = at;
+                            clickStart = clock->sampleAtBars (beatStartBar);
                             clickBeat = beat;
                         }
-                        previousBeat = beatKey;
-                        const int64 offSamples = at - clickStart;
-                        if (clickStart != std::numeric_limits<int64>::min() && offSamples >= 0
-                            && offSamples < (int64) (0.03 * sr))
+                        const int64 offSamples = clickStart == std::numeric_limits<int64>::min()
+                            ? std::numeric_limits<int64>::max() : at - clickStart;
+                        if (offSamples >= 0 && offSamples < (int64) (0.03 * sr))
                         {
                             const double off = (double) offSamples;
                             const float env = (float) std::exp (-off / (0.006 * sr));
