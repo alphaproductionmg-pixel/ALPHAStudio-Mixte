@@ -63,7 +63,13 @@ static void pump (AlphaEngine& e, int blocks, int size = 512)
 {
     AudioBuffer<float> buf (2, size);
     MidiBuffer mb;
-    for (int i = 0; i < blocks; ++i) { buf.clear(); e.graph.processBlock (buf, mb); }
+    e.transport.refreshAudioTempoMap();
+    for (int i = 0; i < blocks; ++i)
+    {
+        e.transport.updateMusicalPosition (e.transport.pos.load(), e.sr());
+        buf.clear();
+        e.graph.processBlock (buf, mb);
+    }
 }
 static double windowRms (const File& f, double fromSec, double toSec)
 {
@@ -362,6 +368,8 @@ static void testTempoTransport()
     e.transport.pos.store ((int64) std::llround (trackSeconds * e.sr()));
     e.transport.playing.store (true);
     e.tempoTick();
+    e.transport.refreshAudioTempoMap();
+    e.transport.updateMusicalPosition (e.transport.pos.load(), e.sr());
     CHECK (std::abs (e.transport.bpm.load() - 60.0) < 1e-6, "tempo transport suit l'événement à la barre 5");
     CHECK (e.transport.beatsPerBar.load() == 7, "métrique 7/8 publiée au moteur audio");
     CHECK (std::abs (e.transport.currentBar.load() - 5.0) < 1e-8, "position de mesure publiée pour l'automation temps réel");
@@ -369,11 +377,25 @@ static void testTempoTransport()
     CHECK (std::abs ((double) e.transport.barStartSamples.load() / e.sr() - trackSeconds) < 1.0 / e.sr(),
            "début de mesure aligné sur la carte tempo");
 
+    // La position musicale et le tempo changent pendant la lecture sans
+    // attendre une nouvelle commande ou un nouvel instantané UI.
+    const double midBarSeconds = e.core.state.secondsAtBars (5.5);
+    e.transport.pos.store ((int64) std::llround (midBarSeconds * e.sr()));
+    e.transport.updateMusicalPosition (e.transport.pos.load(), e.sr());
+    CHECK (std::abs (e.transport.currentBar.load() - 5.5) < 1e-7,
+           "position fractionnaire exacte au milieu d'une mesure");
+    CHECK (std::abs (e.transport.bpm.load() - 60.0) < 1e-6,
+           "tempo de la portion courante conservé avant le prochain événement");
+    CHECK (std::abs (e.transport.beatSamples.load() - e.sr() * 0.5) < 2.0,
+           "durée du temps recalculée depuis le segment courant");
+
     // Le mode fixe ignore les événements de tempo, sans perdre les signatures.
     e.core.state.tempoMode = "fixed";
     const double fixedSeconds = e.core.state.secondsAtBarsFixedTempo (5.0, 100.0);
     e.transport.pos.store ((int64) std::llround (fixedSeconds * e.sr()));
     e.tempoTick();
+    e.transport.refreshAudioTempoMap();
+    e.transport.updateMusicalPosition (e.transport.pos.load(), e.sr());
     CHECK (std::abs (e.transport.bpm.load() - 100.0) < 1e-6, "tempo fixe réellement appliqué");
     CHECK (e.transport.beatsPerBar.load() == 7, "signature conservée en mode fixe");
     CHECK (std::abs ((double) e.transport.barStartSamples.load() / e.sr() - fixedSeconds) < 1.0 / e.sr(),
