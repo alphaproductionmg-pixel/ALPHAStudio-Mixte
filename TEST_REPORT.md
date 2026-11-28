@@ -116,6 +116,15 @@ vérifiés après publication : voir le tableau ajouté en section 3.1.
 
 Le présent complément (section 3.1) est poussé après vérification de ces runs.
 
+### 3.2 CI des commits POINT 1 (`ed7d378`, `9f7ba7f`, `c948697`)
+
+- Run 46125843517 — « J1 Web Audio regression » : **succès** (22 s).
+- Run 46125843501 — « Windows JUCE/WebView2 build » : **succès** (4 m 35 s) —
+  le moteur POINT 1 (TrackSource différenciée, SendProcessor, bus
+  dynamiques, routage réel) compile avec **MSVC réel** sur
+  `windows-2022` ; l'artefact installateur est produit. Le rendu sonore sur
+  carte audio reste non testé (W-3).
+
 ## 4. Ce qui N'A PAS été testé (limites honnêtes)
 
 - **Chargement XML `.alpha` avec médias et plugins VST3 réels** : non testé —
