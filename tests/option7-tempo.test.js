@@ -1,0 +1,54 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+
+const read = (path) => fs.readFileSync(path, 'utf8');
+const engine = read('Engines/ALPHA-Studio/Source/Engine.h');
+const core = read('Engines/ALPHA-Studio/Source/AlphaProjectCore.h');
+const app = read('UI/AlphaStudio/src/app.js');
+const windows = read('UI/AlphaStudio/src/windows.js');
+
+test('la carte tempo est publiée sans lire ProjectState depuis le thread audio', () => {
+  assert.match(engine, /publishTempoMap\s*\(/);
+  assert.match(engine, /refreshAudioTempoMap\s*\(/);
+  assert.match(engine, /tempoMapRevision/);
+  assert.match(engine, /nextTempoBoundaryAfter\s*\(/);
+  assert.match(engine, /transport\.refreshAudioTempoMap\(\);/);
+});
+
+test('la lecture et le rendu découpent les blocs aux changements de tempo', () => {
+  assert.match(engine, /nextTempoBoundaryAfter\s*\(pos\)/);
+  assert.match(engine, /nextTempoBoundaryAfter\s*\(renderPos\)/);
+  assert.match(engine, /updateMusicalPosition\s*\(/);
+});
+
+test('automation utilise la position musicale fractionnaire réelle', () => {
+  assert.match(engine, /const double bars = clock->currentBar\.load/);
+  assert.doesNotMatch(engine, /samplesPerBar = .*clock->beatSamples/);
+});
+
+test('le métronome suit les frontières musicales exactes', () => {
+  assert.match(engine, /beatKeyAtSample\s*\(/);
+  assert.match(engine, /sampleAtBars\s*\(beatStartBar\)/);
+});
+
+test('le mode fixe conserve la carte Track pour un retour ultérieur', () => {
+  const setTempo = core.match(/static bool setTempo\s*\([\s\S]*?static bool setLoop/);
+  const setFixed = core.match(/static bool setFixedTempo\s*\([\s\S]*?static bool setTrackTempo/);
+  const setMode = core.match(/static bool setTempoMode\s*\([\s\S]*?static bool setFixedTempo/);
+  assert.ok(setTempo && setFixed && setMode);
+  assert.doesNotMatch(setTempo[0], /tempoEvents\s*=/);
+  assert.doesNotMatch(setFixed[0], /tempoEvents\s*=/);
+  assert.doesNotMatch(setMode[0], /tempoEvents\s*=/);
+});
+
+test('les signatures sont limitées aux positions de mesure entière et aux dénominateurs supportés', () => {
+  assert.match(core, /Un changement de signature doit commencer au début d'une mesure entière/);
+  assert.match(core, /v\.denominator != 2 && v\.denominator != 4 && v\.denominator != 8 && v\.denominator != 16/);
+  assert.match(windows, /data-sigbar value="1" type="number" min="1" step="1"/);
+  assert.match(windows, /!Number\.isInteger\(bars\)/);
+});
+
+test('la ligne de tempo affiche le tempo actif en mode fixe et la carte en mode piste', () => {
+  assert.match(app, /const activeTempoEvents = state\.tempoMode === 'track'/);
+});
