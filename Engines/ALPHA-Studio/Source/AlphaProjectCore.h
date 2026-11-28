@@ -2298,7 +2298,11 @@ private:
             bool touched = false;
             for (auto& e : s.tempoEvents)
                 if (e.bars <= 1.0 + 1.0e-9) { e.bpm = s.bpm; touched = true; }
-            if (! touched) s.tempoEvents.insert (s.tempoEvents.begin(), TempoEvent { 1.0, s.bpm });
+            if (! touched)
+            {
+                if (s.tempoEvents.size() >= 1023) { err = "Carte de tempo pleine (1023 événements maximum)"; return false; }
+                s.tempoEvents.insert (s.tempoEvents.begin(), TempoEvent { 1.0, s.bpm });
+            }
         }
         return true;
     }
@@ -3399,6 +3403,8 @@ private:
         { err = "Tempo invalide : la plage autorisée est 20 à 300 BPM"; return false; }
         for (auto& e : s.tempoEvents)
             if (std::fabs (e.bars - bars) < 1e-9) { e.bpm = bpm; s.bpm = s.bpmAt (s.positionBars); return true; }
+        if (s.tempoEvents.size() >= 1023)
+        { err = "Carte de tempo pleine (1023 événements maximum)"; return false; }
         s.tempoEvents.push_back ({ bars, bpm });
         std::sort (s.tempoEvents.begin(), s.tempoEvents.end(), [] (const TempoEvent& a, const TempoEvent& b) { return a.bars < b.bars; });
         s.bpm = s.bpmAt (s.positionBars);
@@ -3434,6 +3440,8 @@ private:
         { err = "Dénominateur invalide : valeurs autorisées 2, 4, 8 ou 16"; return false; }
         for (auto& e : s.signatures)
             if (std::fabs (e.bars - v.bars) < 1e-9) { e = v; return true; }
+        if (s.signatures.size() >= 1023)
+        { err = "Carte de métrique pleine (1023 changements maximum)"; return false; }
         s.signatures.push_back (v);
         std::sort (s.signatures.begin(), s.signatures.end(), [] (const SignatureEvent& a, const SignatureEvent& b) { return a.bars < b.bars; });
         return true;
