@@ -1,6 +1,6 @@
 # FEATURE_STATUS — ALPHA Studio 0.5.2
 
-État honnête des fonctionnalités au 19 novembre 2026, après le cycle 2.
+État honnête des fonctionnalités au 28 novembre 2026, après les corrections de l'option 7.
 
 **Légende des statuts** (aucun statut n'est gonflé artificiellement) :
 
@@ -101,12 +101,12 @@
 | Conversion secondes → mesure avec carte de tempo et métrique | Implémentée | Tests aller-retour fractionnaires passés sur CI |
 | Mode FIX : tempo fixe + changements de signature | Implémenté | Tests dédiés passés sur CI |
 | Mode TRACK : suivi des événements de tempo à la position réelle | Implémenté via segments publiés atomiquement | Test C++ exécutable du constructeur et du suivi réel ; CI interne PASS |
-| Clips audio, durées/décalages, punch, prises, boucles, seek et espaces de travail | Convertis via la carte tempo/signature du projet | Syntaxe C++/JUCE + build Windows PASS |
+| Clips audio, durées/décalages, punch, prises, boucles, seek et espaces de travail | Convertis via la carte tempo/signature du projet | Tests de conversions du noyau PASS ; graphe temps réel/hardware à valider |
 | Automation temps réel | `currentBar` fractionnaire exact mis à jour avant chaque bloc audio ; découpage aux changements de tempo | Test C++ exécutable de la position fractionnaire ; validation complète du graphe/hardware restante |
 | Métronome : frontière de chaque temps calculée depuis la carte, accent de mesure et enveloppe conservée entre blocs | Implémenté dans le moteur | Test C++ exécutable des frontières de temps ; rendu audio matériel restant |
 | Boucles en mode TRACK/FIX | Positions recalculées selon la carte et le taux d'échantillonnage ; découpage temps réel et hors ligne aux frontières tempo/boucle | Test de transport et compilation Windows en cours |
-| Affichage de la carte de tempo | Courbe réelle depuis snapshot moteur | J1 : 71/71 tests PASS |
-| Timecode depuis le curseur | Conversion via `secondsAtBar`, tempo/métrique réels et cadence projet ; frames normalisées | Test de contrat JavaScript |
+| Affichage de la carte de tempo | Courbe réelle depuis snapshot moteur | Suite JavaScript : 80/80 PASS |
+| Timecode depuis le curseur | Conversion via `secondsAtBar`, tempo/métrique réels et cadence projet ; frames normalisées | Test de contrat JavaScript PASS |
 | Édition UI des événements tempo/signature | Éditeur ajouté ; signatures limitées aux mesures entières ; courbe plate en mode fixe | Tests JavaScript : 80/80 PASS |
 | Tests matériels audio Windows | Non exécutés | À effectuer sur la machine utilisateur avant validation finale |
 
