@@ -443,9 +443,14 @@ static void testAuditV6ExtendedModel()
     assert (tempoModes.command ("addTempoEvent", commandPayload ({ { "bars", JsonValue (5.0) }, { "bpm", JsonValue (66.0) } })));
     assert (tempoModes.state.bpm == 110.0); // éditer la carte inactive ne modifie pas le tempo fixe
     assert (tempoModes.state.tempoEvents.size() == 3);
+    tempoModes.state.positionBars = 6.0;
     assert (tempoModes.command ("setTempoMode", commandPayload ({ { "mode", JsonValue ("track") } })));
     assert (tempoModes.state.tempoEvents.size() == 3);
     assert (std::abs (tempoModes.state.bpmAt (4.0) - 72.0) < 1e-9);
+    assert (std::abs (tempoModes.state.bpm - 66.0) < 1e-9);
+    assert (tempoModes.command ("setTempo", commandPayload ({ { "bpm", JsonValue (80.0) } })));
+    assert (std::abs (tempoModes.state.tempoEvents[0].bpm - 80.0) < 1e-9);
+    assert (std::abs (tempoModes.state.bpm - 66.0) < 1e-9);
     assert (std::abs (tempoModes.state.bpmAt (6.0) - 66.0) < 1e-9);
     assert (! tempoModes.command ("setTempo", commandPayload ({ { "bpm", JsonValue (301.0) } })));
     ProjectCore tempoModesReload;
