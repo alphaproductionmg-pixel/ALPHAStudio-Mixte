@@ -4729,6 +4729,7 @@
     if (!sn) return;
     const previousTempoMap = JSON.stringify(state.tempoEvents || []);
     const previousSignatures = JSON.stringify(state.signatures || []);
+    const previousTempo = Number(state.tempo || 120);
     state.tempo = Number(sn.bpm || sn.fixedTempo || state.tempo || 120);
     if (Array.isArray(sn.tempoEvents)) state.tempoEvents = sn.tempoEvents.map((e) => ({
       bars: Number(e.bars) || 1, bpm: Number(e.bpm) || state.tempo
@@ -4758,7 +4759,8 @@
       tm.classList.toggle('on', state.tempoMode === 'track');
     }
     updateStatus();   // LEDs AutoR / AutoW / Punch In / Punch Out
-    if (previousTempoMap !== JSON.stringify(state.tempoEvents || []) ||
+    if (previousTempo !== state.tempo ||
+        previousTempoMap !== JSON.stringify(state.tempoEvents || []) ||
         previousSignatures !== JSON.stringify(state.signatures || [])) {
       renderTracks();
       renderLanes();
