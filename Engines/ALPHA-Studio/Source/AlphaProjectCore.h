@@ -3413,10 +3413,11 @@ private:
     static bool removeTempoEvent (ProjectState& s, const JsonValue& p, std::string& err)
     {
         const double bars = jNumber (p, "bars", -1.0);
+        if (! std::isfinite (bars)) { err = "Position de tempo invalide"; return false; }
+        if (bars <= 1.0 + 1.0e-9) { err = "Le tempo initial ne peut pas être supprimé"; return false; }
         for (size_t i = 0; i < s.tempoEvents.size(); ++i)
             if (std::fabs (s.tempoEvents[i].bars - bars) < 1e-9)
             {
-                if (s.tempoEvents.size() == 1) { err = "Le projet doit conserver un tempo"; return false; }
                 s.tempoEvents.erase (s.tempoEvents.begin() + static_cast<long> (i));
                 s.bpm = s.bpmAt (s.positionBars);
                 return true;
@@ -3449,10 +3450,11 @@ private:
     static bool removeSignature (ProjectState& s, const JsonValue& p, std::string& err)
     {
         const double bars = jNumber (p, "bars", -1.0);
+        if (! std::isfinite (bars)) { err = "Position de signature invalide"; return false; }
+        if (bars <= 1.0 + 1.0e-9) { err = "La signature initiale ne peut pas être supprimée"; return false; }
         for (size_t i = 0; i < s.signatures.size(); ++i)
             if (std::fabs (s.signatures[i].bars - bars) < 1e-9)
             {
-                if (s.signatures.size() == 1) { err = "Le projet doit conserver une mesure"; return false; }
                 s.signatures.erase (s.signatures.begin() + static_cast<long> (i));
                 return true;
             }
