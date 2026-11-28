@@ -6819,7 +6819,17 @@ private:
     }
     void updateRate()
     {
-        if (auto* d = deviceManager.getCurrentAudioDevice()) transport.sampleRate.store (d->getCurrentSampleRate());
+        if (auto* d = deviceManager.getCurrentAudioDevice())
+        {
+            const double nextRate = d->getCurrentSampleRate();
+            if (nextRate > 0.0 && std::abs (nextRate - transport.sampleRate.load()) > 0.5)
+            {
+                transport.sampleRate.store (nextRate);
+                // Les positions des événements sont stockées en échantillons :
+                // reconstruire la carte dès qu'on change de fréquence.
+                tempoTick();
+            }
+        }
     }
     void changeListenerCallback (ChangeBroadcaster*) override
     {
