@@ -10,6 +10,7 @@
   chaque mesure ; les bornes de boucle suivent la carte en mode TRACK.
 - La piste de tempo affiche les événements réellement reçus du moteur au lieu
   d'une ligne fictive à 120 BPM.
+- Une fenêtre « Piste de tempo » permet d'ajouter/remplacer/supprimer les événements BPM et les signatures ; chaque action n'est confirmée qu'après réponse positive du moteur.
 - Tests ajoutés pour les conversions mixtes 4/4 → 3/4 → 7/8, les événements
   de tempo, les conversions inverses et le transport en modes TRACK/FIX.
 - Cette section décrit les changements de la branche isolée
