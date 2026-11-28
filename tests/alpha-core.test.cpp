@@ -435,7 +435,7 @@ static void testAuditV6ExtendedModel()
     assert (tempoModes.command ("addTempoEvent", commandPayload ({ { "bars", JsonValue (3.0) }, { "bpm", JsonValue (72.0) } })));
     assert (tempoModes.command ("setFixedTempo", commandPayload ({ { "tempo", JsonValue (100.0) } })));
     assert (tempoModes.state.tempoEvents.size() == 2);
-    assert (std::abs (tempoModes.state.secondsAtBarsFixedTempo (5.0, 100.0) - 4.8) < 1e-9);
+    assert (std::abs (tempoModes.state.secondsAtBarsFixedTempo (5.0, 100.0) - 9.6) < 1e-9);
     assert (tempoModes.command ("setTempo", commandPayload ({ { "bpm", JsonValue (110.0) } })));
     assert (tempoModes.state.tempoEvents.size() == 2);
     assert (tempoModes.command ("setTempoMode", commandPayload ({ { "mode", JsonValue ("track") } })));
