@@ -101,6 +101,8 @@
 | Conversion secondes → mesure avec carte de tempo et métrique | Implémentée | Tests aller-retour fractionnaires passés sur CI |
 | Mode FIX : tempo fixe + changements de signature | Implémenté | Tests dédiés passés sur CI |
 | Mode TRACK : suivi des événements de tempo à la position réelle | Implémenté | Test moteur du transport ajouté |
+| Clips audio, durées/décalages, punch, prises, boucles, seek et espaces de travail | Convertis via la carte tempo/signature du projet | Syntaxe C++/JUCE en CI |
+| Automation temps réel | Position musicale dérivée du début de mesure et de la durée du temps publiés au thread audio | Syntaxe C++/JUCE en CI ; test comportemental ajouté |
 | Métronome : durée du temps et accent selon la métrique | Implémenté dans le moteur | Compilation/test CI en cours |
 | Boucles en mode TRACK/FIX | Recalculées selon la conversion du mode | Compilation/test CI en cours |
 | Affichage de la carte de tempo | Courbe réelle depuis snapshot moteur | J1 : 71/71 tests PASS |
