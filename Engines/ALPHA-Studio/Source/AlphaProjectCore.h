@@ -2277,9 +2277,12 @@ private:
         if (clip < 0 || clip >= static_cast<int> (s.tracks[static_cast<size_t> (track)].clips.size())) { err = "Indice de clip invalide"; return false; }
         return true;
     }
-    static bool setTempo (ProjectState& s, const JsonValue& p, std::string&)
+    static bool setTempo (ProjectState& s, const JsonValue& p, std::string& err)
     {
-        s.bpm = clampValue (jNumber (p, "bpm", s.bpm), 20.0, 300.0);
+        const double requestedBpm = jNumber (p, "bpm", s.bpm);
+        if (! std::isfinite (requestedBpm) || requestedBpm < 20.0 || requestedBpm > 300.0)
+        { err = "Tempo invalide : la plage autorisée est 20 à 300 BPM"; return false; }
+        s.bpm = requestedBpm;
         /* C8 — cohérence BPM / carte de tempo : avant, setTempo ne touchait
            que s.bpm tandis que bpmAt() restait piloté par tempoEvents (événement
            à 120 BPM en mesure 1 par défaut) : la barre de transport et le calcul
@@ -2422,9 +2425,9 @@ private:
         s.tempoMode = m;
         if (m == "fixed")
         {
-            // C8 — une seule valeur de tempo : le projet et la carte sont cohérents.
+            // Le mode fixe ignore la carte sans la détruire : le retour en mode
+            // piste doit restaurer tous les événements tempo précédemment créés.
             s.bpm = s.fixedTempo;
-            s.tempoEvents = { TempoEvent { 1.0, s.fixedTempo } };
         }
         else s.bpm = s.bpmAt (s.positionBars);
         return true;
@@ -2439,7 +2442,7 @@ private:
         s.tempoMode = "fixed";
         s.fixedTempo = t;
         s.bpm = t;
-        s.tempoEvents = { TempoEvent { 1.0, t } };
+        // Conserver tempoEvents : le mode fixe les ignore, il ne les efface pas.
         return true;
     }
     static bool setTrackTempo (ProjectState& s, const JsonValue&, std::string&)
@@ -3387,15 +3390,19 @@ private:
     }
 
     // ============================================ carte de tempo et mesures
-    static bool addTempoEvent (ProjectState& s, const JsonValue& p, std::string&)
+    static bool addTempoEvent (ProjectState& s, const JsonValue& p, std::string& err)
     {
-        const double bars = clampValue (jNumber (p, "bars", s.positionBars), 1.0, 100000.0);
-        const double bpm = clampValue (jNumber (p, "bpm", s.bpm), 20.0, 300.0);
+        const double bars = jNumber (p, "bars", s.positionBars);
+        const double bpm = jNumber (p, "bpm", s.bpm);
+        if (! std::isfinite (bars) || bars < 1.0 || bars > 100000.0)
+        { err = "Position tempo invalide : mesure comprise entre 1 et 100000 requise"; return false; }
+        if (! std::isfinite (bpm) || bpm < 20.0 || bpm > 300.0)
+        { err = "Tempo invalide : la plage autorisée est 20 à 300 BPM"; return false; }
         for (auto& e : s.tempoEvents)
             if (std::fabs (e.bars - bars) < 1e-9) { e.bpm = bpm; if (bars <= 1.0) s.bpm = bpm; return true; }
         s.tempoEvents.push_back ({ bars, bpm });
         std::sort (s.tempoEvents.begin(), s.tempoEvents.end(), [] (const TempoEvent& a, const TempoEvent& b) { return a.bars < b.bars; });
-        if (bars <= 1.0) s.bpm = bpm;
+        s.bpm = s.bpmAt (s.positionBars);
         return true;
     }
     static bool removeTempoEvent (ProjectState& s, const JsonValue& p, std::string& err)
@@ -3415,10 +3422,17 @@ private:
     static bool addSignature (ProjectState& s, const JsonValue& p, std::string& err)
     {
         SignatureEvent v;
-        v.bars = clampValue (jNumber (p, "bars", s.positionBars), 1.0, 100000.0);
-        v.numerator = static_cast<int> (clampValue (static_cast<double> (jInt (p, "numerator", 4)), 1.0, 16.0));
-        v.denominator = static_cast<int> (clampValue (static_cast<double> (jInt (p, "denominator", 4)), 1.0, 16.0));
-        if ((v.denominator & (v.denominator - 1)) != 0) { err = "Le dénominateur doit être une puissance de 2"; return false; }
+        v.bars = jNumber (p, "bars", s.positionBars);
+        v.numerator = jInt (p, "numerator", 4);
+        v.denominator = jInt (p, "denominator", 4);
+        if (! std::isfinite (v.bars) || v.bars < 1.0 || v.bars > 100000.0)
+        { err = "Position de signature invalide : mesure comprise entre 1 et 100000 requise"; return false; }
+        if (std::fabs (v.bars - std::round (v.bars)) > 1.0e-9)
+        { err = "Un changement de signature doit commencer au début d'une mesure entière"; return false; }
+        if (v.numerator < 1 || v.numerator > 16)
+        { err = "Numérateur invalide : valeurs autorisées de 1 à 16"; return false; }
+        if (v.denominator != 2 && v.denominator != 4 && v.denominator != 8 && v.denominator != 16)
+        { err = "Dénominateur invalide : valeurs autorisées 2, 4, 8 ou 16"; return false; }
         for (auto& e : s.signatures)
             if (std::fabs (e.bars - v.bars) < 1e-9) { e = v; return true; }
         s.signatures.push_back (v);
