@@ -71,6 +71,9 @@
     click: false, sync: false, autoR: false, autoW: false,
     punchIn: false, punchOut: false, autoScroll: true,
     playing: false, recording: false,
+    /* ---- cycle 2 (C8/transport) : valeurs synchronisées depuis le moteur ---- */
+    tempo: 120, tempoMode: 'fixed', recMode: 'Remplacer',
+    autoQ: false, autoQGrid: '1/16',
     /* ---- lot 5 : accrochage, règle, ligne d'info ---- */
     snapMode: 'Grille',
     snapEvents: true,
@@ -150,6 +153,38 @@
   function setPanel(k, v) { panels[k] = !!v; applyPanels(); }
   function getPanels() { return Object.assign({}, panels); }
   const keymap = Object.create(null);
+
+  /* C6 — keymap runtime RECONSTRUIT depuis les raccourcis réels du moteur
+     (snapshot.keyCommands). Les combos voyagent sous forme canonique :
+     modificateurs « Ctrl », « Alt », « Maj » + touche au format DOM
+     (« Espace » pour l'espace, noms anglais pour les touches spéciales),
+     exactement ce que construit bindKeys(). Les formes affichées (françaises)
+     et les formes moteur (défauts du noyau : « Space », « Ctrl+Shift+Z »…)
+     sont converties ici — plus de doublons ni de conflits entre les trois
+     notations. */
+  const ENGINE_TO_CANON = { Space: 'Espace', Shift: 'Maj' };
+  const CANON_TO_ENGINE = { Espace: 'Space', Maj: 'Shift' };
+  const DISPLAY_TO_CANON = {
+    Haut: 'ArrowUp', Bas: 'ArrowDown', Gauche: 'ArrowLeft', Droite: 'ArrowRight',
+    Suppr: 'Delete', Retour: 'Backspace', 'Entrée': 'Enter', 'Début': 'Home',
+    Fin: 'End', 'Page préc.': 'PageUp', 'Page suiv.': 'PageDown', Inser: 'Insert'
+  };
+  const CANON_TO_DISPLAY = {
+    ArrowUp: 'Haut', ArrowDown: 'Bas', ArrowLeft: 'Gauche', ArrowRight: 'Droite',
+    Delete: 'Suppr', Backspace: 'Retour', Enter: 'Entrée', Home: 'Début',
+    End: 'Fin', PageUp: 'Page préc.', PageDown: 'Page suiv.', Insert: 'Inser'
+  };
+  const mapCombo = (str, table) => String(str || '').split('+').filter(Boolean)
+    .map((t) => table[t] || (t.length === 1 ? t.toUpperCase() : t)).join('+');
+  const canonCombo = (str) => mapCombo(mapCombo(str, ENGINE_TO_CANON), DISPLAY_TO_CANON);
+  const engineCombo = (str) => mapCombo(canonCombo(str), CANON_TO_ENGINE);
+  const displayCombo = (str) => mapCombo(canonCombo(str), CANON_TO_DISPLAY);
+  /* actions des raccourcis par défaut du noyau qui portent un nom différent
+     de l'action UI équivalente (le noyau nomme ses commandes, l'UI ses actions) */
+  const ENGINE_ACTION_ALIASES = {
+    mixer: 'mix', automation: 'auto', muteSelected: 'mute',
+    deleteSelected: 'del', duplicateSelected: 'duplicate'
+  };
 
   /* ---------------------------------------------------------------- PISTES */
   const TRACKS = [
@@ -254,6 +289,43 @@
     [1, 'Intro'], [9, 'Couplet 1'], [17, 'Refrain 1'], [25, 'Couplet 2'],
     [33, 'Refrain 2'], [41, 'Pont'], [49, 'Final'], [57, 'Fin']
   ];
+  /* Lignes de marqueur : [0] bars, [1] nom, [2] 'cycle' | '', [3] endBars,
+     [4] id de session attribué par le moteur (C4). */
+
+  /* C4 — snapshot.markers APPLIQUÉ à l'affichage : la liste du moteur (mesure,
+     nom, cycle, fin, id de session) devient la liste UI. Les lignes locales
+     sont réutilisées par id (à défaut par bars+nom pour un ajout en attente de
+     confirmation) ; les ajouts locaux pas encore confirmés sont conservés en
+     fin de liste. removeMarker/renameMarker envoient cet id : le bon marqueur
+     est ciblé même après un tri moteur (addMarker trie par mesure),
+     markersFromSilences ou un Undo/Redo. */
+  function syncMarkersFromEngine(list) {
+    if (!Array.isArray(list)) return;
+    const next = [];
+    const used = [];
+    list.forEach((em) => {
+      const bars = Number(em && em.bars) || 1;
+      const name = String((em && em.name) || 'Marqueur');
+      const id = String((em && em.id) || '');
+      let row = null;
+      for (let k = 0; k < MARKERS.length; k++) {
+        const m = MARKERS[k];
+        if (used.indexOf(k) >= 0) continue;
+        if (id && m[4] === id) { row = m; used.push(k); break; }
+        if (id && !m[4] && Math.abs((Number(m[0]) || 1) - bars) < 1e-6 && String(m[1]) === name) { row = m; used.push(k); break; }
+      }
+      if (!row) row = [];
+      row[0] = bars;
+      row[1] = name;
+      row[2] = (em && em.cycle) ? 'cycle' : '';
+      row[3] = Number(em && em.endBars) || bars;
+      row[4] = id;
+      next.push(row);
+    });
+    MARKERS.forEach((m, k) => { if (!m[4] && used.indexOf(k) < 0) next.push(m); });
+    MARKERS.length = 0;
+    next.forEach((r) => MARKERS.push(r));
+  }
 
   /* ------------------------------------------------------------- UTILS */
   const pad = (n, l) => String(Math.floor(n)).padStart(l, '0');
@@ -1996,9 +2068,18 @@
     },
     /* ---------------- lot 8 : transport ---------------- */
     setRecMode: (m) => {
-      state.recMode = m;
-      $('#tpRecMode b').textContent = m;
-      toast('Mode d’enregistrement : <b>' + m + '</b>' + (m === 'Remplacer' ? ' — le nouvel enregistrement remplace ce qui est déjà là.' : ' — les prises sont empilées sur des lanes séparées.'), 'Enregistrement');
+      /* cycle 2 (demande 6) — RecMode réellement connecté : le mode est
+         mémorisé dans le projet et appliqué par le moteur à l'arrêt de
+         l'enregistrement (« Remplacer » supprime les événements chevauchés par
+         la prise, « Conserver »/« Prises » les empilent). */
+      nativeChecked('setRecMode', { mode: m }).then((r) => {
+        if (!r.ok) { toast('Échec réel : ' + (r.error || 'raison inconnue') + ' — mode d’enregistrement inchangé.', 'Enregistrement'); return; }
+        state.recMode = m;
+        $('#tpRecMode b').textContent = m;
+        toast('Mode d’enregistrement : <b>' + m + '</b>' + (m === 'Remplacer'
+          ? ' — la prise remplacera les événements qu’elle chevauche (appliqué par le moteur).'
+          : ' — les prises sont conservées et empilées (appliqué par le moteur).'), 'Enregistrement');
+      });
     },
     setCycleRec: (m) => { state.cycleRec = m; $('#tpCycleRec b').textContent = m; $('#sbStatus').textContent = 'Enregistrement en cycle : ' + m; },
     setPre: (s) => { state.pre = s; $('#tpPre b').textContent = s + ' s'; $('#sbStatus').textContent = 'Pré-roll : ' + s + ' s'; },
@@ -2040,10 +2121,13 @@
       const m = MARKERS[i];
       if (!m) return;
       if (b && b.sendChecked && (st.markers || []).length) {
-        /* suppression confirmée avant retrait de l'affichage */
-        nativeChecked('removeMarker', { markerIndex: i }).then((r) => {
+        /* suppression confirmée avant retrait de l'affichage ; C4 — la cible
+           est l'id de session du marqueur (à défaut bars+nom), plus un index
+           qui pouvait viser un autre marqueur après tri/Undo/markersFromSilences */
+        nativeChecked('removeMarker', { id: m[4] || '', bars: Number(m[0]) || 1, name: String(m[1] || ''), markerIndex: i }).then((r) => {
           if (!r.ok) { toast('Échec réel de la suppression : ' + (r.error || 'raison inconnue') + ' — marqueur conservé.', 'Marqueurs'); return; }
-          MARKERS.splice(i, 1);
+          const j = MARKERS.indexOf(m);
+          MARKERS.splice(j >= 0 ? j : i, 1);
           renderRuler(); renderLanes(); renderOverview();
           toast('Marqueur « ' + m[1] + ' » supprimé du projet natif (confirmé par le moteur, annulable).', 'Marqueurs');
         });
@@ -2086,11 +2170,19 @@
     },
     /* ---------------- lot 8 : transport, MIDI, inspecteur ---------------- */
     autoQ: (v) => {
-      state.autoQ = v !== 'off';
-      state.autoQVal = v;
-      $('#tpAutoQBtn').classList.toggle('on', state.autoQ);
-      const el = $('#tpAutoQ'); if (el) { el.classList.toggle('on', state.autoQ); el.querySelector('b').textContent = v === 'off' ? '—' : v; }
-      $('#sbStatus').textContent = 'Auto-Quantize : ' + (v === 'off' ? 'désactivé' : v);
+      /* cycle 2 (demande 6) — AutoQ réellement connecté : l'interrupteur et la
+         grille sont mémorisés dans le projet (setAutoQuantize) et appliqués par
+         le moteur (les notes MIDI importées sont quantifiées sur la grille). */
+      const grid = v === 'off' ? (state.autoQGrid || '1/16') : v;
+      nativeChecked('setAutoQuantize', { enabled: v !== 'off', grid: grid }).then((r) => {
+        if (!r.ok) { toast('Échec réel : ' + (r.error || 'raison inconnue') + ' — Auto-Quantize inchangé.', 'Auto-Quantize'); return; }
+        state.autoQ = v !== 'off';
+        state.autoQVal = v;
+        state.autoQGrid = grid;
+        $('#tpAutoQBtn').classList.toggle('on', state.autoQ);
+        const el = $('#tpAutoQ'); if (el) { el.classList.toggle('on', state.autoQ); el.querySelector('b').textContent = v === 'off' ? '—' : v; }
+        $('#sbStatus').textContent = 'Auto-Quantize : ' + (v === 'off' ? 'désactivé' : v + ' (mémorisé dans le projet)');
+      });
     },
     clearRolls: () => { ACTIONS.setPre(0); ACTIONS.setPost(0); toast('Pré-roll et post-roll remis à 0 s.', 'Transport'); },
     quickControls: (a) => {
@@ -2894,6 +2986,10 @@
     state.pos = Math.min(state.bars, Math.max(1, Number.isFinite(v) ? v : 1));
     updateCursor();
     if (follow !== false && state.autoScroll) ensureVisible();
+    /* cycle 2 (demande 6) — KeepVis réel : pendant la lecture, la vue suit le
+       curseur quand le bouton « Keep visual » est activé (l'état vient du
+       moteur, keepVisible, resynchronisé par applyEngineTransport). */
+    if (state.keepVis && state.playing) ensureVisible();
     return state.pos;
   }
 
@@ -3612,7 +3708,9 @@
       /* le renommage n'est confirmé dans le projet que sur réponse du moteur ;
          en cas d'échec, l'affichage local est restauré. */
       const avant = m[1];
-      nativeChecked('renameMarker', { markerIndex: i, name: m[1], bars: m[0], endBars: m[3] || 0, cycle: m[2] === 'cycle' }).then((r) => {
+      /* C4 — ciblage par id de session : le bon marqueur est renommé même si
+         la liste moteur a été triée ou remplacée entre-temps. */
+      nativeChecked('renameMarker', { id: m[4] || '', markerIndex: i, name: m[1], bars: m[0], endBars: m[3] || 0, cycle: m[2] === 'cycle' }).then((r) => {
         if (r.ok) { toast('Marqueur renommé dans le projet (confirmé par le moteur) : « ' + avant + ' ».', 'Marqueurs'); return; }
         m[1] = avant;
         renderRuler(); renderLanes(); renderOverview();
@@ -4056,23 +4154,77 @@
     $('#tpRec').addEventListener('click', () => ACTIONS.record());
     $('#tpClick').addEventListener('click', toggleClick);
     $('#tpSync').addEventListener('click', () => { state.sync = !state.sync; updateStatus(); $('#sbStatus').textContent = 'Synchronisation ' + (state.sync ? 'activée' : 'désactivée') + ' (MIDI Clock / MTC — matériel non validé)'; });
-    $('#tpAutoR').addEventListener('click', () => { state.autoR = !state.autoR; updateStatus(); });
-    $('#tpAutoW').addEventListener('click', () => { state.autoW = !state.autoW; updateStatus(); });
-    $('#tpPunchIn').addEventListener('click', () => { state.punchIn = !state.punchIn; updateStatus(); });
-    $('#tpPunchOut').addEventListener('click', () => { state.punchOut = !state.punchOut; updateStatus(); });
+    /* cycle 2 (demande 6) — bascules de transport RÉELLEMENT connectées au
+       moteur : chaque clic envoie la commande projet correspondante (vérifiée
+       par commandResult) ; en cas d'échec réel, la bascule est annulée et le
+       message du moteur est affiché. L'état publié par le moteur resynchronise
+       ensuite les boutons (applyEngineTransport). */
+    const sendTransportToggle = (cmd, payload, revert) => {
+      nativeChecked(cmd, payload).then((r) => {
+        if (r.ok) { updateStatus(); return; }
+        revert();
+        toast('Échec réel : ' + (r.error || 'raison inconnue') + ' — le moteur n’a rien changé, bouton rétabli.', 'Transport');
+      });
+    };
+    $('#tpAutoR').addEventListener('click', () => {
+      const v = !state.autoR;
+      state.autoR = v; updateStatus();
+      sendTransportToggle('setAutoRead', { enabled: v }, () => { state.autoR = !v; updateStatus(); });
+    });
+    $('#tpAutoW').addEventListener('click', () => {
+      const v = !state.autoW;
+      state.autoW = v; updateStatus();
+      sendTransportToggle('setAutoWrite', { enabled: v }, () => { state.autoW = !v; updateStatus(); });
+    });
+    $('#tpPunchIn').addEventListener('click', () => {
+      const v = !state.punchIn;
+      state.punchIn = v; updateStatus();
+      sendTransportToggle('setRecordingOptions', { punchInEnabled: v }, () => { state.punchIn = !v; updateStatus(); });
+    });
+    $('#tpPunchOut').addEventListener('click', () => {
+      const v = !state.punchOut;
+      state.punchOut = v; updateStatus();
+      sendTransportToggle('setRecordingOptions', { punchOutEnabled: v }, () => { state.punchOut = !v; updateStatus(); });
+    });
 
     /* ---- lot 8 : marqueurs, jog, pre/post-roll, modes ---- */
     const bindBtn = (sel, fn, arg) => { const el = $(sel); if (el) el.addEventListener('click', () => fn(arg)); };
     bindBtn('#tpPrevMk', () => ACTIONS.prevMarker());
     bindBtn('#tpNextMk', () => ACTIONS.nextMarker());
     bindBtn('#tpMarkers', () => ACTIONS.showMarkers());
-    bindBtn('#tpKeepVis', () => { state.keepVis = !state.keepVis; $('#tpKeepVis').classList.toggle('on', state.keepVis); });
-    bindBtn('#tpAutoQBtn', () => { state.autoQ = !state.autoQ; $('#tpAutoQBtn').classList.toggle('on', state.autoQ); $('#tpAutoQ').classList.toggle('on', state.autoQ); });
+    bindBtn('#tpKeepVis', () => {
+      const v = !state.keepVis;
+      state.keepVis = v; $('#tpKeepVis').classList.toggle('on', v);
+      sendTransportToggle('setKeepVisible', { enabled: v }, () => { state.keepVis = !v; $('#tpKeepVis').classList.toggle('on', !v); });
+    });
+    bindBtn('#tpAutoQBtn', () => {
+      const v = !state.autoQ;
+      state.autoQ = v;
+      $('#tpAutoQBtn').classList.toggle('on', v);
+      $('#tpAutoQ').classList.toggle('on', v);
+      sendTransportToggle('setAutoQuantize', { enabled: v, grid: state.autoQGrid || '1/16' }, () => {
+        state.autoQ = !v;
+        $('#tpAutoQBtn').classList.toggle('on', !v);
+        $('#tpAutoQ').classList.toggle('on', !v);
+      });
+    });
     bindBtn('#tpTempoMode', () => {
-      state.tempoMode = state.tempoMode === 'track' ? 'fixed' : 'track';
-      $('#tpTempoMode').innerHTML = '<span style="font-size:8px">' + (state.tempoMode === 'fixed' ? 'FIX' : 'TRK') + '</span>';
-      $('#tpTempoMode').classList.toggle('on', state.tempoMode === 'track');
-      $('#sbStatus').textContent = 'Tempo : ' + (state.tempoMode === 'fixed' ? 'fixe (une seule valeur)' : 'piste de tempo (TRACK)');
+      /* cycle 2 (demande 6) — le basculement Fixed/Track passe par le moteur :
+         « fixe » mémorise le tempo réel affiché (setFixedTempo avec la valeur
+         courante — plus de 120 BPM en dur), « piste » repasse sur la carte de
+         tempo du projet. Le bouton n'est mis à jour qu'après confirmation. */
+      const next = state.tempoMode === 'track' ? 'fixed' : 'track';
+      const cmd = next === 'fixed' ? 'setFixedTempo' : 'setTrackTempo';
+      const payload = next === 'fixed' ? { tempo: Number(state.tempo) || 120 } : {};
+      nativeChecked(cmd, payload).then((r) => {
+        if (!r.ok) { toast('Échec réel : ' + (r.error || 'raison inconnue') + ' — mode de tempo inchangé.', 'Tempo'); return; }
+        state.tempoMode = next;
+        $('#tpTempoMode').innerHTML = '<span style="font-size:8px">' + (next === 'fixed' ? 'FIX' : 'TRK') + '</span>';
+        $('#tpTempoMode').classList.toggle('on', next === 'track');
+        $('#sbStatus').textContent = 'Tempo : ' + (next === 'fixed'
+          ? 'fixe (' + String(Number(state.tempo) || 120).replace('.', ',') + ' BPM, confirmé par le moteur)'
+          : 'piste de tempo (TRACK) — la carte de tempo du projet est suivie à la position courante');
+      });
     });
     $('#tpRecMode').addEventListener('click', (e) => {
       const r = e.currentTarget.getBoundingClientRect();
@@ -4458,8 +4610,84 @@
     }, 700);
   }
 
+  /* cycle 2 (C6) — keymap UI reconstruit depuis l'état RÉEL du moteur :
+     chaque instantané publie keyCommands ; le keymap runtime est vidé puis
+     reconstruit avec les combos en forme canonique (celle de bindKeys).
+     Les actions du noyau sans équivalent UI direct passent par la table
+     d'alias ; un combo déjà pris par une autre affectation n'est pas
+     réaffecté (pas de doublon ni de conflit). */
+  let engineKeyCommandsList = [];
+  function applyEngineKeyCommands(list) {
+    if (!Array.isArray(list)) return;
+    const norm = [];
+    list.forEach((k) => {
+      const combo = canonCombo(k && k.combo);
+      const action = String((k && k.action) || '');
+      if (combo && action) norm.push({ combo: combo, action: action });
+    });
+    engineKeyCommandsList = norm;
+    Object.keys(keymap).forEach((k) => { delete keymap[k]; });
+    const taken = Object.create(null);
+    norm.forEach((k) => {
+      const act = ACTIONS[k.action] ? k.action : ENGINE_ACTION_ALIASES[k.action];
+      if (!act || !ACTIONS[act]) return;   // commande moteur native sans action UI
+      if (taken[k.combo]) return;          // doublon : la première affectation gagne
+      taken[k.combo] = act;
+      keymap[k.combo] = act;
+    });
+  }
+  /* combos (forme affichée) réellement mémorisés par le moteur pour une
+     action UI — utilisé par la fenêtre « Commandes clavier » (windows2.js)
+     pour afficher l'état du projet au lieu des valeurs par défaut figées. */
+  function engineKeyCombosFor(action) {
+    const out = [];
+    engineKeyCommandsList.forEach((k) => {
+      const act = ACTIONS[k.action] ? k.action : ENGINE_ACTION_ALIASES[k.action];
+      if (act !== action) return;
+      const d = displayCombo(k.combo);
+      if (out.indexOf(d) < 0) out.push(d);
+    });
+    return out;
+  }
+
+  /* cycle 2 (demande 6) — l'affichage du transport suit l'état RÉEL du moteur
+     (AutoR/AutoW/Punch In/Punch Out/KeepVis/AutoQ/TempoMode/RecMode), y
+     compris après chargement d'un projet ou Undo/Redo. */
+  function applyEngineTransport(sn) {
+    if (!sn) return;
+    state.autoR = !!sn.autoRead;
+    state.autoW = !!sn.autoWrite;
+    state.keepVis = !!sn.keepVisible;
+    state.autoQ = !!sn.autoQuantize;
+    if (sn.autoQuantizeGrid) state.autoQGrid = String(sn.autoQuantizeGrid);
+    state.punchIn = !!sn.punchInEnabled;
+    state.punchOut = !!sn.punchOutEnabled;
+    state.tempoMode = String(sn.tempoMode || 'fixed') === 'track' ? 'track' : 'fixed';
+    if (sn.recMode) state.recMode = String(sn.recMode);
+    const setOn = (sel, on) => { const el = $(sel); if (el) el.classList.toggle('on', !!on); };
+    setOn('#tpKeepVis', state.keepVis);
+    setOn('#tpAutoQBtn', state.autoQ);
+    const q = $('#tpAutoQ');
+    if (q) { q.classList.toggle('on', state.autoQ); const qb = q.querySelector('b'); if (qb) qb.textContent = state.autoQ ? (state.autoQGrid || '1/16') : '—'; }
+    const rm = $('#tpRecMode b');
+    if (rm && state.recMode) rm.textContent = state.recMode;
+    const tm = $('#tpTempoMode');
+    if (tm) {
+      tm.innerHTML = '<span style="font-size:8px">' + (state.tempoMode === 'fixed' ? 'FIX' : 'TRK') + '</span>';
+      tm.classList.toggle('on', state.tempoMode === 'track');
+    }
+    updateStatus();   // LEDs AutoR / AutoW / Punch In / Punch Out
+  }
+
   /* ------------------------------------------------------- API publique */
   window.ALPHA = {
+    syncMarkersFromEngine: syncMarkersFromEngine,
+    renderMarkersNow: () => { renderRuler(); renderLanes(); renderOverview(); },
+    applyEngineKeyCommands: applyEngineKeyCommands,
+    engineKeyCombosFor: engineKeyCombosFor,
+    toEngineCombo: engineCombo,
+    toDisplayCombo: displayCombo,
+    applyEngineTransport: applyEngineTransport,
     TRACKS: TRACKS, PARTS: PARTS, MARKERS: MARKERS, state: state,
     MENUS: MENUS, MENU_STUBS: MENU_STUBS,
     trackById: trackById, visibleTracks: visibleTracks,

@@ -1060,7 +1060,11 @@ public:
                 t->fader->audible.store (listenOk && ! t->mute && (! anySolo || t->solo));
                 t->fader->setMono (false);
                 t->fader->setFx (t->fx, rate);
-                t->fader->setAutomation (t->automation);
+                /* cycle 2 (demande 6) — AutoR réel : l'interrupteur « Auto.
+                   lecture » du transport autorise ou coupe la lecture des
+                   courbes d'automation sur le chemin audio. */
+                if (core.state.autoRead) t->fader->setAutomation (t->automation);
+                else t->fader->setAutomation ({});
             }
             if (t->source != nullptr) t->source->setMidiNotes (t->midiNotes);
             ++trackIndex;
@@ -1221,9 +1225,16 @@ public:
 
         const double bpm = transport.bpm.load(), rate = sr();
         const double spb = alphaSamplesPerBar (bpm, rate);
-        const bool punch = core.state.punchEnabled;
-        const int64 gateStart = punch ? alphaBarsToSamples (core.state.punchInBars, bpm, rate) : transport.pos.load();
-        const int64 gateEnd = punch ? alphaBarsToSamples (core.state.punchOutBars, bpm, rate) : std::numeric_limits<int64>::max() / 4;
+        /* cycle 2 (demande 6) — Punch In/Out RÉELS et indépendants : le point
+           d'entrée n'est armé que si « Punch In » est activé, la sortie auto
+           que si « Punch Out » l'est. Un projet ancien qui n'a que
+           punchEnabled (les deux drapeaux absents) arme les deux, comme avant. */
+        const bool legacyPunch = core.state.punchEnabled && ! core.state.punchInEnabled && ! core.state.punchOutEnabled;
+        const bool punchIn = core.state.punchInEnabled || legacyPunch;
+        const bool punchOut = core.state.punchOutEnabled || legacyPunch;
+        const bool punch = punchIn || punchOut;
+        const int64 gateStart = punchIn ? alphaBarsToSamples (core.state.punchInBars, bpm, rate) : transport.pos.load();
+        const int64 gateEnd = punchOut ? alphaBarsToSamples (core.state.punchOutBars, bpm, rate) : std::numeric_limits<int64>::max() / 4;
         const int64 precountSamples = (int64) (core.state.precountBars * spb);
         const int64 startPos = std::max<int64> (0, gateStart - precountSamples);
         recLatencySamples = (int64) (core.state.latencyMs * rate / 1000.0);
@@ -1262,16 +1273,33 @@ public:
             auto& cl = recTrack->source->clips.back();
             cl.name = TR ("Prise ") + String ((int) recTrack->source->clips.size());
             const double bpm = transport.bpm.load(), rate = sr();
+            const int recTi = (int) (std::find_if (tracks.begin(), tracks.end(), [this] (const std::unique_ptr<Track>& t) { return t.get() == recTrack; }) - tracks.begin());
+            const double takeStartBars = alphaSamplesToBars (cl.start, bpm, rate);
+            const double takeLenBars = alphaSamplesToBarLength (cl.len, bpm, rate);
+            /* cycle 2 (demande 6) — RecMode réel : « Remplacer » supprime les
+               événements déjà présents sous la prise avant de l'ajouter ;
+               « Conserver » et « Prises » empilent la prise sans rien effacer. */
+            if (core.state.recMode == "Remplacer" && recTi >= 0 && recTi < (int) core.state.tracks.size())
+            {
+                auto& cs = core.state.tracks[(size_t) recTi].clips;
+                const double takeEnd = takeStartBars + takeLenBars;
+                cs.erase (std::remove_if (cs.begin(), cs.end(), [&] (const alpha::AudioClip& c)
+                {
+                    return c.startBars < takeEnd - 1.0e-6 && c.startBars + c.lenBars > takeStartBars + 1.0e-6;
+                }), cs.end());
+            }
             alpha::JsonValue add (alpha::JsonValue::Type::Object);
-            add["trackIndex"] = alpha::JsonValue ((int) (std::find_if (tracks.begin(), tracks.end(), [this] (const std::unique_ptr<Track>& t) { return t.get() == recTrack; }) - tracks.begin()));
+            add["trackIndex"] = alpha::JsonValue (recTi);
             add["name"] = alpha::JsonValue (cl.name.toStdString());
             add["media"] = alpha::JsonValue (cl.media.toStdString());
-            add["startBars"] = alpha::JsonValue (alphaSamplesToBars (cl.start, bpm, rate));
-            add["lenBars"] = alpha::JsonValue (alphaSamplesToBarLength (cl.len, bpm, rate));
+            add["startBars"] = alpha::JsonValue (takeStartBars);
+            add["lenBars"] = alpha::JsonValue (takeLenBars);
             core.command ("addClip", add);
             applyCoreState (true);
             markDirty();
-            lastStatus = TR ("Prise importée, latence compensée.");
+            lastStatus = core.state.recMode == "Remplacer"
+                ? TR ("Prise importée (mode Remplacer : événements chevauchants supprimés), latence compensée.")
+                : TR ("Prise importée (mode ") + alphaString (core.state.recMode) + TR ("), latence compensée.");
         }
         return err;
     }
@@ -1279,6 +1307,21 @@ public:
     {
         if (recording && recPunchEnd < std::numeric_limits<int64>::max() / 8 && transport.pos.load() >= recPunchEnd)
             stopRecording();
+    }
+    /* C8 (demande 3) — suivi réel du tempo en mode « piste » : pendant la
+       lecture, le BPM du transport suit la carte de tempo du noyau à la
+       position courante (appelé par le temporisateur message de Main.cpp). */
+    void tempoTick()
+    {
+        if (core.state.tempoMode != "track" || ! transport.playing.load()) return;
+        const double bars = alphaSamplesToBars (transport.pos.load(), transport.bpm.load(), sr());
+        const double target = core.state.bpmAt (bars);
+        if (std::fabs (target - transport.bpm.load()) > 1.0e-6)
+        {
+            transport.bpm.store (target);
+            transport.loopStart.store (alphaBarsToSamples (core.state.loopStartBars, target, sr()));
+            transport.loopEnd.store (alphaBarsToSamples (core.state.loopEndBars, target, sr()));
+        }
     }
     void handleMidiNote (int trackIndex, int pitch, int velocity, bool on)
     {
@@ -1384,7 +1427,13 @@ public:
     void applyCoreState (bool structural)
     {
         core.state.videoEnabled = false;
-        transport.bpm.store (core.state.bpm);
+        /* C8 (demande 3) — en mode « piste de tempo », le BPM du transport suit
+           la carte de tempo réelle du noyau (bpmAt à la position courante) ;
+           en mode fixe, c'est la valeur unique du projet. tempoTick() poursuit
+           ce suivi pendant la lecture. */
+        transport.bpm.store (core.state.tempoMode == "track"
+            ? core.state.bpmAt (alphaSamplesToBars (transport.pos.load(), transport.bpm.load(), sr()))
+            : core.state.bpm);
         transport.looping.store (core.state.looping);
         transport.metronome.store (core.state.metronome);
         transport.loopStart.store (alphaBarsToSamples (core.state.loopStartBars, core.state.bpm, sr()));
@@ -1766,6 +1815,18 @@ public:
         }
         p["notes"] = notes;
         if (! core.command ("setMidiNotes", p)) return alphaString (core.lastError);
+        /* cycle 2 (demande 6) — AutoQ réel : quand la quantification
+           automatique est activée, les notes MIDI importées sont alignées sur
+           la grille choisie (quantification réelle du noyau, pas un affichage). */
+        if (core.state.autoQuantize)
+        {
+            const double grid = core.state.autoQuantizeGrid == "1/8" ? 0.125
+                              : core.state.autoQuantizeGrid == "1/32" ? 0.03125 : 0.0625;
+            alpha::JsonValue q (alpha::JsonValue::Type::Object);
+            q["trackIndex"] = alpha::JsonValue (trackIndex);
+            q["gridBars"] = alpha::JsonValue (grid);
+            core.command ("quantizeMidi", q);
+        }
         applyCoreState (false);
         markDirty();
         lastStatus = TR ("Fichier MIDI importé : ") + String ((int) parsed.notes.size()) + TR (" note(s).");
@@ -4544,6 +4605,27 @@ public:
     // Détail vérifiable renvoyé avec la confirmation (chemin écrit, contrôles…).
     void setCommandDetail (const String& d) { commandDetail = d; }
 
+    /* cycle 2 (C10) — commandes exécutées par l'HÔTE (Main.cpp : sélecteurs de
+       fichiers Windows, fenêtres natives, corbeille, échelle d'affichage…) :
+       elles publient la même confirmation réelle {seq, command, ok, error,
+       detail, status} que Engine::command. Sans cela, un envoi vérifié de
+       l'interface (sendChecked) ne trouvait aucune confirmation correspondante
+       et présentait comme « échec » une commande hôte en réalité acceptée. */
+    void reportHostCommand (const String& name, const String& payloadText, bool ok,
+                            const String& error = {}, const String& detail = {})
+    {
+        commandSeq++;
+        alpha::JsonValue r (alpha::JsonValue::Type::Object);
+        r["seq"] = alpha::JsonValue ((double) commandSeq);
+        r["command"] = alpha::JsonValue (name.toStdString());
+        r["ok"] = alpha::JsonValue (ok);
+        r["error"] = alpha::JsonValue (error.toStdString());
+        r["detail"] = alpha::JsonValue (detail.toStdString());
+        r["status"] = alpha::JsonValue (lastStatus.toStdString());
+        commandResult = r;
+        logCommand (name, payloadText, ok, detail);
+    }
+
     String dispatchCommand (const String& name, const String& payloadText)
     {
         std::string err;
@@ -4592,7 +4674,43 @@ public:
             const auto field = alpha::jString (p, "field");
             if (field == "rec") q["field"] = alpha::JsonValue ("arm");
             else if (field == "db" || field == "volume") q["field"] = alpha::JsonValue ("volumeDb");
-            return dispatchCore ("setTrack", q, false);
+            const auto e = dispatchCore ("setTrack", q, false);
+            /* cycle 2 (demande 6) — AutoW réel : pendant la lecture, un
+               mouvement de fader (setTrack volumeDb) écrit un point
+               d'automation à la position courante quand « Auto. écriture »
+               est activé. La valeur écrite est le gain linéaire de la courbe
+               « Volume » (comme le reste du modèle d'automation). */
+            if (e.isEmpty() && core.state.autoWrite && transport.playing.load() &&
+                alpha::jString (q, "field") == "volumeDb")
+            {
+                const int ti = alpha::jInt (q, "index", core.state.selectedTrack);
+                if (ti >= 0 && ti < (int) core.state.tracks.size())
+                {
+                    auto& curves = core.state.tracks[(size_t) ti].automation;
+                    auto it = std::find_if (curves.begin(), curves.end(),
+                                            [] (const alpha::AutomationCurve& c) { return c.param == "Volume"; });
+                    if (it == curves.end())
+                    {
+                        alpha::AutomationCurve c;
+                        c.param = "Volume";
+                        c.neutral = 1.0;
+                        curves.push_back (c);
+                        it = std::find_if (curves.begin(), curves.end(),
+                                           [] (const alpha::AutomationCurve& c) { return c.param == "Volume"; });
+                    }
+                    const double db = alpha::jNumber (q, "value", core.state.tracks[(size_t) ti].volumeDb);
+                    const double bars = alphaSamplesToBars (transport.pos.load(), transport.bpm.load(), sr());
+                    const alpha::AutomationPoint pt { bars, std::pow (10.0, jlimit (-60.0, 12.0, db) / 20.0) };
+                    auto& pts = it->points;
+                    bool replaced = false;
+                    for (auto& x : pts) if (std::fabs (x.bars - bars) < 1.0e-6) { x.value = pt.value; replaced = true; }
+                    if (! replaced) pts.push_back (pt);
+                    std::sort (pts.begin(), pts.end(), [] (const alpha::AutomationPoint& a, const alpha::AutomationPoint& b) { return a.bars < b.bars; });
+                    core.markDirty();
+                    refreshMix();
+                }
+            }
+            return e;
         }
         if (cmd == "midiNote")
         {
@@ -5453,6 +5571,9 @@ private:
             cmd == "storeMidiModifier" || cmd == "deleteMidiModifier" || cmd == "deleteWorkspace" ||
             cmd == "setWorkspaceLock" || cmd == "setUiLayout" || cmd == "setTransportState" ||
             cmd == "setTrackColour" || cmd == "setInsertState" || cmd == "addPluginFolder" ||
+            cmd == "setAutoRead" || cmd == "setAutoWrite" || cmd == "setKeepVisible" ||
+            cmd == "setAutoQuantize" || cmd == "setTempoMode" || cmd == "setFixedTempo" ||
+            cmd == "setTrackTempo" || cmd == "setRecMode" ||
             cmd == "removePluginFolder") return false;
         return true;
     }

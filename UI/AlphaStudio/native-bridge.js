@@ -103,6 +103,9 @@
   let lastUiSignature = '';
   let lastHistorySignature = '';
   let lastProjectSignature = '';
+  let lastMarkersSignature = '';
+  let lastKeyCommandsSignature = '';
+  let lastWorkspacesSignature = '';
   let applyingState = false;
   let commitTimer = null;
   let initialRequestDone = false;
@@ -174,6 +177,10 @@
     base.loopStartBars = loopStart;
     base.loopEndBars = Math.max(loopStart + 0.01, clamp(snapshot.loopEndBars, 1, 100000, 9));
     base.punchEnabled = !!snapshot.punchEnabled;
+    /* cycle 2 (demande 6) — Punch In/Out réels : les deux interrupteurs
+       indépendants du moteur sont restitués tels que publiés. */
+    base.punchInEnabled = !!snapshot.punchInEnabled;
+    base.punchOutEnabled = !!snapshot.punchOutEnabled;
     base.punchInBars = punchIn;
     base.punchOutBars = Math.max(punchIn, clamp(snapshot.punchOutBars, 1, 100000, 9));
     base.precountBars = clamp(snapshot.precountBars, 0, 8, 1);
@@ -218,7 +225,12 @@
       });
     });
     if (A.state) {
-      if (Number.isFinite(Number(A.state.tempo))) base.bpm = clamp(A.state.tempo, 20, 300, base.bpm);
+      /* cycle 2 (C8) — A.state.tempo est une valeur d'AFFICHAGE synchronisée
+         depuis le moteur (bpmAt à la position courante, carte de tempo
+         intégrée) : elle n'est jamais renvoyée dans le projet. La source de
+         vérité de bpm est le moteur (pass-through du snapshot) ; le renvoi
+         systématique de l'ancienne version faisait dériver le BPM mémorisé
+         dès qu'un événement de tempo existait après la mesure 1. */
       if (typeof A.state.cycle === 'boolean') base.looping = A.state.cycle;
       if (typeof A.state.click === 'boolean') base.metronome = A.state.click;
       if (A.state.cycleL !== undefined) base.loopStartBars = clamp(A.state.cycleL, 1, 100000, base.loopStartBars);
@@ -246,7 +258,55 @@
     else commitUiState();
   }
 
+  /* cycle 2 (C10) — commandes qui atteignent Engine::command et modifient le
+     projet ou le moteur : elles publient toutes un commandResult vérifiable.
+     Les commandes traitées directement par Main.cpp (sélecteurs de fichiers,
+     fenêtres natives, affichage, échelle UI) n'en publient pas : elles restent
+     en envoi simple et leurs erreurs sont montrées par les fenêtres natives. */
+  const ENGINE_CHECKED_COMMANDS = {
+    play: 1, stop: 1, record: 1, cycle: 1, metronome: 1, tempo: 1, seek: 1,
+    undo: 1, redo: 1, replaceState: 1, setStatus: 1,
+    quantizeMidi: 1, removeEmptyTracks: 1, closeProject: 1, clearRecents: 1,
+    applyTemplate: 1, newFromTemplate: 1, loadTemplate: 1,
+    importMidiData: 1, importAudioData: 1, importProjectData: 1,
+    setFixedTempo: 1, setTrackTempo: 1, setTempoMode: 1, setRecMode: 1,
+    setAutoRead: 1, setAutoWrite: 1, setKeepVisible: 1, setAutoQuantize: 1,
+    setRecordingOptions: 1, setKeyCommand: 1, removeKeyCommand: 1, resetKeyCommands: 1,
+    storeWorkspace: 1, recallWorkspace: 1, deleteWorkspace: 1, setWorkspaceLock: 1,
+    addMarker: 1, removeMarker: 1, renameMarker: 1, setMarkers: 1, markersFromSilences: 1,
+    // mixage / pistes / événements / modèle étendu (toutes traitées par Engine::command)
+    setFx: 1, setTrack: 1, setBus: 1, setSend: 1, addSend: 1, removeSend: 1,
+    setMaster: 1, setControlRoom: 1, setPreferences: 1, setProjectInfo: 1,
+    setMidiNotes: 1, setInsertBypass: 1, setInsertState: 1, resetMeters: 1,
+    addTrack: 1, removeTrack: 1, duplicateTrack: 1, setChannelType: 1,
+    setTrackRouting: 1, setTrackLayout: 1, setBusRouting: 1, setTrackColour: 1,
+    addClip: 1, removeClip: 1, moveClip: 1, splitClip: 1, duplicateClip: 1,
+    setClipStart: 1, setClipLength: 1, pasteClips: 1, stretchClip: 1,
+    detectTransients: 1, importMedia: 1, removeMedia: 1, renameMedia: 1,
+    addTempoEvent: 1, removeTempoEvent: 1, addSignature: 1, removeSignature: 1,
+    storeSnapshot: 1, recallSnapshot: 1, deleteSnapshot: 1,
+    storeLogicalRule: 1, deleteLogicalRule: 1, applyLogicalEdit: 1,
+    storeMidiModifier: 1, deleteMidiModifier: 1,
+    setQuickControl: 1, applyQuickControl: 1, clearMidiMonitor: 1,
+    setUiLayout: 1, setTransportState: 1, addPluginFolder: 1, removePluginFolder: 1
+  };
+  /* Envoi rapporté : la réussite n'est jamais supposée — un échec réel
+     (commandResult.ok === false ou pont en défaut) est affiché dans la barre
+     d'état ET en infobulle avec le message réel du moteur. */
+  function sendReported(name, data) {
+    return sendChecked(name, data).then((r) => {
+      if (!r.ok) {
+        const message = 'Commande « ' + name + ' » en échec : ' + (r.error || 'raison inconnue');
+        const status = document.getElementById('sbStatus');
+        if (status) status.textContent = message;
+        if (A.showToast) A.showToast(message + ' — rien n’a été modifié ni annoncé comme accompli.', 'ALPHA Studio');
+      }
+      return r.snapshot;
+    });
+  }
+
   function send(name, data) {
+    if (ENGINE_CHECKED_COMMANDS[String(name)]) return sendReported(name, data);
     return nativeCall(name, data).then((result) => {
       const snapshot = parseSnapshot(result);
       if (snapshot && typeof snapshot === 'object') applyState(snapshot);
@@ -266,6 +326,11 @@
      cette confirmation correspond à la commande envoyée. En cas d'échec, le
      snapshot reste disponible pour diagnostic mais ok vaut false. */
   function sendChecked(name, data) {
+    /* R1 — purge du commit d'interface en attente AVANT la commande : sans
+       cela, une commande projet pouvait partir avant le replaceState
+       programmé (60 ms) et le moteur traitait la commande sur un état
+       d'interface périmé, puis le commit écrasait le résultat de la commande. */
+    if (commitTimer !== null) commitUiState();
     return nativeCall(name, data).then((result) => {
       const snapshot = parseSnapshot(result);
       if (snapshot && typeof snapshot === 'object') applyState(snapshot);
@@ -321,11 +386,28 @@
       const setTxt = (sel, txt) => { const el = document.querySelector(sel); if (el && el.textContent !== txt) el.textContent = txt; };
       setTxt('#sbProject', realName);
       setTxt('#winTitle b', realName);
-      if (Number.isFinite(Number(snapshot.bpm))) setTxt('#sbTempo', Number(snapshot.bpm).toFixed(3).replace('.', ','));
-      const sigs = snapshot.signatures;
-      if (Array.isArray(sigs) && sigs.length && sigs[sigs.length - 1]) {
-        const sg = sigs[sigs.length - 1];
-        setTxt('#sbSig', (sg.beats || 4) + '/' + (sg.unit || 4));
+      /* cycle 2 (C8) — tempo et signature RÉELS : le BPM affiché est celui que
+         le moteur applique à la position courante (carte de tempo intégrée,
+         comme bpmAt du noyau), et la signature est l'événement actif avec les
+         vrais champs numerator/denominator publiés par le moteur (l'ancien
+         code lisait beats/unit, jamais publiés : 4/4 s'affichait toujours).
+         A.state.tempo suit la même valeur : arrangeur, barre de transport,
+         barre d'état et fenêtres tempo affichent le même BPM. */
+      const posBarsNow = Number(snapshot.positionBars || 1);
+      let engineBpm = clamp(Number(snapshot.bpm), 20, 300, 120);
+      (Array.isArray(snapshot.tempoEvents) ? snapshot.tempoEvents : []).forEach((e) => {
+        if (e && posBarsNow >= Number(e.bars) && Number.isFinite(Number(e.bpm)))
+          engineBpm = clamp(Number(e.bpm), 20, 300, engineBpm);
+      });
+      setTxt('#sbTempo', engineBpm.toFixed(3).replace('.', ','));
+      const sigs = Array.isArray(snapshot.signatures) ? snapshot.signatures : [];
+      let sg = null;
+      sigs.forEach((e) => { if (e && posBarsNow >= Number(e.bars)) sg = e; });
+      setTxt('#sbSig', (Number(sg && sg.numerator) || 4) + '/' + (Number(sg && sg.denominator) || 4));
+      if (A.state) {
+        A.state.tempo = engineBpm;
+        A.state.tempoEvents = clone(snapshot.tempoEvents || []);
+        A.state.signatures = clone(sigs);
       }
       lastProjectSignature = JSON.stringify(normaliseProject(snapshot));
       const signature = JSON.stringify(snapshot.tracks.map(t => ({
@@ -384,6 +466,36 @@
       if (recButton) recButton.classList.toggle('active', A.state.recording);
       if (cycleButton) cycleButton.classList.toggle('active', A.state.cycle);
       if (clickButton) clickButton.classList.toggle('on', A.state.click);
+      /* cycle 2 (demande 6) — bascules de transport suivies depuis l'état RÉEL
+         du moteur : AutoR, AutoW, Punch In/Out, KeepVis, AutoQ, TempoMode et
+         RecMode affichent les valeurs mémorisées dans le projet (chargement,
+         Undo/Redo et commandes inclus) au lieu d'un état local qui diverge. */
+      if (A.applyEngineTransport) A.applyEngineTransport(snapshot);
+      /* cycle 2 (C4) — snapshot.markers appliqué à l'affichage : la liste du
+         moteur (mesure, nom, cycle, id de session) devient la liste UI. */
+      const markersSignature = JSON.stringify(snapshot.markers || []);
+      if (markersSignature !== lastMarkersSignature) {
+        lastMarkersSignature = markersSignature;
+        if (A.syncMarkersFromEngine) {
+          A.syncMarkersFromEngine(snapshot.markers || []);
+          if (A.renderMarkersNow) A.renderMarkersNow();
+        }
+      }
+      /* cycle 2 (C6) — keymap runtime reconstruit depuis snapshot.keyCommands :
+         les raccourcis personnalisés du projet sont restaurés au chargement. */
+      const keysSignature = JSON.stringify(snapshot.keyCommands || []);
+      if (keysSignature !== lastKeyCommandsSignature) {
+        lastKeyCommandsSignature = keysSignature;
+        if (A.applyEngineKeyCommands) A.applyEngineKeyCommands(snapshot.keyCommands || []);
+      }
+      /* cycle 2 (C5) — espaces de travail : la liste du moteur (projet
+         .alphaproj) est l'unique source de vérité ; le localStorage n'en est
+         plus qu'un cache hors ligne réécrit après chaque synchronisation. */
+      const workspacesSignature = JSON.stringify(snapshot.workspaces || []);
+      if (workspacesSignature !== lastWorkspacesSignature) {
+        lastWorkspacesSignature = workspacesSignature;
+        if (window.ALPHAWIN && window.ALPHAWIN.syncFromEngine) window.ALPHAWIN.syncFromEngine(snapshot.workspaces || []);
+      }
       const status = document.getElementById('sbStatus');
       if (status) status.textContent = snapshot.status || snapshot.device || 'Moteur JUCE/WebView2';
       /* J1.d : les niveaux publiés par AlphaEngine animent les compteurs. */
@@ -576,7 +688,28 @@
             ((lastSnapshot && lastSnapshot.tracks && lastSnapshot.tracks.length) || 0) + ' pistes · ' +
             ((lastSnapshot && lastSnapshot.bpm) || 120) + ' BPM · vidéo verrouillée.'
   });
-  actions.fixedTempo = () => send('tempo', { bpm: 120 });
+  /* cycle 2 (demande 6) — « Tempo fixe… » utilise la valeur CHOISIE par
+     l'utilisateur (avant : 120 BPM envoyé en dur, quelle que soit la saisie).
+     L'envoi est vérifié : un échec réel est affiché, jamais présenté comme
+     accompli. */
+  actions.fixedTempo = () => {
+    const current = Number(A.state && A.state.tempo) || 120;
+    const raw = window.prompt('Tempo fixe (BPM, 20 à 300) :', String(current));
+    if (raw === null) return;
+    const bpm = Number(String(raw).replace(',', '.'));
+    if (!Number.isFinite(bpm) || bpm < 20 || bpm > 300) {
+      if (A.showToast) A.showToast('Tempo invalide : « ' + raw + ' » — la valeur doit être un nombre entre 20 et 300 BPM. Rien n’a été modifié.', 'Tempo fixe');
+      return;
+    }
+    sendChecked('setFixedTempo', { tempo: bpm }).then((r) => {
+      if (r.ok) {
+        if (A.state) { A.state.tempo = bpm; A.state.tempoMode = 'fixed'; }
+        if (A.showToast) A.showToast('Tempo fixe réglé sur ' + String(bpm).replace('.', ',') + ' BPM (confirmé par le moteur).', 'Tempo fixe');
+      } else if (A.showToast) {
+        A.showToast('Échec réel du tempo fixe : ' + (r.error || 'raison inconnue') + ' — le tempo n’a pas été modifié.', 'Tempo fixe');
+      }
+    });
+  };
   actions.quantize = () => send('quantizeMidi', { trackIndex: selectedIndex(), grid: '1/16' });
   actions.saveAs = () => send('saveAs');
   actions.saveNewVersion = () => send('saveNewVersion');

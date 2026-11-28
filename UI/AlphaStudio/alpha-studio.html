@@ -3364,6 +3364,9 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     click: false, sync: false, autoR: false, autoW: false,
     punchIn: false, punchOut: false, autoScroll: true,
     playing: false, recording: false,
+    /* ---- cycle 2 (C8/transport) : valeurs synchronisées depuis le moteur ---- */
+    tempo: 120, tempoMode: 'fixed', recMode: 'Remplacer',
+    autoQ: false, autoQGrid: '1/16',
     /* ---- lot 5 : accrochage, règle, ligne d'info ---- */
     snapMode: 'Grille',
     snapEvents: true,
@@ -3443,6 +3446,38 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
   function setPanel(k, v) { panels[k] = !!v; applyPanels(); }
   function getPanels() { return Object.assign({}, panels); }
   const keymap = Object.create(null);
+
+  /* C6 — keymap runtime RECONSTRUIT depuis les raccourcis réels du moteur
+     (snapshot.keyCommands). Les combos voyagent sous forme canonique :
+     modificateurs « Ctrl », « Alt », « Maj » + touche au format DOM
+     (« Espace » pour l'espace, noms anglais pour les touches spéciales),
+     exactement ce que construit bindKeys(). Les formes affichées (françaises)
+     et les formes moteur (défauts du noyau : « Space », « Ctrl+Shift+Z »…)
+     sont converties ici — plus de doublons ni de conflits entre les trois
+     notations. */
+  const ENGINE_TO_CANON = { Space: 'Espace', Shift: 'Maj' };
+  const CANON_TO_ENGINE = { Espace: 'Space', Maj: 'Shift' };
+  const DISPLAY_TO_CANON = {
+    Haut: 'ArrowUp', Bas: 'ArrowDown', Gauche: 'ArrowLeft', Droite: 'ArrowRight',
+    Suppr: 'Delete', Retour: 'Backspace', 'Entrée': 'Enter', 'Début': 'Home',
+    Fin: 'End', 'Page préc.': 'PageUp', 'Page suiv.': 'PageDown', Inser: 'Insert'
+  };
+  const CANON_TO_DISPLAY = {
+    ArrowUp: 'Haut', ArrowDown: 'Bas', ArrowLeft: 'Gauche', ArrowRight: 'Droite',
+    Delete: 'Suppr', Backspace: 'Retour', Enter: 'Entrée', Home: 'Début',
+    End: 'Fin', PageUp: 'Page préc.', PageDown: 'Page suiv.', Insert: 'Inser'
+  };
+  const mapCombo = (str, table) => String(str || '').split('+').filter(Boolean)
+    .map((t) => table[t] || (t.length === 1 ? t.toUpperCase() : t)).join('+');
+  const canonCombo = (str) => mapCombo(mapCombo(str, ENGINE_TO_CANON), DISPLAY_TO_CANON);
+  const engineCombo = (str) => mapCombo(canonCombo(str), CANON_TO_ENGINE);
+  const displayCombo = (str) => mapCombo(canonCombo(str), CANON_TO_DISPLAY);
+  /* actions des raccourcis par défaut du noyau qui portent un nom différent
+     de l'action UI équivalente (le noyau nomme ses commandes, l'UI ses actions) */
+  const ENGINE_ACTION_ALIASES = {
+    mixer: 'mix', automation: 'auto', muteSelected: 'mute',
+    deleteSelected: 'del', duplicateSelected: 'duplicate'
+  };
 
   /* ---------------------------------------------------------------- PISTES */
   const TRACKS = [
@@ -3547,6 +3582,43 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     [1, 'Intro'], [9, 'Couplet 1'], [17, 'Refrain 1'], [25, 'Couplet 2'],
     [33, 'Refrain 2'], [41, 'Pont'], [49, 'Final'], [57, 'Fin']
   ];
+  /* Lignes de marqueur : [0] bars, [1] nom, [2] 'cycle' | '', [3] endBars,
+     [4] id de session attribué par le moteur (C4). */
+
+  /* C4 — snapshot.markers APPLIQUÉ à l'affichage : la liste du moteur (mesure,
+     nom, cycle, fin, id de session) devient la liste UI. Les lignes locales
+     sont réutilisées par id (à défaut par bars+nom pour un ajout en attente de
+     confirmation) ; les ajouts locaux pas encore confirmés sont conservés en
+     fin de liste. removeMarker/renameMarker envoient cet id : le bon marqueur
+     est ciblé même après un tri moteur (addMarker trie par mesure),
+     markersFromSilences ou un Undo/Redo. */
+  function syncMarkersFromEngine(list) {
+    if (!Array.isArray(list)) return;
+    const next = [];
+    const used = [];
+    list.forEach((em) => {
+      const bars = Number(em && em.bars) || 1;
+      const name = String((em && em.name) || 'Marqueur');
+      const id = String((em && em.id) || '');
+      let row = null;
+      for (let k = 0; k < MARKERS.length; k++) {
+        const m = MARKERS[k];
+        if (used.indexOf(k) >= 0) continue;
+        if (id && m[4] === id) { row = m; used.push(k); break; }
+        if (id && !m[4] && Math.abs((Number(m[0]) || 1) - bars) < 1e-6 && String(m[1]) === name) { row = m; used.push(k); break; }
+      }
+      if (!row) row = [];
+      row[0] = bars;
+      row[1] = name;
+      row[2] = (em && em.cycle) ? 'cycle' : '';
+      row[3] = Number(em && em.endBars) || bars;
+      row[4] = id;
+      next.push(row);
+    });
+    MARKERS.forEach((m, k) => { if (!m[4] && used.indexOf(k) < 0) next.push(m); });
+    MARKERS.length = 0;
+    next.forEach((r) => MARKERS.push(r));
+  }
 
   /* ------------------------------------------------------------- UTILS */
   const pad = (n, l) => String(Math.floor(n)).padStart(l, '0');
@@ -5289,9 +5361,18 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     },
     /* ---------------- lot 8 : transport ---------------- */
     setRecMode: (m) => {
-      state.recMode = m;
-      $('#tpRecMode b').textContent = m;
-      toast('Mode d’enregistrement : <b>' + m + '</b>' + (m === 'Remplacer' ? ' — le nouvel enregistrement remplace ce qui est déjà là.' : ' — les prises sont empilées sur des lanes séparées.'), 'Enregistrement');
+      /* cycle 2 (demande 6) — RecMode réellement connecté : le mode est
+         mémorisé dans le projet et appliqué par le moteur à l'arrêt de
+         l'enregistrement (« Remplacer » supprime les événements chevauchés par
+         la prise, « Conserver »/« Prises » les empilent). */
+      nativeChecked('setRecMode', { mode: m }).then((r) => {
+        if (!r.ok) { toast('Échec réel : ' + (r.error || 'raison inconnue') + ' — mode d’enregistrement inchangé.', 'Enregistrement'); return; }
+        state.recMode = m;
+        $('#tpRecMode b').textContent = m;
+        toast('Mode d’enregistrement : <b>' + m + '</b>' + (m === 'Remplacer'
+          ? ' — la prise remplacera les événements qu’elle chevauche (appliqué par le moteur).'
+          : ' — les prises sont conservées et empilées (appliqué par le moteur).'), 'Enregistrement');
+      });
     },
     setCycleRec: (m) => { state.cycleRec = m; $('#tpCycleRec b').textContent = m; $('#sbStatus').textContent = 'Enregistrement en cycle : ' + m; },
     setPre: (s) => { state.pre = s; $('#tpPre b').textContent = s + ' s'; $('#sbStatus').textContent = 'Pré-roll : ' + s + ' s'; },
@@ -5333,10 +5414,13 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       const m = MARKERS[i];
       if (!m) return;
       if (b && b.sendChecked && (st.markers || []).length) {
-        /* suppression confirmée avant retrait de l'affichage */
-        nativeChecked('removeMarker', { markerIndex: i }).then((r) => {
+        /* suppression confirmée avant retrait de l'affichage ; C4 — la cible
+           est l'id de session du marqueur (à défaut bars+nom), plus un index
+           qui pouvait viser un autre marqueur après tri/Undo/markersFromSilences */
+        nativeChecked('removeMarker', { id: m[4] || '', bars: Number(m[0]) || 1, name: String(m[1] || ''), markerIndex: i }).then((r) => {
           if (!r.ok) { toast('Échec réel de la suppression : ' + (r.error || 'raison inconnue') + ' — marqueur conservé.', 'Marqueurs'); return; }
-          MARKERS.splice(i, 1);
+          const j = MARKERS.indexOf(m);
+          MARKERS.splice(j >= 0 ? j : i, 1);
           renderRuler(); renderLanes(); renderOverview();
           toast('Marqueur « ' + m[1] + ' » supprimé du projet natif (confirmé par le moteur, annulable).', 'Marqueurs');
         });
@@ -5379,11 +5463,19 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     },
     /* ---------------- lot 8 : transport, MIDI, inspecteur ---------------- */
     autoQ: (v) => {
-      state.autoQ = v !== 'off';
-      state.autoQVal = v;
-      $('#tpAutoQBtn').classList.toggle('on', state.autoQ);
-      const el = $('#tpAutoQ'); if (el) { el.classList.toggle('on', state.autoQ); el.querySelector('b').textContent = v === 'off' ? '—' : v; }
-      $('#sbStatus').textContent = 'Auto-Quantize : ' + (v === 'off' ? 'désactivé' : v);
+      /* cycle 2 (demande 6) — AutoQ réellement connecté : l'interrupteur et la
+         grille sont mémorisés dans le projet (setAutoQuantize) et appliqués par
+         le moteur (les notes MIDI importées sont quantifiées sur la grille). */
+      const grid = v === 'off' ? (state.autoQGrid || '1/16') : v;
+      nativeChecked('setAutoQuantize', { enabled: v !== 'off', grid: grid }).then((r) => {
+        if (!r.ok) { toast('Échec réel : ' + (r.error || 'raison inconnue') + ' — Auto-Quantize inchangé.', 'Auto-Quantize'); return; }
+        state.autoQ = v !== 'off';
+        state.autoQVal = v;
+        state.autoQGrid = grid;
+        $('#tpAutoQBtn').classList.toggle('on', state.autoQ);
+        const el = $('#tpAutoQ'); if (el) { el.classList.toggle('on', state.autoQ); el.querySelector('b').textContent = v === 'off' ? '—' : v; }
+        $('#sbStatus').textContent = 'Auto-Quantize : ' + (v === 'off' ? 'désactivé' : v + ' (mémorisé dans le projet)');
+      });
     },
     clearRolls: () => { ACTIONS.setPre(0); ACTIONS.setPost(0); toast('Pré-roll et post-roll remis à 0 s.', 'Transport'); },
     quickControls: (a) => {
@@ -6187,6 +6279,10 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     state.pos = Math.min(state.bars, Math.max(1, Number.isFinite(v) ? v : 1));
     updateCursor();
     if (follow !== false && state.autoScroll) ensureVisible();
+    /* cycle 2 (demande 6) — KeepVis réel : pendant la lecture, la vue suit le
+       curseur quand le bouton « Keep visual » est activé (l'état vient du
+       moteur, keepVisible, resynchronisé par applyEngineTransport). */
+    if (state.keepVis && state.playing) ensureVisible();
     return state.pos;
   }
 
@@ -6905,7 +7001,9 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       /* le renommage n'est confirmé dans le projet que sur réponse du moteur ;
          en cas d'échec, l'affichage local est restauré. */
       const avant = m[1];
-      nativeChecked('renameMarker', { markerIndex: i, name: m[1], bars: m[0], endBars: m[3] || 0, cycle: m[2] === 'cycle' }).then((r) => {
+      /* C4 — ciblage par id de session : le bon marqueur est renommé même si
+         la liste moteur a été triée ou remplacée entre-temps. */
+      nativeChecked('renameMarker', { id: m[4] || '', markerIndex: i, name: m[1], bars: m[0], endBars: m[3] || 0, cycle: m[2] === 'cycle' }).then((r) => {
         if (r.ok) { toast('Marqueur renommé dans le projet (confirmé par le moteur) : « ' + avant + ' ».', 'Marqueurs'); return; }
         m[1] = avant;
         renderRuler(); renderLanes(); renderOverview();
@@ -7349,23 +7447,77 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     $('#tpRec').addEventListener('click', () => ACTIONS.record());
     $('#tpClick').addEventListener('click', toggleClick);
     $('#tpSync').addEventListener('click', () => { state.sync = !state.sync; updateStatus(); $('#sbStatus').textContent = 'Synchronisation ' + (state.sync ? 'activée' : 'désactivée') + ' (MIDI Clock / MTC — matériel non validé)'; });
-    $('#tpAutoR').addEventListener('click', () => { state.autoR = !state.autoR; updateStatus(); });
-    $('#tpAutoW').addEventListener('click', () => { state.autoW = !state.autoW; updateStatus(); });
-    $('#tpPunchIn').addEventListener('click', () => { state.punchIn = !state.punchIn; updateStatus(); });
-    $('#tpPunchOut').addEventListener('click', () => { state.punchOut = !state.punchOut; updateStatus(); });
+    /* cycle 2 (demande 6) — bascules de transport RÉELLEMENT connectées au
+       moteur : chaque clic envoie la commande projet correspondante (vérifiée
+       par commandResult) ; en cas d'échec réel, la bascule est annulée et le
+       message du moteur est affiché. L'état publié par le moteur resynchronise
+       ensuite les boutons (applyEngineTransport). */
+    const sendTransportToggle = (cmd, payload, revert) => {
+      nativeChecked(cmd, payload).then((r) => {
+        if (r.ok) { updateStatus(); return; }
+        revert();
+        toast('Échec réel : ' + (r.error || 'raison inconnue') + ' — le moteur n’a rien changé, bouton rétabli.', 'Transport');
+      });
+    };
+    $('#tpAutoR').addEventListener('click', () => {
+      const v = !state.autoR;
+      state.autoR = v; updateStatus();
+      sendTransportToggle('setAutoRead', { enabled: v }, () => { state.autoR = !v; updateStatus(); });
+    });
+    $('#tpAutoW').addEventListener('click', () => {
+      const v = !state.autoW;
+      state.autoW = v; updateStatus();
+      sendTransportToggle('setAutoWrite', { enabled: v }, () => { state.autoW = !v; updateStatus(); });
+    });
+    $('#tpPunchIn').addEventListener('click', () => {
+      const v = !state.punchIn;
+      state.punchIn = v; updateStatus();
+      sendTransportToggle('setRecordingOptions', { punchInEnabled: v }, () => { state.punchIn = !v; updateStatus(); });
+    });
+    $('#tpPunchOut').addEventListener('click', () => {
+      const v = !state.punchOut;
+      state.punchOut = v; updateStatus();
+      sendTransportToggle('setRecordingOptions', { punchOutEnabled: v }, () => { state.punchOut = !v; updateStatus(); });
+    });
 
     /* ---- lot 8 : marqueurs, jog, pre/post-roll, modes ---- */
     const bindBtn = (sel, fn, arg) => { const el = $(sel); if (el) el.addEventListener('click', () => fn(arg)); };
     bindBtn('#tpPrevMk', () => ACTIONS.prevMarker());
     bindBtn('#tpNextMk', () => ACTIONS.nextMarker());
     bindBtn('#tpMarkers', () => ACTIONS.showMarkers());
-    bindBtn('#tpKeepVis', () => { state.keepVis = !state.keepVis; $('#tpKeepVis').classList.toggle('on', state.keepVis); });
-    bindBtn('#tpAutoQBtn', () => { state.autoQ = !state.autoQ; $('#tpAutoQBtn').classList.toggle('on', state.autoQ); $('#tpAutoQ').classList.toggle('on', state.autoQ); });
+    bindBtn('#tpKeepVis', () => {
+      const v = !state.keepVis;
+      state.keepVis = v; $('#tpKeepVis').classList.toggle('on', v);
+      sendTransportToggle('setKeepVisible', { enabled: v }, () => { state.keepVis = !v; $('#tpKeepVis').classList.toggle('on', !v); });
+    });
+    bindBtn('#tpAutoQBtn', () => {
+      const v = !state.autoQ;
+      state.autoQ = v;
+      $('#tpAutoQBtn').classList.toggle('on', v);
+      $('#tpAutoQ').classList.toggle('on', v);
+      sendTransportToggle('setAutoQuantize', { enabled: v, grid: state.autoQGrid || '1/16' }, () => {
+        state.autoQ = !v;
+        $('#tpAutoQBtn').classList.toggle('on', !v);
+        $('#tpAutoQ').classList.toggle('on', !v);
+      });
+    });
     bindBtn('#tpTempoMode', () => {
-      state.tempoMode = state.tempoMode === 'track' ? 'fixed' : 'track';
-      $('#tpTempoMode').innerHTML = '<span style="font-size:8px">' + (state.tempoMode === 'fixed' ? 'FIX' : 'TRK') + '</span>';
-      $('#tpTempoMode').classList.toggle('on', state.tempoMode === 'track');
-      $('#sbStatus').textContent = 'Tempo : ' + (state.tempoMode === 'fixed' ? 'fixe (une seule valeur)' : 'piste de tempo (TRACK)');
+      /* cycle 2 (demande 6) — le basculement Fixed/Track passe par le moteur :
+         « fixe » mémorise le tempo réel affiché (setFixedTempo avec la valeur
+         courante — plus de 120 BPM en dur), « piste » repasse sur la carte de
+         tempo du projet. Le bouton n'est mis à jour qu'après confirmation. */
+      const next = state.tempoMode === 'track' ? 'fixed' : 'track';
+      const cmd = next === 'fixed' ? 'setFixedTempo' : 'setTrackTempo';
+      const payload = next === 'fixed' ? { tempo: Number(state.tempo) || 120 } : {};
+      nativeChecked(cmd, payload).then((r) => {
+        if (!r.ok) { toast('Échec réel : ' + (r.error || 'raison inconnue') + ' — mode de tempo inchangé.', 'Tempo'); return; }
+        state.tempoMode = next;
+        $('#tpTempoMode').innerHTML = '<span style="font-size:8px">' + (next === 'fixed' ? 'FIX' : 'TRK') + '</span>';
+        $('#tpTempoMode').classList.toggle('on', next === 'track');
+        $('#sbStatus').textContent = 'Tempo : ' + (next === 'fixed'
+          ? 'fixe (' + String(Number(state.tempo) || 120).replace('.', ',') + ' BPM, confirmé par le moteur)'
+          : 'piste de tempo (TRACK) — la carte de tempo du projet est suivie à la position courante');
+      });
     });
     $('#tpRecMode').addEventListener('click', (e) => {
       const r = e.currentTarget.getBoundingClientRect();
@@ -7751,8 +7903,84 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     }, 700);
   }
 
+  /* cycle 2 (C6) — keymap UI reconstruit depuis l'état RÉEL du moteur :
+     chaque instantané publie keyCommands ; le keymap runtime est vidé puis
+     reconstruit avec les combos en forme canonique (celle de bindKeys).
+     Les actions du noyau sans équivalent UI direct passent par la table
+     d'alias ; un combo déjà pris par une autre affectation n'est pas
+     réaffecté (pas de doublon ni de conflit). */
+  let engineKeyCommandsList = [];
+  function applyEngineKeyCommands(list) {
+    if (!Array.isArray(list)) return;
+    const norm = [];
+    list.forEach((k) => {
+      const combo = canonCombo(k && k.combo);
+      const action = String((k && k.action) || '');
+      if (combo && action) norm.push({ combo: combo, action: action });
+    });
+    engineKeyCommandsList = norm;
+    Object.keys(keymap).forEach((k) => { delete keymap[k]; });
+    const taken = Object.create(null);
+    norm.forEach((k) => {
+      const act = ACTIONS[k.action] ? k.action : ENGINE_ACTION_ALIASES[k.action];
+      if (!act || !ACTIONS[act]) return;   // commande moteur native sans action UI
+      if (taken[k.combo]) return;          // doublon : la première affectation gagne
+      taken[k.combo] = act;
+      keymap[k.combo] = act;
+    });
+  }
+  /* combos (forme affichée) réellement mémorisés par le moteur pour une
+     action UI — utilisé par la fenêtre « Commandes clavier » (windows2.js)
+     pour afficher l'état du projet au lieu des valeurs par défaut figées. */
+  function engineKeyCombosFor(action) {
+    const out = [];
+    engineKeyCommandsList.forEach((k) => {
+      const act = ACTIONS[k.action] ? k.action : ENGINE_ACTION_ALIASES[k.action];
+      if (act !== action) return;
+      const d = displayCombo(k.combo);
+      if (out.indexOf(d) < 0) out.push(d);
+    });
+    return out;
+  }
+
+  /* cycle 2 (demande 6) — l'affichage du transport suit l'état RÉEL du moteur
+     (AutoR/AutoW/Punch In/Punch Out/KeepVis/AutoQ/TempoMode/RecMode), y
+     compris après chargement d'un projet ou Undo/Redo. */
+  function applyEngineTransport(sn) {
+    if (!sn) return;
+    state.autoR = !!sn.autoRead;
+    state.autoW = !!sn.autoWrite;
+    state.keepVis = !!sn.keepVisible;
+    state.autoQ = !!sn.autoQuantize;
+    if (sn.autoQuantizeGrid) state.autoQGrid = String(sn.autoQuantizeGrid);
+    state.punchIn = !!sn.punchInEnabled;
+    state.punchOut = !!sn.punchOutEnabled;
+    state.tempoMode = String(sn.tempoMode || 'fixed') === 'track' ? 'track' : 'fixed';
+    if (sn.recMode) state.recMode = String(sn.recMode);
+    const setOn = (sel, on) => { const el = $(sel); if (el) el.classList.toggle('on', !!on); };
+    setOn('#tpKeepVis', state.keepVis);
+    setOn('#tpAutoQBtn', state.autoQ);
+    const q = $('#tpAutoQ');
+    if (q) { q.classList.toggle('on', state.autoQ); const qb = q.querySelector('b'); if (qb) qb.textContent = state.autoQ ? (state.autoQGrid || '1/16') : '—'; }
+    const rm = $('#tpRecMode b');
+    if (rm && state.recMode) rm.textContent = state.recMode;
+    const tm = $('#tpTempoMode');
+    if (tm) {
+      tm.innerHTML = '<span style="font-size:8px">' + (state.tempoMode === 'fixed' ? 'FIX' : 'TRK') + '</span>';
+      tm.classList.toggle('on', state.tempoMode === 'track');
+    }
+    updateStatus();   // LEDs AutoR / AutoW / Punch In / Punch Out
+  }
+
   /* ------------------------------------------------------- API publique */
   window.ALPHA = {
+    syncMarkersFromEngine: syncMarkersFromEngine,
+    renderMarkersNow: () => { renderRuler(); renderLanes(); renderOverview(); },
+    applyEngineKeyCommands: applyEngineKeyCommands,
+    engineKeyCombosFor: engineKeyCombosFor,
+    toEngineCombo: engineCombo,
+    toDisplayCombo: displayCombo,
+    applyEngineTransport: applyEngineTransport,
     TRACKS: TRACKS, PARTS: PARTS, MARKERS: MARKERS, state: state,
     MENUS: MENUS, MENU_STUBS: MENU_STUBS,
     trackById: trackById, visibleTracks: visibleTracks,
@@ -11385,9 +11613,11 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
   function buildMarkers() {
     /* AUDIT v6 (A110) : la fenêtre lit les marqueurs RÉELS du projet natif ;
        la liste de démonstration ne sert qu'au repli Web sans moteur. */
+    /* C4/R2 — les lignes suivent la liste du moteur avec son id de session :
+       supprimer/déplacer cible le bon marqueur même après tri ou Undo/Redo. */
     const fromState = () => (deviceState().markers || []).map((m, i) => ({
       idx: i, n: i + 1, pos: Number(m.bars || 1), end: Number(m.endBars || m.bars || 1),
-      name: String(m.name || ('Marqueur ' + (i + 1))), cycle: !!m.cycle
+      name: String(m.name || ('Marqueur ' + (i + 1))), cycle: !!m.cycle, id: String(m.id || '')
     }));
     let base = fromState();
     if (!base.length) {
@@ -11465,14 +11695,19 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
             if (f.length) { st.list = f; redraw(); }
           }, 500);
           if (k === 'add' || k === 'addcycle') {
-            /* Marqueur réellement écrit dans le projet natif. */
-            if (k === 'addcycle') nativeSend('addMarker', { bars: curPos, endBars: curPos + 8, cycle: true, name: 'Nouveau cycle' });
-            else nativeSend('addMarker', { bars: curPos, name: 'Nouveau marqueur' });
-            const n = st.list.length + 1;
-            st.list.push({ idx: -1, n: n, pos: curPos, name: k === 'addcycle' ? 'Nouveau cycle' : 'Nouveau marqueur', cycle: k === 'addcycle', end: curPos + 8 });
-            redraw(); refresh();
-            A.showToast((k === 'addcycle' ? 'Marqueur de cycle' : 'Marqueur') + ' réellement inséré dans le projet (ID ' + n + ') à ' +
-              (A.fmtPos ? A.fmtPos(curPos) : curPos) + '.', 'Marqueurs');
+            /* Marqueur réellement écrit dans le projet natif, avec confirmation :
+               le succès n'est annoncé que si le moteur confirme (C10). */
+            const nm = k === 'addcycle' ? 'Nouveau cycle' : 'Nouveau marqueur';
+            const payload = k === 'addcycle'
+              ? { bars: curPos, endBars: curPos + 8, cycle: true, name: nm }
+              : { bars: curPos, name: nm };
+            nativeChecked('addMarker', payload).then((r) => {
+              if (!r.ok) { A.showToast('Échec réel de l’ajout : ' + (r.error || 'raison inconnue') + ' — aucun marqueur inséré.', 'Marqueurs'); return; }
+              const f0 = fromState();
+              if (f0.length) { st.list = f0; redraw(); }
+              A.showToast((k === 'addcycle' ? 'Marqueur de cycle' : 'Marqueur') + ' « ' + nm + ' » inséré dans le projet à ' +
+                (A.fmtPos ? A.fmtPos(curPos) : curPos) + ' (confirmé par le moteur).', 'Marqueurs');
+            });
             return;
           }
           if (k === 'del') {
@@ -11480,11 +11715,16 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
             const i = [...$$('.mk-table tbody tr', body)].indexOf(sel);
             const vis = st.list.filter((m) => st.show === 'Tous les marqueurs' || (st.show === 'Marqueurs de cycle' ? m.cycle : !m.cycle));
             const m = vis[i];
-            if (m && m.idx >= 0) nativeSend('removeMarker', { markerIndex: m.idx });
-            st.list.splice(st.list.indexOf(m), 1);
-            redraw();
-            setTimeout(() => { const f = fromState(); if (f.length) { st.list = f; redraw(); } }, 500);
-            A.showToast('Marqueur réellement supprimé du projet.', 'Marqueurs');
+            if (!m || m.idx < 0) { A.showToast('Ce marqueur n’existe pas dans le projet natif.', 'Marqueurs'); return; }
+            /* C4 — ciblage par id de session ; C10 — suppression annoncée
+               seulement après confirmation du moteur. */
+            nativeChecked('removeMarker', { id: m.id, bars: m.pos, name: m.name, markerIndex: m.idx }).then((r) => {
+              if (!r.ok) { A.showToast('Échec réel de la suppression : ' + (r.error || 'raison inconnue') + ' — marqueur conservé.', 'Marqueurs'); return; }
+              st.list.splice(st.list.indexOf(m), 1);
+              redraw();
+              setTimeout(() => { const f = fromState(); if (f.length) { st.list = f; redraw(); } }, 300);
+              A.showToast('Marqueur « ' + m.name + ' » supprimé du projet (confirmé par le moteur).', 'Marqueurs');
+            });
             return;
           }
           if (k === 'move') {
@@ -11492,11 +11732,14 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
             const vis = st.list.filter((m) => st.show === 'Tous les marqueurs' || (st.show === 'Marqueurs de cycle' ? m.cycle : !m.cycle));
             const i = [...$$('.mk-table tbody tr', body)].indexOf(sel);
             const m = vis[i];
-            if (m && m.idx >= 0) nativeSend('renameMarker', { markerIndex: m.idx, bars: curPos, name: m.name });
-            m.pos = curPos;
-            redraw();
-            setTimeout(() => { const f = fromState(); if (f.length) { st.list = f; redraw(); } }, 500);
-            A.showToast('Marqueur réellement déplacé dans le projet à la position du curseur.', 'Marqueurs');
+            if (!m || m.idx < 0) { A.showToast('Ce marqueur n’existe pas dans le projet natif.', 'Marqueurs'); return; }
+            nativeChecked('renameMarker', { id: m.id, bars: curPos, name: m.name, endBars: m.cycle ? curPos + Math.max(0.01, (m.end || m.pos) - m.pos) : m.end, cycle: !!m.cycle }).then((r) => {
+              if (!r.ok) { A.showToast('Échec réel du déplacement : ' + (r.error || 'raison inconnue') + ' — marqueur inchangé.', 'Marqueurs'); return; }
+              m.pos = curPos;
+              redraw();
+              setTimeout(() => { const f = fromState(); if (f.length) { st.list = f; redraw(); } }, 300);
+              A.showToast('Marqueur « ' + m.name + ' » déplacé dans le projet à la position du curseur (confirmé par le moteur).', 'Marqueurs');
+            });
             return;
           }
           if (k === 'prev' || k === 'next') {
@@ -11868,26 +12111,61 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     });
   }
 
+  /* C5 — source de vérité UNIQUE : les espaces de travail vivent dans le
+     projet (core.state.workspaces, fichier .alphaproj). La liste locale n'en
+     est qu'un miroir resynchronisé à chaque instantané du moteur
+     (syncFromEngine) et le localStorage un simple cache hors ligne, réécrit
+     d'après le moteur. Les écritures passent par l'envoi VÉRIFIÉ : un échec
+     réel est affiché et l'optimisme local est annulé (C10). */
+  function syncFromEngine(list) {
+    if (!Array.isArray(list)) return;
+    const activeName = ((WS.list.find((x) => x.n === WS.active) || {}).name) || null;
+    WS.list = list.map((w, i) => {
+      let layout = null;
+      try { layout = w && w.panelState ? JSON.parse(w.panelState) : null; } catch (e) { layout = null; }
+      if (!layout || !Array.isArray(layout.wins)) layout = { wins: [], proj: null };
+      return {
+        n: i + 1, id: i + 1,
+        name: String((w && w.name) || ('Espace de travail ' + (i + 1))),
+        layout: layout, locked: !!(w && w.locked)
+      };
+    });
+    WS.seq = WS.list.length;
+    const still = WS.list.find((x) => x.name === activeName);
+    WS.active = still ? still.n : null;
+    if (still && A && A.setWorkspaceLabel) A.setWorkspaceLabel(still.name);
+    persist();   // le cache localStorage redevient une copie fidèle du moteur
+  }
+
   function saveWorkspace(name) {
-    const n = ++WS.seq;
-    const wsName = name || ('Espace de travail ' + n);
     const layout = captureLayout();
-    const ws = { n, name: wsName, id: n, layout: layout };
+    const wsName = name || ('Espace de travail ' + (WS.seq + 1));
+    const ws = { n: ++WS.seq, name: wsName, id: WS.seq, layout: layout };
     WS.list.push(ws);
     WS.active = ws.n;
     persist();
-    // Mémorisation réelle dans le projet C++ (position, piste, fenêtres).
-    nativeSend('storeWorkspace', {
+    const nat = window.ALPHA_NATIVE;
+    if (!nat || typeof nat.sendChecked !== 'function') return ws;   // hors ligne : miroir local seul
+    // Mémorisation réelle dans le projet C++ (position, piste, fenêtres), vérifiée.
+    nat.sendChecked('storeWorkspace', {
       name: wsName,
       barW: Number((A.state && A.state.barW) || 64),
-      scrollLeft: Number(layout.scrollLeft || 0),
-      scrollTop: Number(layout.scrollTop || 0),
+      scrollLeft: Number((layout.proj && layout.proj.scrollLeft) || 0),
+      scrollTop: Number((layout.proj && layout.proj.scrollTop) || 0),
       positionBars: Number((A.state && A.state.pos) || 1),
       selectedTrack: selectedNativeIndex(),
       locked: !!WS.locked,
       panelState: JSON.stringify(layout),
       windows: (layout.wins || []).map((w) => String(w.id)),
       toolbarItems: []
+    }).then((r) => {
+      if (r && r.ok) return;   // l'instantané moteur resynchronise WS.list
+      const i = WS.list.indexOf(ws);
+      if (i >= 0) WS.list.splice(i, 1);
+      WS.active = WS.list.length ? WS.list[WS.list.length - 1].n : null;
+      persist();
+      if (A && A.showToast) A.showToast('Échec réel de la mémorisation de l’espace « ' + wsName + ' » : ' +
+        ((r && r.error) || 'raison inconnue') + ' — rien n’a été mémorisé dans le projet.', 'Espaces de travail');
     });
     return ws;
   }
@@ -11895,13 +12173,21 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
   function recallWorkspace(n) {
     const ws = WS.list.filter((x) => (WS.useIds ? x.id === Number(n) : x.n === Number(n)))[0];
     if (!ws) return false;
-    applyLayout(ws.layout);
+    if (ws.layout && Array.isArray(ws.layout.wins)) applyLayout(ws.layout);
     WS.active = ws.n;
-    // Rappel réel dans le projet C++ : position de lecture, piste sélectionnée
-    // et barre d'outils sont restaurés par le moteur (recallWorkspaceReal).
-    nativeSend('recallWorkspace', { name: ws.name, index: WS.list.indexOf(ws) });
-    if (A && A.setStatus) A.setStatus('Espace de travail « ' + ws.name + ' » rappelé');
     if (A && A.setWorkspaceLabel) A.setWorkspaceLabel(ws.name);
+    const nat = window.ALPHA_NATIVE;
+    if (nat && typeof nat.sendChecked === 'function') {
+      // Rappel réel dans le projet C++ : position de lecture, piste sélectionnée
+      // et barre d'outils sont restaurés par le moteur — avec vérification.
+      nat.sendChecked('recallWorkspace', { name: ws.name, index: WS.list.indexOf(ws) }).then((r) => {
+        if (r && r.ok) { if (A && A.setStatus) A.setStatus('Espace de travail « ' + ws.name + ' » rappelé (confirmé par le moteur)'); return; }
+        if (A && A.showToast) A.showToast('Échec réel du rappel de l’espace « ' + ws.name + ' » : ' +
+          ((r && r.error) || 'raison inconnue') + ' — disposition affichée, projet non modifié.', 'Espaces de travail');
+      });
+    } else if (A && A.setStatus) {
+      A.setStatus('Espace de travail « ' + ws.name + ' » rappelé (moteur natif hors ligne : disposition locale)');
+    }
     return true;
   }
 
@@ -11909,17 +12195,28 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     if (WS.locked) return false;
     const act = WS.list.find((x) => x.n === WS.active);
     if (!act) return false;
+    const previous = act.layout;
     act.layout = captureLayout();
     persist();
-    nativeSend('storeWorkspace', {
+    const nat = window.ALPHA_NATIVE;
+    if (!nat || typeof nat.sendChecked !== 'function') return true;
+    nat.sendChecked('storeWorkspace', {
       name: act.name,
       barW: Number((A.state && A.state.barW) || 64),
+      scrollLeft: Number((act.layout.proj && act.layout.proj.scrollLeft) || 0),
+      scrollTop: Number((act.layout.proj && act.layout.proj.scrollTop) || 0),
       positionBars: Number((A.state && A.state.pos) || 1),
       selectedTrack: selectedNativeIndex(),
       locked: false,
       panelState: JSON.stringify(act.layout),
       windows: (act.layout.wins || []).map((w) => String(w.id)),
       toolbarItems: []
+    }).then((r) => {
+      if (r && r.ok) return;
+      act.layout = previous;   // échec réel : la disposition précédente est restaurée
+      persist();
+      if (A && A.showToast) A.showToast('Échec réel de la mise à jour de l’espace « ' + act.name + ' » : ' +
+        ((r && r.error) || 'raison inconnue') + ' — disposition précédente restaurée.', 'Espaces de travail');
     });
     return true;
   }
@@ -11987,7 +12284,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     open, close, REG, refreshSelections, register, closeAll, WINDOWS,
     setAoT, toggleMaxById, showWinMenu, fitWindow, naturalHeight, fitSize, reclampAll,
     WS, saveWorkspace, recallWorkspace, captureLayout, applyLayout,
-    updateWorkspace, persist, workspaceMenu
+    updateWorkspace, persist, workspaceMenu, syncFromEngine
   };
 })();
 
@@ -12177,7 +12474,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
      commandResult). La lecture du moteur suit le tempo du projet : le transport
      ne suit pas encore la carte de tempo, l'interface l'annonce au lieu de le
      laisser croire. */
-  const TEMPO = { fixed: false, base: 120, points: [] };
+  const TEMPO = { fixed: false, base: 120, points: [], mode: 'fixed' };
   function syncTempo() {
     const n = window.ALPHA_NATIVE;
     const st = (n && typeof n.getState === 'function' && n.getState()) || {};
@@ -12185,6 +12482,10 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     TEMPO.base = Number(st.bpm || 120);
     TEMPO.points = ev.map((e) => [Number(e.bars || 1), Number(e.bpm || 120)]).sort((x, y) => x[0] - y[0]);
     if (!TEMPO.points.length) TEMPO.points = [[1, TEMPO.base]];
+    /* C8/demande 6 — le mode Fixed/Track vient du moteur (tempoMode réel du
+       projet), plus d'un basculement d'affichage local. */
+    TEMPO.mode = String(st.tempoMode || 'fixed') === 'track' ? 'track' : 'fixed';
+    TEMPO.fixed = TEMPO.mode === 'fixed';
     return TEMPO;
   }
   function signatureAt(bars) {
@@ -12277,21 +12578,35 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
         const CTX = 'Tempo';
         syncTempo();
         rows();
+        /* C8/demande 6 — Fixed/Track RÉELS : les boutons pilotent le mode de
+           tempo du moteur (setFixedTempo avec la valeur réelle du projet /
+           setTrackTempo) et l'affichage suit le mode publié, après
+           confirmation. En mode piste, le transport suit réellement la carte
+           de tempo à la position courante (Engine::tempoTick). */
+        const paintMode = () => {
+          const fixedOn = TEMPO.mode === 'fixed';
+          $$('[data-tmfixed]', body).forEach((b) => b.classList.toggle('on', fixedOn));
+          $$('[data-tmtrack]', body).forEach((b) => b.classList.toggle('on', !fixedOn));
+        };
+        paintMode();
         $$('[data-tmfixed]', body).forEach((b) => b.addEventListener('click', () => {
-          TEMPO.fixed = true;
-          b.classList.add('on'); $('[data-tmtrack]', body).classList.remove('on');
-          $('[data-tmgraph]', body).innerHTML = tempoSVG();
-          A.showToast('Affichage en tempo fixe : ' + TEMPO.base + ' BPM (tempo réel du projet). Les événements de ' +
-            'tempo restent mémorisés dans le projet.', CTX);
-          rows();
+          nativeChecked('setFixedTempo', { tempo: Number(TEMPO.base) || 120 }).then((r) => {
+            if (!r.ok) { A.showToast('Échec réel : ' + (r.error || 'raison inconnue') + ' — mode de tempo inchangé.', CTX); return; }
+            syncTempo(); paintMode();
+            $('[data-tmgraph]', body).innerHTML = tempoSVG();
+            A.showToast('Tempo fixe : ' + TEMPO.base + ' BPM — la carte de tempo ne contient plus que cette valeur (confirmé par le moteur).', CTX);
+            rows();
+          });
         }));
         $$('[data-tmtrack]', body).forEach((b) => b.addEventListener('click', () => {
-          TEMPO.fixed = false;
-          b.classList.add('on'); $('[data-tmfixed]', body).classList.remove('on');
-          $('[data-tmgraph]', body).innerHTML = tempoSVG();
-          A.showToast('Affichage de la piste de tempo : ' + TEMPO.points.length + ' événement(s) réel(s) du projet. ' +
-            'Le transport lit au tempo du projet : le suivi de la carte de tempo n’est pas implémenté.', CTX);
-          rows();
+          nativeChecked('setTrackTempo', {}).then((r) => {
+            if (!r.ok) { A.showToast('Échec réel : ' + (r.error || 'raison inconnue') + ' — mode de tempo inchangé.', CTX); return; }
+            syncTempo(); paintMode();
+            $('[data-tmgraph]', body).innerHTML = tempoSVG();
+            A.showToast('Piste de tempo : ' + TEMPO.points.length + ' événement(s) réel(s) du projet — le transport ' +
+              'suit la carte de tempo à la position courante (confirmé par le moteur).', CTX);
+            rows();
+          });
         }));
         $$('[data-tmauto]', body).forEach((b) => b.addEventListener('click', () => {
           b.classList.toggle('on');
@@ -13085,7 +13400,7 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     ['Projet', 'Éditeur de piste de tempo', 'Ctrl+T', 'tempo'],
     ['Projet', 'Configuration du projet', 'Maj+S', 'setup'],
     ['Édition', 'Réglages de canal', 'E', 'chan'],
-    ['Édition', 'Éditeur d’échantillons', 'Ctrl+E', 'sample'],
+    ['Édition', 'Éditeur d’échantillons', '', 'sample'],
     ['Affichage', 'Inspecteur', 'Alt+I', 'toggleInspector'],
     ['Affichage', 'Ligne d’aperçu', 'Alt+O', 'toggleOverview'],
     ['Affichage', 'Ligne d’info', 'Ctrl+I', 'toggleInfoline'],
@@ -13116,12 +13431,28 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     let k = e.key.length === 1 ? e.key.toUpperCase() : (NAMES[e.key] || e.key);
     if (!k) { return; }
     const combo = mods.concat([k]).join('+');
-    const old = KEYLIST[kcRec][2];
-    KEYLIST[kcRec][2] = combo;
-    if (bNow) { bNow.textContent = combo; bNow.classList.remove('rec'); }
-    if (A.setKey) A.setKey(combo, KEYLIST[kcRec][3], old);
-    A.showToast('Raccourci <b>' + combo + '</b> affecté à « ' + KEYLIST[kcRec][1] + ' ».', 'Commandes clavier');
+    const idx = kcRec;
+    const old = KEYLIST[idx][2];
+    const action = KEYLIST[idx][3];
+    const label = KEYLIST[idx][1];
     kcRec = null;
+    KEYLIST[idx][2] = combo;
+    if (bNow) { bNow.textContent = combo; bNow.classList.remove('rec'); }
+    /* C6/C10 — le raccourci enregistré est mémorisé dans le projet par le
+       moteur (setKeyCommand, envoi vérifié, combo sous forme canonique) ; le
+       keymap runtime est reconstruit depuis l'instantané publié. En cas
+       d'échec réel, l'affichage précédent est restauré et rien n'est annoncé
+       comme affecté. */
+    nativeChecked('setKeyCommand', { combo: A.toEngineCombo ? A.toEngineCombo(combo) : combo, action: action, replaceExisting: true }).then((r) => {
+      if (r.ok) {
+        A.showToast('Raccourci <b>' + combo + '</b> affecté à « ' + label + ' » et mémorisé dans le projet (confirmé par le moteur).', 'Commandes clavier');
+        return;
+      }
+      KEYLIST[idx][2] = old;
+      const b2 = $('[data-kcb="' + idx + '"]', document.body);
+      if (b2) b2.textContent = old;
+      A.showToast('Échec réel : ' + (r.error || 'raison inconnue') + ' — le raccourci n’a pas été affecté.', 'Commandes clavier');
+    });
   }, true);
 
   const MACROS = [
@@ -13139,7 +13470,14 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     const cats = [];
     KEYLIST.forEach((r) => { if (cats.indexOf(r[0]) < 0) cats.push(r[0]); });
     const keysOf = {};
-    KEYLIST.forEach((r, i) => { keysOf[i] = r[2] ? r[2].split(' / ') : []; });
+    /* C6 — affichage initial reconstruit depuis les raccourcis RÉELLEMENT
+       mémorisés dans le projet (snapshot.keyCommands, y compris les
+       affectations personnalisées rechargées) ; les valeurs par défaut de
+       KEYLIST ne servent que de repli quand le moteur est hors ligne. */
+    KEYLIST.forEach((r, i) => {
+      const fromEngine = (A.engineKeyCombosFor && A.engineKeyCombosFor(r[3])) || [];
+      keysOf[i] = fromEngine.length ? fromEngine : (r[2] ? r[2].split(' / ') : []);
+    });
     let sel = 0;
 
     function rowsHtml() {
@@ -13251,24 +13589,27 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
         $('[data-kcassign]', body).addEventListener('click', () => {
           const v = inp.value.trim();
           if (!v) { A.showToast('Saisissez d’abord une touche dans le champ « Type in Key ».', CTX); return; }
-          nativeChecked('setKeyCommand', { combo: v, action: KEYLIST[sel][3], replaceExisting: true }).then((r) => {
+          /* C6 — combo converti en forme canonique moteur (pas de doublon entre
+             notations) ; le keymap runtime n'est pas bricolé ici : il est
+             reconstruit depuis l'instantané publié par le moteur. */
+          nativeChecked('setKeyCommand', { combo: A.toEngineCombo ? A.toEngineCombo(v) : v, action: KEYLIST[sel][3], replaceExisting: true }).then((r) => {
             if (!r.ok) {
               A.showToast('Échec réel : ' + (r.error || 'raison inconnue') + ' — l’affectation n’a pas été enregistrée.', CTX);
               return;
             }
-            if (keysOf[sel].indexOf(v) < 0) keysOf[sel].push(v);
+            const shown = A.toDisplayCombo ? A.toDisplayCombo(v) : v;
+            if (keysOf[sel].indexOf(shown) < 0) keysOf[sel].push(shown);
             inp.value = '';
-            if (A.setKey) A.setKey(v, KEYLIST[sel][3], KEYLIST[sel][2]);
             KEYLIST[sel][2] = keysOf[sel].join(' / ');
             drawKeys(); drawRows();
-            A.showToast('« ' + v + ' » affecté à « ' + KEYLIST[sel][1] + ' » et mémorisé dans le projet' +
+            A.showToast('« ' + shown + ' » affecté à « ' + KEYLIST[sel][1] + ' » et mémorisé dans le projet' +
               (r.detail ? ' — ' + r.detail : '') + '.', CTX);
           });
         });
         $('[data-kcdelete]', body).addEventListener('click', () => {
           if (!keysOf[sel].length) { A.showToast('Aucune touche à supprimer.', CTX); return; }
           const k = keysOf[sel][Math.min(keySel, keysOf[sel].length - 1)];
-          nativeChecked('removeKeyCommand', { combo: k, action: KEYLIST[sel][3] }).then((r) => {
+          nativeChecked('removeKeyCommand', { combo: A.toEngineCombo ? A.toEngineCombo(k) : k, action: KEYLIST[sel][3] }).then((r) => {
             if (!r.ok) {
               A.showToast('Retrait refusé par le moteur : ' + (r.error || 'raison inconnue') +
                 ' — la touche reste affectée.', CTX);
@@ -13276,7 +13617,6 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
             }
             keysOf[sel].splice(Math.min(keySel, keysOf[sel].length - 1), 1);
             keySel = 0;
-            if (A.setKey && k) A.setKey('', KEYLIST[sel][3], k);
             KEYLIST[sel][2] = keysOf[sel].join(' / ');
             drawKeys(); drawRows();
             A.showToast('« ' + k + ' » retiré de « ' + KEYLIST[sel][1] + ' » dans le projet.', CTX);
@@ -13318,8 +13658,14 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
         $('[data-kcreset]', body).addEventListener('click', () => {
           nativeChecked('resetKeyCommands', {}).then((r) => {
             if (!r.ok) { A.showToast('Réinitialisation refusée : ' + (r.error || 'raison inconnue'), CTX); return; }
-            KEYLIST.forEach((row, i) => { keysOf[i] = row[2] ? row[2].split(' / ') : []; });
-            if (A.keymap) Object.keys(A.keymap).forEach((k) => { delete A.keymap[k]; });
+            /* C6 — l'affichage est reconstruit depuis le jeu par défaut que le
+               moteur vient de publier ; le keymap runtime a déjà été
+               reconstruit par applyEngineKeyCommands (instantané appliqué
+               avant la résolution de l'envoi vérifié). */
+            KEYLIST.forEach((row, i) => {
+              const fromEngine = (A.engineKeyCombosFor && A.engineKeyCombosFor(row[3])) || [];
+              keysOf[i] = fromEngine.length ? fromEngine : (row[2] ? row[2].split(' / ') : []);
+            });
             drawRows(); drawKeys();
             A.showToast('Raccourcis rétablis à leur valeur d’origine dans le projet' +
               (r.detail ? ' — ' + r.detail : '') + '.', CTX);
@@ -13338,8 +13684,10 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
           }
           nativeChecked('resetKeyCommands', {}).then((r) => {
             if (!r.ok) { A.showToast('Réinitialisation refusée : ' + (r.error || 'raison inconnue'), CTX); return; }
-            KEYLIST.forEach((row, i) => { keysOf[i] = row[2] ? row[2].split(' / ') : []; });
-            if (A.keymap) Object.keys(A.keymap).forEach((k) => { delete A.keymap[k]; });
+            KEYLIST.forEach((row, i) => {
+              const fromEngine = (A.engineKeyCombosFor && A.engineKeyCombosFor(row[3])) || [];
+              keysOf[i] = fromEngine.length ? fromEngine : (row[2] ? row[2].split(' / ') : []);
+            });
             drawRows(); drawKeys();
             A.showToast('Jeu par défaut du moteur rétabli dans le projet.', CTX);
           });
@@ -18462,6 +18810,9 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
   let lastUiSignature = '';
   let lastHistorySignature = '';
   let lastProjectSignature = '';
+  let lastMarkersSignature = '';
+  let lastKeyCommandsSignature = '';
+  let lastWorkspacesSignature = '';
   let applyingState = false;
   let commitTimer = null;
   let initialRequestDone = false;
@@ -18533,6 +18884,10 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     base.loopStartBars = loopStart;
     base.loopEndBars = Math.max(loopStart + 0.01, clamp(snapshot.loopEndBars, 1, 100000, 9));
     base.punchEnabled = !!snapshot.punchEnabled;
+    /* cycle 2 (demande 6) — Punch In/Out réels : les deux interrupteurs
+       indépendants du moteur sont restitués tels que publiés. */
+    base.punchInEnabled = !!snapshot.punchInEnabled;
+    base.punchOutEnabled = !!snapshot.punchOutEnabled;
     base.punchInBars = punchIn;
     base.punchOutBars = Math.max(punchIn, clamp(snapshot.punchOutBars, 1, 100000, 9));
     base.precountBars = clamp(snapshot.precountBars, 0, 8, 1);
@@ -18577,7 +18932,12 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       });
     });
     if (A.state) {
-      if (Number.isFinite(Number(A.state.tempo))) base.bpm = clamp(A.state.tempo, 20, 300, base.bpm);
+      /* cycle 2 (C8) — A.state.tempo est une valeur d'AFFICHAGE synchronisée
+         depuis le moteur (bpmAt à la position courante, carte de tempo
+         intégrée) : elle n'est jamais renvoyée dans le projet. La source de
+         vérité de bpm est le moteur (pass-through du snapshot) ; le renvoi
+         systématique de l'ancienne version faisait dériver le BPM mémorisé
+         dès qu'un événement de tempo existait après la mesure 1. */
       if (typeof A.state.cycle === 'boolean') base.looping = A.state.cycle;
       if (typeof A.state.click === 'boolean') base.metronome = A.state.click;
       if (A.state.cycleL !== undefined) base.loopStartBars = clamp(A.state.cycleL, 1, 100000, base.loopStartBars);
@@ -18605,7 +18965,55 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     else commitUiState();
   }
 
+  /* cycle 2 (C10) — commandes qui atteignent Engine::command et modifient le
+     projet ou le moteur : elles publient toutes un commandResult vérifiable.
+     Les commandes traitées directement par Main.cpp (sélecteurs de fichiers,
+     fenêtres natives, affichage, échelle UI) n'en publient pas : elles restent
+     en envoi simple et leurs erreurs sont montrées par les fenêtres natives. */
+  const ENGINE_CHECKED_COMMANDS = {
+    play: 1, stop: 1, record: 1, cycle: 1, metronome: 1, tempo: 1, seek: 1,
+    undo: 1, redo: 1, replaceState: 1, setStatus: 1,
+    quantizeMidi: 1, removeEmptyTracks: 1, closeProject: 1, clearRecents: 1,
+    applyTemplate: 1, newFromTemplate: 1, loadTemplate: 1,
+    importMidiData: 1, importAudioData: 1, importProjectData: 1,
+    setFixedTempo: 1, setTrackTempo: 1, setTempoMode: 1, setRecMode: 1,
+    setAutoRead: 1, setAutoWrite: 1, setKeepVisible: 1, setAutoQuantize: 1,
+    setRecordingOptions: 1, setKeyCommand: 1, removeKeyCommand: 1, resetKeyCommands: 1,
+    storeWorkspace: 1, recallWorkspace: 1, deleteWorkspace: 1, setWorkspaceLock: 1,
+    addMarker: 1, removeMarker: 1, renameMarker: 1, setMarkers: 1, markersFromSilences: 1,
+    // mixage / pistes / événements / modèle étendu (toutes traitées par Engine::command)
+    setFx: 1, setTrack: 1, setBus: 1, setSend: 1, addSend: 1, removeSend: 1,
+    setMaster: 1, setControlRoom: 1, setPreferences: 1, setProjectInfo: 1,
+    setMidiNotes: 1, setInsertBypass: 1, setInsertState: 1, resetMeters: 1,
+    addTrack: 1, removeTrack: 1, duplicateTrack: 1, setChannelType: 1,
+    setTrackRouting: 1, setTrackLayout: 1, setBusRouting: 1, setTrackColour: 1,
+    addClip: 1, removeClip: 1, moveClip: 1, splitClip: 1, duplicateClip: 1,
+    setClipStart: 1, setClipLength: 1, pasteClips: 1, stretchClip: 1,
+    detectTransients: 1, importMedia: 1, removeMedia: 1, renameMedia: 1,
+    addTempoEvent: 1, removeTempoEvent: 1, addSignature: 1, removeSignature: 1,
+    storeSnapshot: 1, recallSnapshot: 1, deleteSnapshot: 1,
+    storeLogicalRule: 1, deleteLogicalRule: 1, applyLogicalEdit: 1,
+    storeMidiModifier: 1, deleteMidiModifier: 1,
+    setQuickControl: 1, applyQuickControl: 1, clearMidiMonitor: 1,
+    setUiLayout: 1, setTransportState: 1, addPluginFolder: 1, removePluginFolder: 1
+  };
+  /* Envoi rapporté : la réussite n'est jamais supposée — un échec réel
+     (commandResult.ok === false ou pont en défaut) est affiché dans la barre
+     d'état ET en infobulle avec le message réel du moteur. */
+  function sendReported(name, data) {
+    return sendChecked(name, data).then((r) => {
+      if (!r.ok) {
+        const message = 'Commande « ' + name + ' » en échec : ' + (r.error || 'raison inconnue');
+        const status = document.getElementById('sbStatus');
+        if (status) status.textContent = message;
+        if (A.showToast) A.showToast(message + ' — rien n’a été modifié ni annoncé comme accompli.', 'ALPHA Studio');
+      }
+      return r.snapshot;
+    });
+  }
+
   function send(name, data) {
+    if (ENGINE_CHECKED_COMMANDS[String(name)]) return sendReported(name, data);
     return nativeCall(name, data).then((result) => {
       const snapshot = parseSnapshot(result);
       if (snapshot && typeof snapshot === 'object') applyState(snapshot);
@@ -18625,6 +19033,11 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
      cette confirmation correspond à la commande envoyée. En cas d'échec, le
      snapshot reste disponible pour diagnostic mais ok vaut false. */
   function sendChecked(name, data) {
+    /* R1 — purge du commit d'interface en attente AVANT la commande : sans
+       cela, une commande projet pouvait partir avant le replaceState
+       programmé (60 ms) et le moteur traitait la commande sur un état
+       d'interface périmé, puis le commit écrasait le résultat de la commande. */
+    if (commitTimer !== null) commitUiState();
     return nativeCall(name, data).then((result) => {
       const snapshot = parseSnapshot(result);
       if (snapshot && typeof snapshot === 'object') applyState(snapshot);
@@ -18680,11 +19093,28 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       const setTxt = (sel, txt) => { const el = document.querySelector(sel); if (el && el.textContent !== txt) el.textContent = txt; };
       setTxt('#sbProject', realName);
       setTxt('#winTitle b', realName);
-      if (Number.isFinite(Number(snapshot.bpm))) setTxt('#sbTempo', Number(snapshot.bpm).toFixed(3).replace('.', ','));
-      const sigs = snapshot.signatures;
-      if (Array.isArray(sigs) && sigs.length && sigs[sigs.length - 1]) {
-        const sg = sigs[sigs.length - 1];
-        setTxt('#sbSig', (sg.beats || 4) + '/' + (sg.unit || 4));
+      /* cycle 2 (C8) — tempo et signature RÉELS : le BPM affiché est celui que
+         le moteur applique à la position courante (carte de tempo intégrée,
+         comme bpmAt du noyau), et la signature est l'événement actif avec les
+         vrais champs numerator/denominator publiés par le moteur (l'ancien
+         code lisait beats/unit, jamais publiés : 4/4 s'affichait toujours).
+         A.state.tempo suit la même valeur : arrangeur, barre de transport,
+         barre d'état et fenêtres tempo affichent le même BPM. */
+      const posBarsNow = Number(snapshot.positionBars || 1);
+      let engineBpm = clamp(Number(snapshot.bpm), 20, 300, 120);
+      (Array.isArray(snapshot.tempoEvents) ? snapshot.tempoEvents : []).forEach((e) => {
+        if (e && posBarsNow >= Number(e.bars) && Number.isFinite(Number(e.bpm)))
+          engineBpm = clamp(Number(e.bpm), 20, 300, engineBpm);
+      });
+      setTxt('#sbTempo', engineBpm.toFixed(3).replace('.', ','));
+      const sigs = Array.isArray(snapshot.signatures) ? snapshot.signatures : [];
+      let sg = null;
+      sigs.forEach((e) => { if (e && posBarsNow >= Number(e.bars)) sg = e; });
+      setTxt('#sbSig', (Number(sg && sg.numerator) || 4) + '/' + (Number(sg && sg.denominator) || 4));
+      if (A.state) {
+        A.state.tempo = engineBpm;
+        A.state.tempoEvents = clone(snapshot.tempoEvents || []);
+        A.state.signatures = clone(sigs);
       }
       lastProjectSignature = JSON.stringify(normaliseProject(snapshot));
       const signature = JSON.stringify(snapshot.tracks.map(t => ({
@@ -18743,6 +19173,36 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       if (recButton) recButton.classList.toggle('active', A.state.recording);
       if (cycleButton) cycleButton.classList.toggle('active', A.state.cycle);
       if (clickButton) clickButton.classList.toggle('on', A.state.click);
+      /* cycle 2 (demande 6) — bascules de transport suivies depuis l'état RÉEL
+         du moteur : AutoR, AutoW, Punch In/Out, KeepVis, AutoQ, TempoMode et
+         RecMode affichent les valeurs mémorisées dans le projet (chargement,
+         Undo/Redo et commandes inclus) au lieu d'un état local qui diverge. */
+      if (A.applyEngineTransport) A.applyEngineTransport(snapshot);
+      /* cycle 2 (C4) — snapshot.markers appliqué à l'affichage : la liste du
+         moteur (mesure, nom, cycle, id de session) devient la liste UI. */
+      const markersSignature = JSON.stringify(snapshot.markers || []);
+      if (markersSignature !== lastMarkersSignature) {
+        lastMarkersSignature = markersSignature;
+        if (A.syncMarkersFromEngine) {
+          A.syncMarkersFromEngine(snapshot.markers || []);
+          if (A.renderMarkersNow) A.renderMarkersNow();
+        }
+      }
+      /* cycle 2 (C6) — keymap runtime reconstruit depuis snapshot.keyCommands :
+         les raccourcis personnalisés du projet sont restaurés au chargement. */
+      const keysSignature = JSON.stringify(snapshot.keyCommands || []);
+      if (keysSignature !== lastKeyCommandsSignature) {
+        lastKeyCommandsSignature = keysSignature;
+        if (A.applyEngineKeyCommands) A.applyEngineKeyCommands(snapshot.keyCommands || []);
+      }
+      /* cycle 2 (C5) — espaces de travail : la liste du moteur (projet
+         .alphaproj) est l'unique source de vérité ; le localStorage n'en est
+         plus qu'un cache hors ligne réécrit après chaque synchronisation. */
+      const workspacesSignature = JSON.stringify(snapshot.workspaces || []);
+      if (workspacesSignature !== lastWorkspacesSignature) {
+        lastWorkspacesSignature = workspacesSignature;
+        if (window.ALPHAWIN && window.ALPHAWIN.syncFromEngine) window.ALPHAWIN.syncFromEngine(snapshot.workspaces || []);
+      }
       const status = document.getElementById('sbStatus');
       if (status) status.textContent = snapshot.status || snapshot.device || 'Moteur JUCE/WebView2';
       /* J1.d : les niveaux publiés par AlphaEngine animent les compteurs. */
@@ -18935,7 +19395,28 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
             ((lastSnapshot && lastSnapshot.tracks && lastSnapshot.tracks.length) || 0) + ' pistes · ' +
             ((lastSnapshot && lastSnapshot.bpm) || 120) + ' BPM · vidéo verrouillée.'
   });
-  actions.fixedTempo = () => send('tempo', { bpm: 120 });
+  /* cycle 2 (demande 6) — « Tempo fixe… » utilise la valeur CHOISIE par
+     l'utilisateur (avant : 120 BPM envoyé en dur, quelle que soit la saisie).
+     L'envoi est vérifié : un échec réel est affiché, jamais présenté comme
+     accompli. */
+  actions.fixedTempo = () => {
+    const current = Number(A.state && A.state.tempo) || 120;
+    const raw = window.prompt('Tempo fixe (BPM, 20 à 300) :', String(current));
+    if (raw === null) return;
+    const bpm = Number(String(raw).replace(',', '.'));
+    if (!Number.isFinite(bpm) || bpm < 20 || bpm > 300) {
+      if (A.showToast) A.showToast('Tempo invalide : « ' + raw + ' » — la valeur doit être un nombre entre 20 et 300 BPM. Rien n’a été modifié.', 'Tempo fixe');
+      return;
+    }
+    sendChecked('setFixedTempo', { tempo: bpm }).then((r) => {
+      if (r.ok) {
+        if (A.state) { A.state.tempo = bpm; A.state.tempoMode = 'fixed'; }
+        if (A.showToast) A.showToast('Tempo fixe réglé sur ' + String(bpm).replace('.', ',') + ' BPM (confirmé par le moteur).', 'Tempo fixe');
+      } else if (A.showToast) {
+        A.showToast('Échec réel du tempo fixe : ' + (r.error || 'raison inconnue') + ' — le tempo n’a pas été modifié.', 'Tempo fixe');
+      }
+    });
+  };
   actions.quantize = () => send('quantizeMidi', { trackIndex: selectedIndex(), grid: '1/16' });
   actions.saveAs = () => send('saveAs');
   actions.saveNewVersion = () => send('saveNewVersion');

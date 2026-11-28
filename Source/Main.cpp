@@ -213,6 +213,11 @@ void AlphaWebMainComponent::handleCommand (const Array<var>& args,
         command == "printSheet")
     {
         openDialog (command, payload);
+        /* C10 — confirmation RÉELLE des commandes hôtes : le sélecteur Windows
+           est ouvert et le traitement moteur suit la sélection ; les échecs de
+           traitement sont affichés par les fenêtres natives et le statut. */
+        engine.reportHostCommand (command, payloadText, true, {},
+                                  TR ("Sélecteur Windows ouvert — le traitement réel suit la sélection."));
         complete (buildState());
         return;
     }
@@ -221,6 +226,7 @@ void AlphaWebMainComponent::handleCommand (const Array<var>& args,
     if (command == "print" || command == "pageSetup")
     {
         openDialog ("printSheet", payload);
+        engine.reportHostCommand (command, payloadText, true, {}, TR ("Impression WebView2 ouverte."));
         complete (buildState());
         return;
     }
@@ -230,6 +236,7 @@ void AlphaWebMainComponent::handleCommand (const Array<var>& args,
     {
         if (command == "addPluginFolderDialog") choosePluginFolder();
         else showPluginBrowser (payload);
+        engine.reportHostCommand (command, payloadText, true, {}, TR ("Fenêtre native des greffons ouverte."));
         complete (buildState());
         return;
     }
@@ -240,6 +247,7 @@ void AlphaWebMainComponent::handleCommand (const Array<var>& args,
     {
         URL (String ("shell:RecycleBinFolder")).launchInDefaultBrowser();
         engine.setNativeStatus (TR ("Corbeille Windows ouverte : les médias supprimés du Pool s'y trouvent réellement."));
+        engine.reportHostCommand (command, payloadText, true, {}, TR ("Corbeille Windows ouverte."));
         complete (buildState());
         return;
     }
@@ -249,7 +257,8 @@ void AlphaWebMainComponent::handleCommand (const Array<var>& args,
     {
         const auto path = payload.getProperty (Identifier ("path"), var()).toString();
         const File f (path);
-        if (path.isNotEmpty() && f.exists())
+        const bool found = path.isNotEmpty() && f.exists();
+        if (found)
         {
             f.revealToUser();
             engine.setNativeStatus (TR ("Média révélé dans l'explorateur Windows : ") + f.getFileName());
@@ -259,6 +268,10 @@ void AlphaWebMainComponent::handleCommand (const Array<var>& args,
             engine.setNativeStatus (TR ("Média introuvable sur le disque : ")
                                     + (path.isEmpty() ? TR ("chemin vide") : path));
         }
+        /* C10 — échec réel rapporté comme tel (média introuvable). */
+        engine.reportHostCommand (command, payloadText, found,
+                                  found ? String() : (TR ("Média introuvable sur le disque : ") + (path.isEmpty() ? TR ("chemin vide") : path)),
+                                  found ? f.getFileName() : String());
         complete (buildState());
         return;
     }
@@ -268,6 +281,7 @@ void AlphaWebMainComponent::handleCommand (const Array<var>& args,
     if (command == "chooseMediaFolder")
     {
         chooseMediaFolder();
+        engine.reportHostCommand (command, payloadText, true, {}, TR ("Sélecteur de dossier de médias ouvert."));
         complete (buildState());
         return;
     }
@@ -276,6 +290,7 @@ void AlphaWebMainComponent::handleCommand (const Array<var>& args,
     if (command == "newLibrary" || command == "projectLibrary")
     {
         showProjectLibrary();
+        engine.reportHostCommand (command, payloadText, true, {}, TR ("Bibliothèque de projets ouverte."));
         complete (buildState());
         return;
     }
@@ -284,6 +299,7 @@ void AlphaWebMainComponent::handleCommand (const Array<var>& args,
         int singleTrack = (int) payload.getProperty (Identifier ("trackIndex"), -1);
         if (singleTrack < 0 || singleTrack >= (int) engine.tracks.size()) singleTrack = -1;
         exportWav (command == "exportStems", command == "exportTrack" ? singleTrack : -1);
+        engine.reportHostCommand (command, payloadText, true, {}, TR ("Rendu WAV lancé — sélecteur de destination ouvert."));
         complete (buildState());
         return;
     }
@@ -291,12 +307,14 @@ void AlphaWebMainComponent::handleCommand (const Array<var>& args,
     if (command == "audioSettings")
     {
         showAudioSettings();
+        engine.reportHostCommand (command, payloadText, true, {}, TR ("Réglages audio natifs ouverts."));
         complete (buildState());
         return;
     }
     if (command == "asioPanel")
     {
         showAsioPanel();
+        engine.reportHostCommand (command, payloadText, true, {}, TR ("Panneau ASIO ouvert."));
         complete (buildState());
         return;
     }
@@ -1203,6 +1221,7 @@ void AlphaWebMainComponent::timerCallback()
 
 {
     engine.recordingTick();
+    engine.tempoTick();   // C8 — suivi réel de la carte de tempo en mode « piste »
     engine.autosaveTick (false);
     publishState();
 }

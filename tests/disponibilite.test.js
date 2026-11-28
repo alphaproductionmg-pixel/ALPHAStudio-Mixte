@@ -193,7 +193,14 @@ test('disponibilité — fonctions non implémentées annoncées comme telles', 
     [W3, /Presets de piste NON IMPLÉMENTÉS/],
     [W2, /Process Tempo : non implémenté/],
     [W2, /Tempo Record : non implémenté/],
-    [W2, /le suivi de la carte de tempo n’est pas implémenté/],
+    /* Le suivi de la carte de tempo est désormais RÉEL (cycle 2, demande 6) :
+       Engine::tempoTick recalcule la position suivant bpmAt() pendant la
+       lecture en mode piste, et les boutons Fixed/Track de l'éditeur de piste
+       de tempo pilotent le moteur par envoi vérifié. La mention honnête
+       « n'est pas implémenté » a donc été supprimée de l'interface — elle
+       serait devenue un faux aveu. Vérification du réel à la place : */
+    [W2, /nativeChecked\('setTrackTempo'/],
+    [ENGINE, /void tempoTick\(\)/],
     [W3, /aucune entrée de timecode n’est implémentée dans le moteur/],
     [W2, /Macros NON IMPLÉMENTÉES|macros NON IMPLÉMENTÉES/],
     [W1, /Touch Collect Assistant : non implémenté/],

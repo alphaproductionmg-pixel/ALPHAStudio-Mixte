@@ -949,6 +949,191 @@ static void testSyncC1C3()
     std::cout << "sync C1/C2/C3 : replaceState fusionnant, sans effet, round-trip complet : PASS\n";
 }
 
+/* ============================================================ cycle 2 ======
+   C4 (marqueurs : ids de session, ciblage fiable), C6 (raccourcis sans
+   doublon), C8 (cohérence BPM / carte de tempo / tempo fixe choisi) et
+   demande 6 (bascules de transport réellement mémorisées et validées). */
+static void testCycle2C4C8Transport()
+{
+    /* ---- C4 — ids de session des marqueurs ---- */
+    ProjectCore core;
+    assert (core.state.markers.size() == 8);
+    for (const auto& m : core.state.markers) assert (! m.id.empty());
+    const std::string idIntro = core.state.markers[0].id;
+
+    // addMarker trie par mesure : les ids restent attachés aux bons marqueurs.
+    assert (core.command ("addMarker", commandPayload ({ { "bars", JsonValue (5.0) }, { "name", JsonValue ("Pont") } })));
+    assert (core.state.markers.size() == 9);
+    assert (core.state.markers[1].name == "Pont");
+    assert (core.state.markers[0].id == idIntro);
+    const std::string idPont = core.state.markers[1].id;
+    assert (idPont != idIntro);
+
+    // removeMarker par id : l'id gagne sur un index erroné (R2).
+    assert (core.command ("removeMarker", commandPayload ({ { "id", JsonValue (idPont) }, { "markerIndex", JsonValue (0) } })));
+    assert (core.state.markers.size() == 8);
+    for (const auto& m : core.state.markers) assert (m.id != idPont);
+    assert (core.state.markers[0].id == idIntro);
+
+    // renameMarker par id.
+    assert (core.command ("renameMarker", commandPayload ({ { "id", JsonValue (idIntro) }, { "name", JsonValue ("Ouverture") } })));
+    assert (core.state.markers[0].name == "Ouverture");
+
+    // Undo réel : le marqueur supprimé revient avec son id (pas de collision).
+    assert (core.command ("undo", commandPayload ({})));   // annule renameMarker
+    assert (core.state.markers[0].name == "Intro");
+    assert (core.command ("undo", commandPayload ({})));   // annule removeMarker
+    assert (core.state.markers.size() == 9);
+    bool pontRevient = false;
+    for (const auto& m : core.state.markers) if (m.id == idPont && m.name == "Pont") pontRevient = true;
+    assert (pontRevient);
+    assert (core.command ("redo", commandPayload ({})));
+    assert (core.command ("redo", commandPayload ({})));
+    assert (core.state.markers.size() == 8);
+    assert (core.state.markers[0].name == "Ouverture");
+
+    // Ciblage bars+nom sans id (chemin des fenêtres qui n'ont pas l'id).
+    assert (core.command ("removeMarker", commandPayload ({ { "bars", JsonValue (9.0) }, { "name", JsonValue ("Couplet 1") } })));
+    for (const auto& m : core.state.markers) assert (m.name != "Couplet 1");
+
+    // id inconnu → échec réel, aucune suppression accidentelle.
+    const size_t avant = core.state.markers.size();
+    assert (! core.command ("removeMarker", commandPayload ({ { "id", JsonValue ("m999") } })));
+    assert (core.state.markers.size() == avant);
+    assert (! core.lastError.empty());
+
+    // setMarkers (markersFromSilences, chargement) : ids attribués et uniques.
+    JsonValue liste (JsonValue::Type::Object);
+    JsonValue arr (JsonValue::Type::Array);
+    for (int i = 0; i < 3; ++i)
+    {
+        JsonValue e (JsonValue::Type::Object);
+        e["bars"] = JsonValue (1.0 + 8.0 * (double) i);
+        e["name"] = JsonValue ("Silence " + std::to_string (i + 1));
+        arr.array.push_back (e);
+    }
+    liste["markers"] = arr;
+    assert (core.command ("setMarkers", liste));
+    assert (core.state.markers.size() == 3);
+    for (size_t i = 0; i < core.state.markers.size(); ++i)
+    {
+        assert (! core.state.markers[i].id.empty());
+        for (size_t k = i + 1; k < core.state.markers.size(); ++k)
+            assert (core.state.markers[i].id != core.state.markers[k].id);
+    }
+
+    // Les ids survivent au round-trip .alphaproj.
+    {
+        ProjectCore reload;
+        assert (reload.load (core.serialize()));
+        assert (reload.state.markers.size() == core.state.markers.size());
+        for (size_t i = 0; i < reload.state.markers.size(); ++i)
+            assert (reload.state.markers[i].id == core.state.markers[i].id);
+    }
+
+    /* ---- C6 — raccourcis réels sans doublon ---- */
+    assert (core.command ("setKeyCommand", commandPayload ({ { "combo", JsonValue ("Ctrl+Shift+K") }, { "action", JsonValue ("mixer") }, { "replaceExisting", JsonValue (true) } })));
+    assert (core.command ("setKeyCommand", commandPayload ({ { "combo", JsonValue ("Ctrl+Shift+K") }, { "action", JsonValue ("automation") }, { "replaceExisting", JsonValue (true) } })));
+    int vus = 0;
+    for (const auto& k : core.state.keyCommands) if (k.combo == "Ctrl+Shift+K") { ++vus; assert (k.action == "automation"); }
+    assert (vus == 1);
+    assert (core.command ("removeKeyCommand", commandPayload ({ { "combo", JsonValue ("Ctrl+Shift+K") } })));
+    vus = 0;
+    for (const auto& k : core.state.keyCommands) if (k.combo == "Ctrl+Shift+K") ++vus;
+    assert (vus == 0);
+    assert (core.command ("resetKeyCommands", commandPayload ({})));
+    assert (core.state.keyCommands.size() == ProjectState::defaultKeyCommands().size());
+    assert (core.state.keyCommands[0].combo == "Space" && core.state.keyCommands[0].action == "play");
+
+    /* ---- C8 — cohérence BPM / carte de tempo ---- */
+    assert (core.command ("setTempo", commandPayload ({ { "bpm", JsonValue (140.0) } })));
+    assert (core.state.bpm == 140.0);
+    assert (core.state.tempoEvents.size() == 1);
+    assert (core.state.tempoEvents[0].bpm == 140.0);
+    assert (core.state.bpmAt (50.0) == 140.0);          // la barre de transport et le noyau disent la même chose
+    assert (core.state.fixedTempo == 140.0);
+
+    // setFixedTempo utilise la valeur CHOISIE (plus de 120 en dur).
+    assert (core.command ("setFixedTempo", commandPayload ({ { "tempo", JsonValue (93.5) } })));
+    assert (core.state.tempoMode == "fixed");
+    assert (core.state.fixedTempo == 93.5);
+    assert (core.state.bpm == 93.5);
+    assert (core.state.bpmAt (1.0) == 93.5);
+    // Absent ou hors limites → échec réel sans modification.
+    assert (! core.command ("setFixedTempo", commandPayload ({ { "enabled", JsonValue (true) } })));
+    assert (! core.command ("setFixedTempo", commandPayload ({ { "tempo", JsonValue (500.0) } })));
+    assert (core.state.bpm == 93.5);
+
+    // Mode piste : la carte de tempo pilote bpmAt ; mode invalide refusé.
+    assert (core.command ("addTempoEvent", commandPayload ({ { "bars", JsonValue (9.0) }, { "bpm", JsonValue (180.0) } })));
+    assert (core.command ("setTempoMode", commandPayload ({ { "mode", JsonValue ("track") } })));
+    assert (core.state.tempoMode == "track");
+    assert (core.state.bpmAt (1.0) == 93.5);
+    assert (core.state.bpmAt (9.0) == 180.0);
+    assert (! core.command ("setTempoMode", commandPayload ({ { "mode", JsonValue ("libre") } })));
+    assert (core.state.tempoMode == "track");
+
+    /* ---- demande 6 — bascules de transport réelles et validées ---- */
+    assert (core.state.autoRead);                        // AutoR activé par défaut (comme Cubase)
+    assert (core.command ("setAutoRead", commandPayload ({ { "enabled", JsonValue (false) } })));
+    assert (! core.state.autoRead);
+    assert (! core.command ("setAutoRead", commandPayload ({})));   // 'enabled' requis
+    assert (core.command ("setAutoWrite", commandPayload ({ { "enabled", JsonValue (true) } })));
+    assert (core.state.autoWrite);
+    assert (core.command ("setKeepVisible", commandPayload ({ { "enabled", JsonValue (true) } })));
+    assert (core.state.keepVisible);
+    assert (core.command ("setAutoQuantize", commandPayload ({ { "enabled", JsonValue (true) }, { "grid", JsonValue ("1/32") } })));
+    assert (core.state.autoQuantize && core.state.autoQuantizeGrid == "1/32");
+    assert (! core.command ("setAutoQuantize", commandPayload ({ { "enabled", JsonValue (true) }, { "grid", JsonValue ("1/7") } })));
+    assert (core.state.autoQuantizeGrid == "1/32");
+    assert (core.command ("setRecMode", commandPayload ({ { "mode", JsonValue ("Prises") } })));
+    assert (core.state.recMode == "Prises");
+    assert (! core.command ("setRecMode", commandPayload ({ { "mode", JsonValue ("Superposer") } })));
+    assert (core.state.recMode == "Prises");
+
+    // Punch In/Out indépendants ; punchEnabled = « un des deux au moins ».
+    assert (core.command ("setRecordingOptions", commandPayload ({ { "punchInEnabled", JsonValue (true) } })));
+    assert (core.state.punchInEnabled && ! core.state.punchOutEnabled);
+    assert (core.state.punchEnabled);
+    assert (core.command ("setRecordingOptions", commandPayload ({ { "punchInEnabled", JsonValue (false) } })));
+    assert (! core.state.punchEnabled);
+    // Legacy : punchEnabled seul arme les deux points.
+    assert (core.command ("setRecordingOptions", commandPayload ({ { "punchEnabled", JsonValue (true) } })));
+    assert (core.state.punchInEnabled && core.state.punchOutEnabled);
+
+    /* ---- persistance et fusion C1 des nouveaux champs ---- */
+    {
+        ProjectCore reload;
+        assert (reload.load (core.serialize()));
+        assert (reload.state.recMode == "Prises");
+        assert (reload.state.autoWrite);
+        assert (! reload.state.autoRead);
+        assert (reload.state.keepVisible);
+        assert (reload.state.autoQuantize && reload.state.autoQuantizeGrid == "1/32");
+        assert (reload.state.tempoMode == "track");
+        assert (reload.state.fixedTempo == 93.5);
+        assert (reload.state.punchInEnabled && reload.state.punchOutEnabled);
+    }
+    JsonValue uiDoc (JsonValue::Type::Object);
+    JsonValue st (JsonValue::Type::Object);
+    st["bpm"] = JsonValue (120.0);
+    st["tracks"] = JsonValue (JsonValue::Type::Array);
+    uiDoc["state"] = st;
+    assert (core.command ("replaceState", uiDoc));
+    assert (core.state.recMode == "Prises");             // clés absentes → conservées (C1)
+    assert (core.state.tempoMode == "track");
+    assert (! core.state.autoRead);
+    assert (core.state.fixedTempo == 93.5);
+    st["recMode"] = JsonValue ("Conserver");             // clé présente → intention réelle
+    uiDoc["state"] = st;                                 // JsonValue copie : réaffecter
+    assert (core.command ("replaceState", uiDoc));
+    assert (core.state.recMode == "Conserver");
+    assert (core.state.tempoMode == "track");
+
+    std::cout << "cycle 2 (C4/C6/C8/transport) : ids marqueurs fiables, raccourcis sans doublon,\n"
+                 "  tempo cohérent, bascules transport réelles et validées : PASS\n";
+}
+
 int main()
 {
     testJ2JsonAndProject();
@@ -960,6 +1145,7 @@ int main()
     testAuditV6ExtendedModel();
     testAuditDisponibilite();
     testSyncC1C3();
-    std::cout << "OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 : 9 groupes de tests PASS.\n";
+    testCycle2C4C8Transport();
+    std::cout << "OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 (C4/C6/C8/transport) : 10 groupes de tests PASS.\n";
     return 0;
 }

@@ -3570,9 +3570,11 @@
   function buildMarkers() {
     /* AUDIT v6 (A110) : la fenêtre lit les marqueurs RÉELS du projet natif ;
        la liste de démonstration ne sert qu'au repli Web sans moteur. */
+    /* C4/R2 — les lignes suivent la liste du moteur avec son id de session :
+       supprimer/déplacer cible le bon marqueur même après tri ou Undo/Redo. */
     const fromState = () => (deviceState().markers || []).map((m, i) => ({
       idx: i, n: i + 1, pos: Number(m.bars || 1), end: Number(m.endBars || m.bars || 1),
-      name: String(m.name || ('Marqueur ' + (i + 1))), cycle: !!m.cycle
+      name: String(m.name || ('Marqueur ' + (i + 1))), cycle: !!m.cycle, id: String(m.id || '')
     }));
     let base = fromState();
     if (!base.length) {
@@ -3650,14 +3652,19 @@
             if (f.length) { st.list = f; redraw(); }
           }, 500);
           if (k === 'add' || k === 'addcycle') {
-            /* Marqueur réellement écrit dans le projet natif. */
-            if (k === 'addcycle') nativeSend('addMarker', { bars: curPos, endBars: curPos + 8, cycle: true, name: 'Nouveau cycle' });
-            else nativeSend('addMarker', { bars: curPos, name: 'Nouveau marqueur' });
-            const n = st.list.length + 1;
-            st.list.push({ idx: -1, n: n, pos: curPos, name: k === 'addcycle' ? 'Nouveau cycle' : 'Nouveau marqueur', cycle: k === 'addcycle', end: curPos + 8 });
-            redraw(); refresh();
-            A.showToast((k === 'addcycle' ? 'Marqueur de cycle' : 'Marqueur') + ' réellement inséré dans le projet (ID ' + n + ') à ' +
-              (A.fmtPos ? A.fmtPos(curPos) : curPos) + '.', 'Marqueurs');
+            /* Marqueur réellement écrit dans le projet natif, avec confirmation :
+               le succès n'est annoncé que si le moteur confirme (C10). */
+            const nm = k === 'addcycle' ? 'Nouveau cycle' : 'Nouveau marqueur';
+            const payload = k === 'addcycle'
+              ? { bars: curPos, endBars: curPos + 8, cycle: true, name: nm }
+              : { bars: curPos, name: nm };
+            nativeChecked('addMarker', payload).then((r) => {
+              if (!r.ok) { A.showToast('Échec réel de l’ajout : ' + (r.error || 'raison inconnue') + ' — aucun marqueur inséré.', 'Marqueurs'); return; }
+              const f0 = fromState();
+              if (f0.length) { st.list = f0; redraw(); }
+              A.showToast((k === 'addcycle' ? 'Marqueur de cycle' : 'Marqueur') + ' « ' + nm + ' » inséré dans le projet à ' +
+                (A.fmtPos ? A.fmtPos(curPos) : curPos) + ' (confirmé par le moteur).', 'Marqueurs');
+            });
             return;
           }
           if (k === 'del') {
@@ -3665,11 +3672,16 @@
             const i = [...$$('.mk-table tbody tr', body)].indexOf(sel);
             const vis = st.list.filter((m) => st.show === 'Tous les marqueurs' || (st.show === 'Marqueurs de cycle' ? m.cycle : !m.cycle));
             const m = vis[i];
-            if (m && m.idx >= 0) nativeSend('removeMarker', { markerIndex: m.idx });
-            st.list.splice(st.list.indexOf(m), 1);
-            redraw();
-            setTimeout(() => { const f = fromState(); if (f.length) { st.list = f; redraw(); } }, 500);
-            A.showToast('Marqueur réellement supprimé du projet.', 'Marqueurs');
+            if (!m || m.idx < 0) { A.showToast('Ce marqueur n’existe pas dans le projet natif.', 'Marqueurs'); return; }
+            /* C4 — ciblage par id de session ; C10 — suppression annoncée
+               seulement après confirmation du moteur. */
+            nativeChecked('removeMarker', { id: m.id, bars: m.pos, name: m.name, markerIndex: m.idx }).then((r) => {
+              if (!r.ok) { A.showToast('Échec réel de la suppression : ' + (r.error || 'raison inconnue') + ' — marqueur conservé.', 'Marqueurs'); return; }
+              st.list.splice(st.list.indexOf(m), 1);
+              redraw();
+              setTimeout(() => { const f = fromState(); if (f.length) { st.list = f; redraw(); } }, 300);
+              A.showToast('Marqueur « ' + m.name + ' » supprimé du projet (confirmé par le moteur).', 'Marqueurs');
+            });
             return;
           }
           if (k === 'move') {
@@ -3677,11 +3689,14 @@
             const vis = st.list.filter((m) => st.show === 'Tous les marqueurs' || (st.show === 'Marqueurs de cycle' ? m.cycle : !m.cycle));
             const i = [...$$('.mk-table tbody tr', body)].indexOf(sel);
             const m = vis[i];
-            if (m && m.idx >= 0) nativeSend('renameMarker', { markerIndex: m.idx, bars: curPos, name: m.name });
-            m.pos = curPos;
-            redraw();
-            setTimeout(() => { const f = fromState(); if (f.length) { st.list = f; redraw(); } }, 500);
-            A.showToast('Marqueur réellement déplacé dans le projet à la position du curseur.', 'Marqueurs');
+            if (!m || m.idx < 0) { A.showToast('Ce marqueur n’existe pas dans le projet natif.', 'Marqueurs'); return; }
+            nativeChecked('renameMarker', { id: m.id, bars: curPos, name: m.name, endBars: m.cycle ? curPos + Math.max(0.01, (m.end || m.pos) - m.pos) : m.end, cycle: !!m.cycle }).then((r) => {
+              if (!r.ok) { A.showToast('Échec réel du déplacement : ' + (r.error || 'raison inconnue') + ' — marqueur inchangé.', 'Marqueurs'); return; }
+              m.pos = curPos;
+              redraw();
+              setTimeout(() => { const f = fromState(); if (f.length) { st.list = f; redraw(); } }, 300);
+              A.showToast('Marqueur « ' + m.name + ' » déplacé dans le projet à la position du curseur (confirmé par le moteur).', 'Marqueurs');
+            });
             return;
           }
           if (k === 'prev' || k === 'next') {
@@ -4053,26 +4068,61 @@
     });
   }
 
+  /* C5 — source de vérité UNIQUE : les espaces de travail vivent dans le
+     projet (core.state.workspaces, fichier .alphaproj). La liste locale n'en
+     est qu'un miroir resynchronisé à chaque instantané du moteur
+     (syncFromEngine) et le localStorage un simple cache hors ligne, réécrit
+     d'après le moteur. Les écritures passent par l'envoi VÉRIFIÉ : un échec
+     réel est affiché et l'optimisme local est annulé (C10). */
+  function syncFromEngine(list) {
+    if (!Array.isArray(list)) return;
+    const activeName = ((WS.list.find((x) => x.n === WS.active) || {}).name) || null;
+    WS.list = list.map((w, i) => {
+      let layout = null;
+      try { layout = w && w.panelState ? JSON.parse(w.panelState) : null; } catch (e) { layout = null; }
+      if (!layout || !Array.isArray(layout.wins)) layout = { wins: [], proj: null };
+      return {
+        n: i + 1, id: i + 1,
+        name: String((w && w.name) || ('Espace de travail ' + (i + 1))),
+        layout: layout, locked: !!(w && w.locked)
+      };
+    });
+    WS.seq = WS.list.length;
+    const still = WS.list.find((x) => x.name === activeName);
+    WS.active = still ? still.n : null;
+    if (still && A && A.setWorkspaceLabel) A.setWorkspaceLabel(still.name);
+    persist();   // le cache localStorage redevient une copie fidèle du moteur
+  }
+
   function saveWorkspace(name) {
-    const n = ++WS.seq;
-    const wsName = name || ('Espace de travail ' + n);
     const layout = captureLayout();
-    const ws = { n, name: wsName, id: n, layout: layout };
+    const wsName = name || ('Espace de travail ' + (WS.seq + 1));
+    const ws = { n: ++WS.seq, name: wsName, id: WS.seq, layout: layout };
     WS.list.push(ws);
     WS.active = ws.n;
     persist();
-    // Mémorisation réelle dans le projet C++ (position, piste, fenêtres).
-    nativeSend('storeWorkspace', {
+    const nat = window.ALPHA_NATIVE;
+    if (!nat || typeof nat.sendChecked !== 'function') return ws;   // hors ligne : miroir local seul
+    // Mémorisation réelle dans le projet C++ (position, piste, fenêtres), vérifiée.
+    nat.sendChecked('storeWorkspace', {
       name: wsName,
       barW: Number((A.state && A.state.barW) || 64),
-      scrollLeft: Number(layout.scrollLeft || 0),
-      scrollTop: Number(layout.scrollTop || 0),
+      scrollLeft: Number((layout.proj && layout.proj.scrollLeft) || 0),
+      scrollTop: Number((layout.proj && layout.proj.scrollTop) || 0),
       positionBars: Number((A.state && A.state.pos) || 1),
       selectedTrack: selectedNativeIndex(),
       locked: !!WS.locked,
       panelState: JSON.stringify(layout),
       windows: (layout.wins || []).map((w) => String(w.id)),
       toolbarItems: []
+    }).then((r) => {
+      if (r && r.ok) return;   // l'instantané moteur resynchronise WS.list
+      const i = WS.list.indexOf(ws);
+      if (i >= 0) WS.list.splice(i, 1);
+      WS.active = WS.list.length ? WS.list[WS.list.length - 1].n : null;
+      persist();
+      if (A && A.showToast) A.showToast('Échec réel de la mémorisation de l’espace « ' + wsName + ' » : ' +
+        ((r && r.error) || 'raison inconnue') + ' — rien n’a été mémorisé dans le projet.', 'Espaces de travail');
     });
     return ws;
   }
@@ -4080,13 +4130,21 @@
   function recallWorkspace(n) {
     const ws = WS.list.filter((x) => (WS.useIds ? x.id === Number(n) : x.n === Number(n)))[0];
     if (!ws) return false;
-    applyLayout(ws.layout);
+    if (ws.layout && Array.isArray(ws.layout.wins)) applyLayout(ws.layout);
     WS.active = ws.n;
-    // Rappel réel dans le projet C++ : position de lecture, piste sélectionnée
-    // et barre d'outils sont restaurés par le moteur (recallWorkspaceReal).
-    nativeSend('recallWorkspace', { name: ws.name, index: WS.list.indexOf(ws) });
-    if (A && A.setStatus) A.setStatus('Espace de travail « ' + ws.name + ' » rappelé');
     if (A && A.setWorkspaceLabel) A.setWorkspaceLabel(ws.name);
+    const nat = window.ALPHA_NATIVE;
+    if (nat && typeof nat.sendChecked === 'function') {
+      // Rappel réel dans le projet C++ : position de lecture, piste sélectionnée
+      // et barre d'outils sont restaurés par le moteur — avec vérification.
+      nat.sendChecked('recallWorkspace', { name: ws.name, index: WS.list.indexOf(ws) }).then((r) => {
+        if (r && r.ok) { if (A && A.setStatus) A.setStatus('Espace de travail « ' + ws.name + ' » rappelé (confirmé par le moteur)'); return; }
+        if (A && A.showToast) A.showToast('Échec réel du rappel de l’espace « ' + ws.name + ' » : ' +
+          ((r && r.error) || 'raison inconnue') + ' — disposition affichée, projet non modifié.', 'Espaces de travail');
+      });
+    } else if (A && A.setStatus) {
+      A.setStatus('Espace de travail « ' + ws.name + ' » rappelé (moteur natif hors ligne : disposition locale)');
+    }
     return true;
   }
 
@@ -4094,17 +4152,28 @@
     if (WS.locked) return false;
     const act = WS.list.find((x) => x.n === WS.active);
     if (!act) return false;
+    const previous = act.layout;
     act.layout = captureLayout();
     persist();
-    nativeSend('storeWorkspace', {
+    const nat = window.ALPHA_NATIVE;
+    if (!nat || typeof nat.sendChecked !== 'function') return true;
+    nat.sendChecked('storeWorkspace', {
       name: act.name,
       barW: Number((A.state && A.state.barW) || 64),
+      scrollLeft: Number((act.layout.proj && act.layout.proj.scrollLeft) || 0),
+      scrollTop: Number((act.layout.proj && act.layout.proj.scrollTop) || 0),
       positionBars: Number((A.state && A.state.pos) || 1),
       selectedTrack: selectedNativeIndex(),
       locked: false,
       panelState: JSON.stringify(act.layout),
       windows: (act.layout.wins || []).map((w) => String(w.id)),
       toolbarItems: []
+    }).then((r) => {
+      if (r && r.ok) return;
+      act.layout = previous;   // échec réel : la disposition précédente est restaurée
+      persist();
+      if (A && A.showToast) A.showToast('Échec réel de la mise à jour de l’espace « ' + act.name + ' » : ' +
+        ((r && r.error) || 'raison inconnue') + ' — disposition précédente restaurée.', 'Espaces de travail');
     });
     return true;
   }
@@ -4172,6 +4241,6 @@
     open, close, REG, refreshSelections, register, closeAll, WINDOWS,
     setAoT, toggleMaxById, showWinMenu, fitWindow, naturalHeight, fitSize, reclampAll,
     WS, saveWorkspace, recallWorkspace, captureLayout, applyLayout,
-    updateWorkspace, persist, workspaceMenu
+    updateWorkspace, persist, workspaceMenu, syncFromEngine
   };
 })();

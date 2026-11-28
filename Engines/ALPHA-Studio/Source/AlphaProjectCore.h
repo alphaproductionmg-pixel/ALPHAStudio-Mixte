@@ -611,6 +611,12 @@ struct MarkerState
     double bars = 1.0, endBars = 1.0;
     std::string name = "Marqueur";
     bool cycle = false;
+    /* C4 — identifiant de session : attribué par le noyau (assignMarkerIds)
+       dès qu'un marqueur entre dans le projet. Le ciblage par id reste fiable
+       même quand la liste est réordonnée (addMarker trie par mesure), remplacée
+       (markersFromSilences, setMarkers) ou restaurée (Undo/Redo), là où un
+       index numérique pouvait viser le mauvais marqueur. */
+    std::string id;
 };
 struct Preferences
 {
@@ -641,6 +647,19 @@ struct ProjectState
     bool punchEnabled = false;
     double punchInBars = 1.0, punchOutBars = 9.0;
     double precountBars = 1.0, latencyMs = 0.0;
+    /* Punch In/Out RÉELS (cycle 2, demande 6) : chaque point d'entrée/sortie
+       a son propre interrupteur, comme sur le transport Nuendo. punchEnabled
+       reste publié pour compatibilité et vaut « un des deux au moins ». */
+    bool punchInEnabled = false, punchOutEnabled = false;
+    // ---- cycle 2 (C6/C8/transport) — options réelles mémorisées dans le projet :
+    bool autoRead = true;            // AutoR  — lecture de l'automation (activée par défaut, comme Cubase/Nuendo)
+    bool autoWrite = false;          // AutoW  — écriture de l'automation pendant la lecture
+    bool keepVisible = false;        // KeepVis — la vue suit le curseur pendant la lecture
+    bool autoQuantize = false;       // AutoQ  — quantification automatique des notes MIDI importées
+    std::string autoQuantizeGrid = "1/16";
+    std::string tempoMode = "fixed"; // "fixed" | "track"
+    std::string recMode = "Remplacer"; // "Remplacer" | "Conserver" | "Prises"
+    double fixedTempo = 120.0;       // BPM réellement choisi en mode tempo fixe
     std::vector<TrackState> tracks;
     std::vector<BusState> buses;
     std::vector<MarkerState> markers;
@@ -675,13 +694,34 @@ struct ProjectState
     std::string lastExportPath;                    // fichier réellement écrit
     double lastDetectedBpm = 0.0;                  // tempo réellement détecté
 
+    /* C4 — ids de session des marqueurs : tout marqueur sans id reçoit un id
+       unique « mN », N continuant après le plus grand id déjà utilisé. Les ids
+       existants ne sont jamais modifiés : un marqueur qui survit à un tri
+       (addMarker), un Undo/Redo, markersFromSilences ou un commit de
+       l'interface garde son id, et removeMarker/renameMarker peuvent le cibler
+       sans ambiguïté (markerTarget). */
+    static void assignMarkerIds (ProjectState& s)
+    {
+        long long nextId = 1;
+        for (const auto& m : s.markers)
+        {
+            if (m.id.compare (0, 1, "m") == 0 && m.id.size() > 1)
+            {
+                const auto v = std::atoll (m.id.c_str() + 1);
+                if (v >= nextId) nextId = v + 1;
+            }
+        }
+        for (auto& m : s.markers)
+            if (m.id.empty()) m.id = "m" + std::to_string (nextId++);
+    }
+
     ProjectState()
     {
         buses = defaultBuses();
-        markers = { { 1.0, 1.0, "Intro", false }, { 9.0, 9.0, "Couplet 1", false },
-                    { 17.0, 17.0, "Refrain 1", false }, { 25.0, 25.0, "Couplet 2", false },
-                    { 33.0, 33.0, "Refrain 2", false }, { 41.0, 41.0, "Pont", false },
-                    { 49.0, 49.0, "Final", false }, { 57.0, 57.0, "Fin", false } };
+        markers = { { 1.0, 1.0, "Intro", false, "" }, { 9.0, 9.0, "Couplet 1", false, "" },
+                    { 17.0, 17.0, "Refrain 1", false, "" }, { 25.0, 25.0, "Couplet 2", false, "" },
+                    { 33.0, 33.0, "Refrain 2", false, "" }, { 41.0, 41.0, "Pont", false, "" },
+                    { 49.0, 49.0, "Final", false, "" }, { 57.0, 57.0, "Fin", false, "" } };
         templates = { "Vide", "Démo 4 pistes", "Podcast", "Mixage" };
         tempoEvents = { { 1.0, 120.0 } };
         signatures = { { 1.0, 4, 4 } };
@@ -693,6 +733,7 @@ struct ProjectState
         midiModifiers = { MidiModifier() };
         keyCommands = defaultKeyCommands();
         layout.toolbarItems = { "play", "stop", "record", "rtz", "cycle", "click", "tempo", "position", "zoom" };
+        assignMarkerIds (*this);   // C4 — les marqueurs par défaut ont leur id de session
     }
 
     static std::vector<BusState> defaultBuses()
@@ -711,15 +752,23 @@ struct ProjectState
         return out;
     }
 
+    /* C6 — raccourcis par défaut ALIGNÉS sur les affectations réelles de
+       l'interface : le projet est l'unique source de vérité du keymap, et ses
+       valeurs par défaut reproduisent le comportement historique de l'UI
+       (Ctrl+M = marqueurs, F3 = mixer, F5/Alt+B = MediaBay, F6 = Loop Browser,
+       Alt+X = diviser au curseur, Suppr = supprimer, Ctrl+D = dupliquer).
+       Les anciens défauts (Ctrl+M = mute, F6 = automation, Ctrl+E, Ctrl+Z)
+       entraient en conflit avec les raccourcis réels de l'interface ; les
+       projets enregistrés avec les anciens noms d'action restent compris
+       grâce à la table d'alias côté UI (mixer→mix, muteSelected→mute…). */
     static std::vector<KeyCommand> defaultKeyCommands()
     {
-        return { { "Space", "play" }, { "Enter", "stop" }, { "Ctrl+R", "record" },
-                 { "Home", "rtz" }, { "End", "end" }, { "Ctrl+Z", "undo" },
-                 { "Ctrl+Shift+Z", "redo" }, { "Ctrl+S", "saveProject" },
-                 { "Ctrl+N", "newProject" }, { "Ctrl+O", "openProject" },
-                 { "Ctrl+M", "muteSelected" }, { "F3", "mixer" }, { "F6", "automation" },
-                 { "Alt+B", "mediabay" }, { "Ctrl+E", "splitAtCursor" },
-                 { "Delete", "deleteSelected" }, { "Ctrl+D", "duplicateSelected" } };
+        return { { "Space", "play" }, { "Enter", "stop" }, { "0", "stop" },
+                 { "Ctrl+R", "record" }, { "Home", "rtz" }, { "End", "end" },
+                 { "Ctrl+S", "saveProject" }, { "Ctrl+N", "newProject" }, { "Ctrl+O", "openProject" },
+                 { "Ctrl+M", "markers" }, { "F3", "mix" }, { "F5", "mediabay" },
+                 { "F6", "loops" }, { "Alt+B", "mediabay" }, { "Alt+X", "splitAtCursor" },
+                 { "Delete", "del" }, { "Ctrl+D", "duplicate" } };
     }
 
     double bpmAt (double bars) const
@@ -991,6 +1040,17 @@ inline JsonValue stateToJson (const ProjectState& s)
     j["punchOutBars"] = JsonValue (s.punchOutBars);
     j["precountBars"] = JsonValue (s.precountBars);
     j["latencyMs"] = JsonValue (s.latencyMs);
+    /* cycle 2 (C4/C6/C8/transport) — état réel publié à l'interface */
+    j["punchInEnabled"] = JsonValue (s.punchInEnabled);
+    j["punchOutEnabled"] = JsonValue (s.punchOutEnabled);
+    j["autoRead"] = JsonValue (s.autoRead);
+    j["autoWrite"] = JsonValue (s.autoWrite);
+    j["keepVisible"] = JsonValue (s.keepVisible);
+    j["autoQuantize"] = JsonValue (s.autoQuantize);
+    j["autoQuantizeGrid"] = JsonValue (s.autoQuantizeGrid);
+    j["tempoMode"] = JsonValue (s.tempoMode);
+    j["recMode"] = JsonValue (s.recMode);
+    j["fixedTempo"] = JsonValue (s.fixedTempo);
     j["videoEnabled"] = JsonValue (s.videoEnabled);
     j["projectLengthBars"] = JsonValue (s.projectLengthBars());
 
@@ -1100,6 +1160,7 @@ inline JsonValue stateToJson (const ProjectState& s)
         e["endBars"] = JsonValue (m.endBars);
         e["name"] = JsonValue (m.name);
         e["cycle"] = JsonValue (m.cycle);
+        e["id"] = JsonValue (m.id);   // C4 — id de session pour ciblage fiable
         markers.array.push_back (e);
     }
     j["markers"] = markers;
@@ -1337,6 +1398,19 @@ inline ProjectState stateFromJson (const JsonValue& j)
     s.punchOutBars = std::max (s.punchInBars, clampValue (jNumber (j, "punchOutBars", 9.0), 1.0, 100000.0));
     s.precountBars = clampValue (jNumber (j, "precountBars", 1.0), 0.0, 8.0);
     s.latencyMs = clampValue (jNumber (j, "latencyMs", 0.0), 0.0, 500.0);
+    /* cycle 2 (C6/C8/transport) — options réelles rechargées du projet */
+    s.punchInEnabled = jBool (j, "punchInEnabled", s.punchEnabled);
+    s.punchOutEnabled = jBool (j, "punchOutEnabled", s.punchEnabled);
+    s.punchEnabled = jBool (j, "punchEnabled", s.punchInEnabled || s.punchOutEnabled);
+    s.autoRead = jBool (j, "autoRead", true);
+    s.autoWrite = jBool (j, "autoWrite", false);
+    s.keepVisible = jBool (j, "keepVisible", false);
+    s.autoQuantize = jBool (j, "autoQuantize", false);
+    s.autoQuantizeGrid = jString (j, "autoQuantizeGrid", "1/16");
+    s.tempoMode = jString (j, "tempoMode", "fixed") == "track" ? "track" : "fixed";
+    s.recMode = jString (j, "recMode", "Remplacer");
+    if (s.recMode != "Remplacer" && s.recMode != "Conserver" && s.recMode != "Prises") s.recMode = "Remplacer";
+    s.fixedTempo = clampValue (jNumber (j, "fixedTempo", s.bpm), 20.0, 300.0);
     s.videoEnabled = false; // décision produit : jamais restaurée depuis un fichier.
 
     s.tracks.clear();
@@ -1443,10 +1517,17 @@ inline ProjectState stateFromJson (const JsonValue& j)
     s.markers.clear();
     const auto& markers = j.get ("markers");
     if (markers.isArray()) for (const auto& e : markers.array)
-        s.markers.push_back ({ clampValue (jNumber (e, "bars", 1.0), 1.0, 100000.0),
-                              clampValue (jNumber (e, "endBars", 1.0), 1.0, 100000.0),
-                              jString (e, "name", "Marqueur"), jBool (e, "cycle", false) });
+    {
+        MarkerState m;
+        m.bars = clampValue (jNumber (e, "bars", 1.0), 1.0, 100000.0);
+        m.endBars = clampValue (jNumber (e, "endBars", 1.0), 1.0, 100000.0);
+        m.name = jString (e, "name", "Marqueur");
+        m.cycle = jBool (e, "cycle", false);
+        m.id = jString (e, "id");
+        s.markers.push_back (m);
+    }
     if (s.markers.empty()) { ProjectState def; s.markers = def.markers; }
+    ProjectState::assignMarkerIds (s);   // C4 — tout marqueur sans id en reçoit un
 
     s.media.clear();
     const auto& media = j.get ("media");
@@ -1874,6 +1955,15 @@ public:
             { "setPreferences", "Préférences", setPreferences },
             { "setRecordingOptions", "Options d'enregistrement", setRecordingOptions },
             { "setMarkers", "Marqueurs", setMarkers },
+            // ---- cycle 2 (demande 6) : transport réellement connecté
+            { "setAutoRead", "Lecture automation (AutoR)", setAutoRead },
+            { "setAutoWrite", "Écriture automation (AutoW)", setAutoWrite },
+            { "setKeepVisible", "Vue sur le curseur (KeepVis)", setKeepVisible },
+            { "setAutoQuantize", "Quantification auto (AutoQ)", setAutoQuantize },
+            { "setTempoMode", "Mode de tempo", setTempoMode },
+            { "setFixedTempo", "Tempo fixe", setFixedTempo },
+            { "setTrackTempo", "Tempo piste", setTrackTempo },
+            { "setRecMode", "Mode d'enregistrement", setRecMode },
             { "addTrack", "Ajouter une piste", addTrack },
             { "removeTrack", "Supprimer une piste", removeTrack },
             { "duplicateTrack", "Dupliquer une piste", duplicateTrack },
@@ -1966,7 +2056,29 @@ private:
         if (clip < 0 || clip >= static_cast<int> (s.tracks[static_cast<size_t> (track)].clips.size())) { err = "Indice de clip invalide"; return false; }
         return true;
     }
-    static bool setTempo (ProjectState& s, const JsonValue& p, std::string&) { s.bpm = clampValue (jNumber (p, "bpm", s.bpm), 20.0, 300.0); return true; }
+    static bool setTempo (ProjectState& s, const JsonValue& p, std::string&)
+    {
+        s.bpm = clampValue (jNumber (p, "bpm", s.bpm), 20.0, 300.0);
+        /* C8 — cohérence BPM / carte de tempo : avant, setTempo ne touchait
+           que s.bpm tandis que bpmAt() restait piloté par tempoEvents (événement
+           à 120 BPM en mesure 1 par défaut) : la barre de transport et le calcul
+           mesure→secondes pouvaient afficher des valeurs différentes. En mode
+           fixe, la carte ne contient que la valeur choisie ; en mode piste,
+           l'événement de mesure 1 suit le BPM du projet. */
+        if (s.tempoMode == "fixed")
+        {
+            s.fixedTempo = s.bpm;
+            s.tempoEvents = { TempoEvent { 1.0, s.bpm } };
+        }
+        else
+        {
+            bool touched = false;
+            for (auto& e : s.tempoEvents)
+                if (e.bars <= 1.0 + 1.0e-9) { e.bpm = s.bpm; touched = true; }
+            if (! touched) s.tempoEvents.insert (s.tempoEvents.begin(), TempoEvent { 1.0, s.bpm });
+        }
+        return true;
+    }
     static bool setLoop (ProjectState& s, const JsonValue& p, std::string&)
     {
         s.looping = jBool (p, "enabled", s.looping);
@@ -2022,12 +2134,105 @@ private:
     }
     static bool setRecordingOptions (ProjectState& s, const JsonValue& p, std::string& err)
     {
-        s.punchEnabled = jBool (p, "punchEnabled", s.punchEnabled);
+        /* cycle 2 (demande 6) — Punch In/Out RÉELS : chaque interrupteur est
+           indépendant ; punchEnabled (publié pour compatibilité) vaut « un des
+           deux au moins ». Un appel legacy qui ne passe que punchEnabled arme
+           les deux points, comme avant. */
+        const bool legacyOnly = p.has ("punchEnabled") && ! p.has ("punchInEnabled") && ! p.has ("punchOutEnabled");
+        if (legacyOnly)
+        {
+            s.punchEnabled = jBool (p, "punchEnabled", s.punchEnabled);
+            s.punchInEnabled = s.punchEnabled;
+            s.punchOutEnabled = s.punchEnabled;
+        }
+        else
+        {
+            if (p.has ("punchInEnabled"))  s.punchInEnabled  = jBool (p, "punchInEnabled", s.punchInEnabled);
+            if (p.has ("punchOutEnabled")) s.punchOutEnabled = jBool (p, "punchOutEnabled", s.punchOutEnabled);
+            s.punchEnabled = p.has ("punchEnabled") ? jBool (p, "punchEnabled", s.punchEnabled)
+                                                    : (s.punchInEnabled || s.punchOutEnabled);
+        }
         s.punchInBars = clampValue (jNumber (p, "punchInBars", s.punchInBars), 1.0, 100000.0);
         s.punchOutBars = clampValue (jNumber (p, "punchOutBars", s.punchOutBars), 1.0, 100000.0);
         s.precountBars = clampValue (jNumber (p, "precountBars", s.precountBars), 0.0, 8.0);
         s.latencyMs = clampValue (jNumber (p, "latencyMs", s.latencyMs), 0.0, 500.0);
         if (s.punchOutBars <= s.punchInBars) { err = "Punch out doit être après punch in"; return false; }
+        return true;
+    }
+    /* cycle 2 (demande 6) — bascules de transport RÉELLES, mémorisées dans le
+       projet (.alphaproj), publiées à l'interface et appliquées par le moteur :
+       AutoR coupe/autorise la lecture des courbes d'automation (refreshMix),
+       AutoW écrit un point d'automation à la position courante quand un fader
+       bouge pendant la lecture (Engine.h), KeepVis fait suivre la vue par le
+       curseur, AutoQ quantifie les notes MIDI importées, TempoMode bascule
+       entre tempo fixe et carte de tempo, RecMode choisit le comportement
+       réel des prises à l'arrêt de l'enregistrement (Engine::stopRecording). */
+    static bool setAutoRead (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        if (! p.has ("enabled")) { err = "setAutoRead : 'enabled' (bool) requis"; return false; }
+        s.autoRead = jBool (p, "enabled", s.autoRead);
+        return true;
+    }
+    static bool setAutoWrite (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        if (! p.has ("enabled")) { err = "setAutoWrite : 'enabled' (bool) requis"; return false; }
+        s.autoWrite = jBool (p, "enabled", s.autoWrite);
+        return true;
+    }
+    static bool setKeepVisible (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        if (! p.has ("enabled")) { err = "setKeepVisible : 'enabled' (bool) requis"; return false; }
+        s.keepVisible = jBool (p, "enabled", s.keepVisible);
+        return true;
+    }
+    static bool setAutoQuantize (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        if (! p.has ("enabled")) { err = "setAutoQuantize : 'enabled' (bool) requis"; return false; }
+        s.autoQuantize = jBool (p, "enabled", s.autoQuantize);
+        const auto grid = jString (p, "grid", s.autoQuantizeGrid);
+        if (grid != "1/8" && grid != "1/16" && grid != "1/32") { err = "Grille AutoQ invalide : " + grid + " (1/8, 1/16 ou 1/32)"; return false; }
+        s.autoQuantizeGrid = grid;
+        return true;
+    }
+    static bool setTempoMode (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        const auto m = jString (p, "mode", s.tempoMode);
+        if (m != "fixed" && m != "track") { err = "setTempoMode : 'mode' doit valoir 'fixed' ou 'track'"; return false; }
+        s.tempoMode = m;
+        if (m == "fixed")
+        {
+            // C8 — une seule valeur de tempo : le projet et la carte sont cohérents.
+            s.bpm = s.fixedTempo;
+            s.tempoEvents = { TempoEvent { 1.0, s.fixedTempo } };
+        }
+        else s.bpm = s.bpmAt (s.positionBars);
+        return true;
+    }
+    static bool setFixedTempo (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        /* cycle 2 (demande 6) — le tempo fixe utilise la valeur CHOISIE dans
+           l'interface (avant : l'UI envoyait 120 BPM en dur). */
+        if (! p.has ("tempo")) { err = "setFixedTempo : 'tempo' (BPM choisi dans l'interface) requis"; return false; }
+        const double t = jNumber (p, "tempo", -1.0);
+        if (! (t >= 20.0 && t <= 300.0)) { err = "setFixedTempo : tempo hors limites (20 à 300 BPM)"; return false; }
+        s.tempoMode = "fixed";
+        s.fixedTempo = t;
+        s.bpm = t;
+        s.tempoEvents = { TempoEvent { 1.0, t } };
+        return true;
+    }
+    static bool setTrackTempo (ProjectState& s, const JsonValue&, std::string&)
+    {
+        s.tempoMode = "track";
+        s.bpm = s.bpmAt (s.positionBars);
+        return true;
+    }
+    static bool setRecMode (ProjectState& s, const JsonValue& p, std::string& err)
+    {
+        const auto m = jString (p, "mode", "");
+        if (m != "Remplacer" && m != "Conserver" && m != "Prises")
+        { err = "setRecMode : 'mode' doit valoir 'Remplacer', 'Conserver' ou 'Prises'"; return false; }
+        s.recMode = m;
         return true;
     }
     static bool setMarkers (ProjectState& s, const JsonValue& p, std::string&)
@@ -2036,10 +2241,17 @@ private:
         if (! a.isArray()) return true;
         std::vector<MarkerState> m;
         for (const auto& e : a.array)
-            m.push_back ({ clampValue (jNumber (e, "bars", 1.0), 1.0, 100000.0),
-                           clampValue (jNumber (e, "endBars", 1.0), 1.0, 100000.0),
-                           jString (e, "name", "Marqueur"), jBool (e, "cycle", false) });
+        {
+            MarkerState k;
+            k.bars = clampValue (jNumber (e, "bars", 1.0), 1.0, 100000.0);
+            k.endBars = clampValue (jNumber (e, "endBars", 1.0), 1.0, 100000.0);
+            k.name = jString (e, "name", "Marqueur");
+            k.cycle = jBool (e, "cycle", false);
+            k.id = jString (e, "id");   // C4 — id conservé s'il est fourni
+            m.push_back (k);
+        }
         s.markers = m;
+        ProjectState::assignMarkerIds (s);
         return true;
     }
     static bool addTrack (ProjectState& s, const JsonValue& p, std::string&)
@@ -2356,6 +2568,18 @@ private:
         if (keep ("punchOutBars"))   next.punchOutBars = s.punchOutBars;
         if (keep ("precountBars"))   next.precountBars = s.precountBars;
         if (keep ("latencyMs"))      next.latencyMs    = s.latencyMs;
+        /* cycle 2 (C4/C6/C8/transport) — les nouveaux champs réels suivent la
+           même fusion par présence de clé que le reste du modèle. */
+        if (keep ("punchInEnabled"))   next.punchInEnabled   = s.punchInEnabled;
+        if (keep ("punchOutEnabled"))  next.punchOutEnabled  = s.punchOutEnabled;
+        if (keep ("autoRead"))         next.autoRead         = s.autoRead;
+        if (keep ("autoWrite"))        next.autoWrite        = s.autoWrite;
+        if (keep ("keepVisible"))      next.keepVisible      = s.keepVisible;
+        if (keep ("autoQuantize"))     next.autoQuantize     = s.autoQuantize;
+        if (keep ("autoQuantizeGrid")) next.autoQuantizeGrid = s.autoQuantizeGrid;
+        if (keep ("tempoMode"))        next.tempoMode        = s.tempoMode;
+        if (keep ("recMode"))          next.recMode          = s.recMode;
+        if (keep ("fixedTempo"))       next.fixedTempo       = s.fixedTempo;
         if (keep ("tracks"))         next.tracks       = s.tracks;
         if (keep ("buses"))          next.buses        = s.buses;
         if (keep ("markers"))        next.markers      = s.markers;
@@ -2419,6 +2643,7 @@ private:
                 if (keepT ("delaySamples"))      nt.delaySamples      = ot.delaySamples;
                 nt.syncChannelFlags();
             }
+        ProjectState::assignMarkerIds (next);   // C4 — après fusion, tout marqueur a un id de session
         s = next;
         s.videoEnabled = false;
         return true;
@@ -2758,6 +2983,31 @@ private:
     }
 
     // ============================================================ marqueurs
+    /* C4 — ciblage fiable d'un marqueur : `id` d'abord (identifiant de
+       session), puis `markerIndex` explicite, puis position `bars` (+ `name`
+       si fourni). Retourne -1 si aucune cible n'est trouvée. */
+    static int markerTarget (const ProjectState& s, const JsonValue& p)
+    {
+        const auto id = jString (p, "id");
+        if (! id.empty())
+            for (size_t i = 0; i < s.markers.size(); ++i)
+                if (s.markers[i].id == id) return static_cast<int> (i);
+        const int index = jInt (p, "markerIndex", -1);
+        const double bars = jNumber (p, "bars", -1.0);
+        if (index >= 0 && index < static_cast<int> (s.markers.size()) && bars < 0.0)
+            return index;
+        if (bars >= 0.0)
+        {
+            const auto name = jString (p, "name");
+            for (size_t i = 0; i < s.markers.size(); ++i)
+                if (std::fabs (s.markers[i].bars - bars) < 1.0e-6 && (name.empty() || s.markers[i].name == name))
+                    return static_cast<int> (i);
+            for (size_t i = 0; i < s.markers.size(); ++i)
+                if (std::fabs (s.markers[i].bars - bars) < 1.0e-6) return static_cast<int> (i);
+        }
+        if (index >= 0 && index < static_cast<int> (s.markers.size())) return index;
+        return -1;
+    }
     static bool addMarker (ProjectState& s, const JsonValue& p, std::string&)
     {
         MarkerState m;
@@ -2765,21 +3015,23 @@ private:
         m.endBars = std::max (m.bars, clampValue (jNumber (p, "endBars", m.bars), 1.0, 100000.0));
         m.name = jString (p, "name", "Marqueur " + std::to_string (s.markers.size() + 1));
         m.cycle = jBool (p, "cycle", false);
+        m.id = jString (p, "id");
         s.markers.push_back (m);
+        ProjectState::assignMarkerIds (s);   // C4 — le nouveau marqueur reçoit son id AVANT le tri
         std::sort (s.markers.begin(), s.markers.end(), [] (const MarkerState& a, const MarkerState& b) { return a.bars < b.bars; });
         return true;
     }
     static bool removeMarker (ProjectState& s, const JsonValue& p, std::string& err)
     {
-        const int i = jInt (p, "markerIndex", -1);
-        if (i < 0 || i >= static_cast<int> (s.markers.size())) { err = "Indice de marqueur invalide"; return false; }
+        const int i = markerTarget (s, p);
+        if (i < 0 || i >= static_cast<int> (s.markers.size())) { err = "Marqueur introuvable (id, index ou position invalide)"; return false; }
         s.markers.erase (s.markers.begin() + i);
         return true;
     }
     static bool renameMarker (ProjectState& s, const JsonValue& p, std::string& err)
     {
-        const int i = jInt (p, "markerIndex", -1);
-        if (i < 0 || i >= static_cast<int> (s.markers.size())) { err = "Indice de marqueur invalide"; return false; }
+        const int i = markerTarget (s, p);
+        if (i < 0 || i >= static_cast<int> (s.markers.size())) { err = "Marqueur introuvable (id, index ou position invalide)"; return false; }
         const auto name = jString (p, "name", s.markers[static_cast<size_t> (i)].name);
         if (name.empty()) { err = "Nom de marqueur vide"; return false; }
         s.markers[static_cast<size_t> (i)].name = name;
@@ -3267,9 +3519,23 @@ private:
         s.selectedTrack = 0;
         s.loopStartBars = 1.0;
         s.loopEndBars = 9.0;
+        /* cycle 2 — les options de transport réelles reviennent à leur état
+           initial, comme le reste du projet fermé. */
+        s.punchEnabled = false;
+        s.punchInEnabled = false;
+        s.punchOutEnabled = false;
+        s.autoRead = true;
+        s.autoWrite = false;
+        s.keepVisible = false;
+        s.autoQuantize = false;
+        s.autoQuantizeGrid = "1/16";
+        s.tempoMode = "fixed";
+        s.recMode = "Remplacer";
+        s.fixedTempo = 120.0;
         ProjectState def;
         s.buses = def.buses;
         s.markers = def.markers;
+        ProjectState::assignMarkerIds (s);   // C4 — les marqueurs par défaut reçoivent leurs ids
         return true;
     }
 };

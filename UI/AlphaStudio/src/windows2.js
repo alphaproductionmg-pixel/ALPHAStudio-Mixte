@@ -184,7 +184,7 @@
      commandResult). La lecture du moteur suit le tempo du projet : le transport
      ne suit pas encore la carte de tempo, l'interface l'annonce au lieu de le
      laisser croire. */
-  const TEMPO = { fixed: false, base: 120, points: [] };
+  const TEMPO = { fixed: false, base: 120, points: [], mode: 'fixed' };
   function syncTempo() {
     const n = window.ALPHA_NATIVE;
     const st = (n && typeof n.getState === 'function' && n.getState()) || {};
@@ -192,6 +192,10 @@
     TEMPO.base = Number(st.bpm || 120);
     TEMPO.points = ev.map((e) => [Number(e.bars || 1), Number(e.bpm || 120)]).sort((x, y) => x[0] - y[0]);
     if (!TEMPO.points.length) TEMPO.points = [[1, TEMPO.base]];
+    /* C8/demande 6 — le mode Fixed/Track vient du moteur (tempoMode réel du
+       projet), plus d'un basculement d'affichage local. */
+    TEMPO.mode = String(st.tempoMode || 'fixed') === 'track' ? 'track' : 'fixed';
+    TEMPO.fixed = TEMPO.mode === 'fixed';
     return TEMPO;
   }
   function signatureAt(bars) {
@@ -284,21 +288,35 @@
         const CTX = 'Tempo';
         syncTempo();
         rows();
+        /* C8/demande 6 — Fixed/Track RÉELS : les boutons pilotent le mode de
+           tempo du moteur (setFixedTempo avec la valeur réelle du projet /
+           setTrackTempo) et l'affichage suit le mode publié, après
+           confirmation. En mode piste, le transport suit réellement la carte
+           de tempo à la position courante (Engine::tempoTick). */
+        const paintMode = () => {
+          const fixedOn = TEMPO.mode === 'fixed';
+          $$('[data-tmfixed]', body).forEach((b) => b.classList.toggle('on', fixedOn));
+          $$('[data-tmtrack]', body).forEach((b) => b.classList.toggle('on', !fixedOn));
+        };
+        paintMode();
         $$('[data-tmfixed]', body).forEach((b) => b.addEventListener('click', () => {
-          TEMPO.fixed = true;
-          b.classList.add('on'); $('[data-tmtrack]', body).classList.remove('on');
-          $('[data-tmgraph]', body).innerHTML = tempoSVG();
-          A.showToast('Affichage en tempo fixe : ' + TEMPO.base + ' BPM (tempo réel du projet). Les événements de ' +
-            'tempo restent mémorisés dans le projet.', CTX);
-          rows();
+          nativeChecked('setFixedTempo', { tempo: Number(TEMPO.base) || 120 }).then((r) => {
+            if (!r.ok) { A.showToast('Échec réel : ' + (r.error || 'raison inconnue') + ' — mode de tempo inchangé.', CTX); return; }
+            syncTempo(); paintMode();
+            $('[data-tmgraph]', body).innerHTML = tempoSVG();
+            A.showToast('Tempo fixe : ' + TEMPO.base + ' BPM — la carte de tempo ne contient plus que cette valeur (confirmé par le moteur).', CTX);
+            rows();
+          });
         }));
         $$('[data-tmtrack]', body).forEach((b) => b.addEventListener('click', () => {
-          TEMPO.fixed = false;
-          b.classList.add('on'); $('[data-tmfixed]', body).classList.remove('on');
-          $('[data-tmgraph]', body).innerHTML = tempoSVG();
-          A.showToast('Affichage de la piste de tempo : ' + TEMPO.points.length + ' événement(s) réel(s) du projet. ' +
-            'Le transport lit au tempo du projet : le suivi de la carte de tempo n’est pas implémenté.', CTX);
-          rows();
+          nativeChecked('setTrackTempo', {}).then((r) => {
+            if (!r.ok) { A.showToast('Échec réel : ' + (r.error || 'raison inconnue') + ' — mode de tempo inchangé.', CTX); return; }
+            syncTempo(); paintMode();
+            $('[data-tmgraph]', body).innerHTML = tempoSVG();
+            A.showToast('Piste de tempo : ' + TEMPO.points.length + ' événement(s) réel(s) du projet — le transport ' +
+              'suit la carte de tempo à la position courante (confirmé par le moteur).', CTX);
+            rows();
+          });
         }));
         $$('[data-tmauto]', body).forEach((b) => b.addEventListener('click', () => {
           b.classList.toggle('on');
@@ -1092,7 +1110,7 @@
     ['Projet', 'Éditeur de piste de tempo', 'Ctrl+T', 'tempo'],
     ['Projet', 'Configuration du projet', 'Maj+S', 'setup'],
     ['Édition', 'Réglages de canal', 'E', 'chan'],
-    ['Édition', 'Éditeur d’échantillons', 'Ctrl+E', 'sample'],
+    ['Édition', 'Éditeur d’échantillons', '', 'sample'],
     ['Affichage', 'Inspecteur', 'Alt+I', 'toggleInspector'],
     ['Affichage', 'Ligne d’aperçu', 'Alt+O', 'toggleOverview'],
     ['Affichage', 'Ligne d’info', 'Ctrl+I', 'toggleInfoline'],
@@ -1123,12 +1141,28 @@
     let k = e.key.length === 1 ? e.key.toUpperCase() : (NAMES[e.key] || e.key);
     if (!k) { return; }
     const combo = mods.concat([k]).join('+');
-    const old = KEYLIST[kcRec][2];
-    KEYLIST[kcRec][2] = combo;
-    if (bNow) { bNow.textContent = combo; bNow.classList.remove('rec'); }
-    if (A.setKey) A.setKey(combo, KEYLIST[kcRec][3], old);
-    A.showToast('Raccourci <b>' + combo + '</b> affecté à « ' + KEYLIST[kcRec][1] + ' ».', 'Commandes clavier');
+    const idx = kcRec;
+    const old = KEYLIST[idx][2];
+    const action = KEYLIST[idx][3];
+    const label = KEYLIST[idx][1];
     kcRec = null;
+    KEYLIST[idx][2] = combo;
+    if (bNow) { bNow.textContent = combo; bNow.classList.remove('rec'); }
+    /* C6/C10 — le raccourci enregistré est mémorisé dans le projet par le
+       moteur (setKeyCommand, envoi vérifié, combo sous forme canonique) ; le
+       keymap runtime est reconstruit depuis l'instantané publié. En cas
+       d'échec réel, l'affichage précédent est restauré et rien n'est annoncé
+       comme affecté. */
+    nativeChecked('setKeyCommand', { combo: A.toEngineCombo ? A.toEngineCombo(combo) : combo, action: action, replaceExisting: true }).then((r) => {
+      if (r.ok) {
+        A.showToast('Raccourci <b>' + combo + '</b> affecté à « ' + label + ' » et mémorisé dans le projet (confirmé par le moteur).', 'Commandes clavier');
+        return;
+      }
+      KEYLIST[idx][2] = old;
+      const b2 = $('[data-kcb="' + idx + '"]', document.body);
+      if (b2) b2.textContent = old;
+      A.showToast('Échec réel : ' + (r.error || 'raison inconnue') + ' — le raccourci n’a pas été affecté.', 'Commandes clavier');
+    });
   }, true);
 
   const MACROS = [
@@ -1146,7 +1180,14 @@
     const cats = [];
     KEYLIST.forEach((r) => { if (cats.indexOf(r[0]) < 0) cats.push(r[0]); });
     const keysOf = {};
-    KEYLIST.forEach((r, i) => { keysOf[i] = r[2] ? r[2].split(' / ') : []; });
+    /* C6 — affichage initial reconstruit depuis les raccourcis RÉELLEMENT
+       mémorisés dans le projet (snapshot.keyCommands, y compris les
+       affectations personnalisées rechargées) ; les valeurs par défaut de
+       KEYLIST ne servent que de repli quand le moteur est hors ligne. */
+    KEYLIST.forEach((r, i) => {
+      const fromEngine = (A.engineKeyCombosFor && A.engineKeyCombosFor(r[3])) || [];
+      keysOf[i] = fromEngine.length ? fromEngine : (r[2] ? r[2].split(' / ') : []);
+    });
     let sel = 0;
 
     function rowsHtml() {
@@ -1258,24 +1299,27 @@
         $('[data-kcassign]', body).addEventListener('click', () => {
           const v = inp.value.trim();
           if (!v) { A.showToast('Saisissez d’abord une touche dans le champ « Type in Key ».', CTX); return; }
-          nativeChecked('setKeyCommand', { combo: v, action: KEYLIST[sel][3], replaceExisting: true }).then((r) => {
+          /* C6 — combo converti en forme canonique moteur (pas de doublon entre
+             notations) ; le keymap runtime n'est pas bricolé ici : il est
+             reconstruit depuis l'instantané publié par le moteur. */
+          nativeChecked('setKeyCommand', { combo: A.toEngineCombo ? A.toEngineCombo(v) : v, action: KEYLIST[sel][3], replaceExisting: true }).then((r) => {
             if (!r.ok) {
               A.showToast('Échec réel : ' + (r.error || 'raison inconnue') + ' — l’affectation n’a pas été enregistrée.', CTX);
               return;
             }
-            if (keysOf[sel].indexOf(v) < 0) keysOf[sel].push(v);
+            const shown = A.toDisplayCombo ? A.toDisplayCombo(v) : v;
+            if (keysOf[sel].indexOf(shown) < 0) keysOf[sel].push(shown);
             inp.value = '';
-            if (A.setKey) A.setKey(v, KEYLIST[sel][3], KEYLIST[sel][2]);
             KEYLIST[sel][2] = keysOf[sel].join(' / ');
             drawKeys(); drawRows();
-            A.showToast('« ' + v + ' » affecté à « ' + KEYLIST[sel][1] + ' » et mémorisé dans le projet' +
+            A.showToast('« ' + shown + ' » affecté à « ' + KEYLIST[sel][1] + ' » et mémorisé dans le projet' +
               (r.detail ? ' — ' + r.detail : '') + '.', CTX);
           });
         });
         $('[data-kcdelete]', body).addEventListener('click', () => {
           if (!keysOf[sel].length) { A.showToast('Aucune touche à supprimer.', CTX); return; }
           const k = keysOf[sel][Math.min(keySel, keysOf[sel].length - 1)];
-          nativeChecked('removeKeyCommand', { combo: k, action: KEYLIST[sel][3] }).then((r) => {
+          nativeChecked('removeKeyCommand', { combo: A.toEngineCombo ? A.toEngineCombo(k) : k, action: KEYLIST[sel][3] }).then((r) => {
             if (!r.ok) {
               A.showToast('Retrait refusé par le moteur : ' + (r.error || 'raison inconnue') +
                 ' — la touche reste affectée.', CTX);
@@ -1283,7 +1327,6 @@
             }
             keysOf[sel].splice(Math.min(keySel, keysOf[sel].length - 1), 1);
             keySel = 0;
-            if (A.setKey && k) A.setKey('', KEYLIST[sel][3], k);
             KEYLIST[sel][2] = keysOf[sel].join(' / ');
             drawKeys(); drawRows();
             A.showToast('« ' + k + ' » retiré de « ' + KEYLIST[sel][1] + ' » dans le projet.', CTX);
@@ -1325,8 +1368,14 @@
         $('[data-kcreset]', body).addEventListener('click', () => {
           nativeChecked('resetKeyCommands', {}).then((r) => {
             if (!r.ok) { A.showToast('Réinitialisation refusée : ' + (r.error || 'raison inconnue'), CTX); return; }
-            KEYLIST.forEach((row, i) => { keysOf[i] = row[2] ? row[2].split(' / ') : []; });
-            if (A.keymap) Object.keys(A.keymap).forEach((k) => { delete A.keymap[k]; });
+            /* C6 — l'affichage est reconstruit depuis le jeu par défaut que le
+               moteur vient de publier ; le keymap runtime a déjà été
+               reconstruit par applyEngineKeyCommands (instantané appliqué
+               avant la résolution de l'envoi vérifié). */
+            KEYLIST.forEach((row, i) => {
+              const fromEngine = (A.engineKeyCombosFor && A.engineKeyCombosFor(row[3])) || [];
+              keysOf[i] = fromEngine.length ? fromEngine : (row[2] ? row[2].split(' / ') : []);
+            });
             drawRows(); drawKeys();
             A.showToast('Raccourcis rétablis à leur valeur d’origine dans le projet' +
               (r.detail ? ' — ' + r.detail : '') + '.', CTX);
@@ -1345,8 +1394,10 @@
           }
           nativeChecked('resetKeyCommands', {}).then((r) => {
             if (!r.ok) { A.showToast('Réinitialisation refusée : ' + (r.error || 'raison inconnue'), CTX); return; }
-            KEYLIST.forEach((row, i) => { keysOf[i] = row[2] ? row[2].split(' / ') : []; });
-            if (A.keymap) Object.keys(A.keymap).forEach((k) => { delete A.keymap[k]; });
+            KEYLIST.forEach((row, i) => {
+              const fromEngine = (A.engineKeyCombosFor && A.engineKeyCombosFor(row[3])) || [];
+              keysOf[i] = fromEngine.length ? fromEngine : (row[2] ? row[2].split(' / ') : []);
+            });
             drawRows(); drawKeys();
             A.showToast('Jeu par défaut du moteur rétabli dans le projet.', CTX);
           });

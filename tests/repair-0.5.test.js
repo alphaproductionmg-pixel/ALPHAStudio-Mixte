@@ -326,10 +326,12 @@ test('audit v6 — plus aucune simulation dans les fenêtres d’analyse et MIDI
   assert.doesNotMatch(w3, /Modification réelle à l’étape 2/);
   assert.doesNotMatch(w3, /\(simulation\)/);
 
-  // Espaces de travail mémorisés/rappelés dans le projet C++.
+  // Espaces de travail mémorisés/rappelés dans le projet C++ (cycle 2 : envoi
+  // VÉRIFIÉ sendChecked — l'échec réel est affiché et l'optimisme annulé).
   const w1 = read('UI/AlphaStudio/src/windows.js');
-  assert.match(w1, /nativeSend\('storeWorkspace'/);
-  assert.match(w1, /nativeSend\('recallWorkspace'/);
+  assert.match(w1, /sendChecked\('storeWorkspace'/);
+  assert.match(w1, /sendChecked\('recallWorkspace'/);
+  assert.match(w1, /function syncFromEngine/);
   assert.doesNotMatch(w1, /aucun conflit de port détecté \(simulation\)/);
 
   const app = read('UI/AlphaStudio/src/app.js');
