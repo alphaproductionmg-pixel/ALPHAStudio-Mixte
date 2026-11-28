@@ -433,6 +433,8 @@ static void testAuditV6ExtendedModel()
     // Le mode fixe ignore les événements de piste sans les détruire.
     ProjectCore tempoModes;
     assert (tempoModes.command ("addTempoEvent", commandPayload ({ { "bars", JsonValue (3.0) }, { "bpm", JsonValue (72.0) } })));
+    assert (! tempoModes.command ("removeTempoEvent", commandPayload ({ { "bars", JsonValue (1.0) } })));
+    assert (tempoModes.state.tempoEvents.size() == 2);
     assert (tempoModes.command ("setFixedTempo", commandPayload ({ { "tempo", JsonValue (100.0) } })));
     assert (tempoModes.state.tempoEvents.size() == 2);
     assert (std::abs (tempoModes.state.secondsAtBarsFixedTempo (5.0, 100.0) - 9.6) < 1e-9);
@@ -442,9 +444,14 @@ static void testAuditV6ExtendedModel()
     assert (tempoModes.state.tempoEvents.size() == 2);
     assert (std::abs (tempoModes.state.bpmAt (4.0) - 72.0) < 1e-9);
     assert (! tempoModes.command ("setTempo", commandPayload ({ { "bpm", JsonValue (301.0) } })));
+    ProjectCore tempoModesReload;
+    assert (tempoModesReload.load (tempoModes.serialize()));
+    assert (tempoModesReload.state.tempoEvents.size() == 2);
+    assert (std::abs (tempoModesReload.state.tempoEvents[1].bpm - 72.0) < 1e-9);
 
     // --- changements de mesure réels
     assert (core.command ("addSignature", commandPayload ({ { "bars", JsonValue (9.0) }, { "numerator", JsonValue (3) }, { "denominator", JsonValue (4) } })));
+    assert (! core.command ("removeSignature", commandPayload ({ { "bars", JsonValue (1.0) } })));
     assert (core.state.signatureAt (10.0).numerator == 3);
     assert (! core.command ("addSignature", commandPayload ({ { "bars", JsonValue (17.0) }, { "numerator", JsonValue (5) }, { "denominator", JsonValue (3) } })));
     assert (core.lastError.find ("Dénominateur invalide") != std::string::npos);
