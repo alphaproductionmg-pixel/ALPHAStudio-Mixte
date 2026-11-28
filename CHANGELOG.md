@@ -260,8 +260,9 @@ montée de version 0.5.1.
    - TempoMode `fixed`/`track` réel : `tempoTick` construit les segments
      depuis la carte du projet ; `TempoTransport.h` les publie par séquence
      atomique, puis le callback audio rafraîchit son instantané sans lire
-     `ProjectState`. Les blocs sont découpés aux frontières tempo/métrique ;
-     les changements sont appliqués pendant la lecture, sans timer UI.
+     `ProjectState`. Le callback temps réel découpe les blocs aux frontières
+     tempo/métrique ; le rendu hors ligne rafraîchit la position musicale à
+     chaque bloc source, sans altérer le ratio de rééchantillonnage.
    - RecMode `Remplacer`/`Prises`/`Conserver` : « Remplacer » supprime
      réellement les événements de la piste dans la zone enregistrée avant
      prise ; valeur invalide refusée sans effet.
