@@ -61,6 +61,12 @@ COMMON=(-std=c++17 -Wall -Wextra -Werror -fsyntax-only
 # Compile également le banc comportemental du moteur pour éviter qu'un test
 # ajouté ne reste non compilé/non vérifié par la CI.
 "$CXX" "${COMMON[@]}" tests/engine-behaviour.test.cpp
+# Test exécutable autonome : vraie exécution du calcul de position musicale,
+# de la carte publiée, des frontières tempo et des temps de métronome.
+"$CXX" -std=c++17 -Wall -Wextra -Werror -O1 \
+  -I"$STUB" -I"$JUCE_MODULES_DIR/modules" -I"$PWD" \
+  tests/tempo-transport-runtime.test.cpp -o "$STUB/tempo-transport-runtime"
+"$STUB/tempo-transport-runtime"
 "$CXX" "${COMMON[@]}" Source/Main.cpp
 "$CXX" "${COMMON[@]}" -IEngines/ALPHA-Studio/Source -IEngines/ALPHA-Studio/ReferenceApp \
   Engines/ALPHA-Studio/ReferenceApp/Main.cpp
