@@ -222,8 +222,10 @@ montée de version 0.5.1.
      une valeur d'affichage qui n'est **jamais renvoyée** au moteur dans
      `replaceState` (le moteur reste seul maître du bpm — suppression de
      l'écho `base.bpm` qui créait des commits fantômes).
-   - `setTempo` noyau synchronise `tempoEvents[0]`, `fixedTempo` et `bpmAt` ;
-     `addTempoEvent` / `removeTempoEvent` maintiennent la carte réelle.
+   - `setTempo` modifie le tempo actif selon le mode : en mode fixe,
+     `fixedTempo` change sans effacer la carte Track ; en mode piste,
+     l'événement de départ est mis à jour. `addTempoEvent` / `removeTempoEvent`
+     préservent le BPM fixe tant que la carte Track reste inactive.
    - Arrangeur, barre de transport et fenêtres tempo lisent la même source
      (`snapshot.tempoEvents`, `snapshot.signatures`).
 
@@ -255,22 +257,32 @@ montée de version 0.5.1.
      réel sur la piste sélectionnée pendant la lecture. KeepVisible publié et
      persisté. AutoQ : quantifie réellement l'import MIDI
      (`quantizeMidiEvents`, grille validée 1/4…1/16, refus sinon).
-   - TempoMode `fixed`/`track` réel : `Engine::tempoTick` (appelé par le
-     timer de l'hôte) suit la carte de tempo pendant la lecture en mode piste
-     ; mode invalide refusé.
+   - TempoMode `fixed`/`track` réel : `tempoTick` construit les segments
+     depuis la carte du projet ; `TempoTransport.h` les publie par séquence
+     atomique, puis le callback audio rafraîchit son instantané sans lire
+     `ProjectState`. Les blocs sont découpés aux frontières tempo/métrique ;
+     les changements sont appliqués pendant la lecture, sans timer UI.
    - RecMode `Remplacer`/`Prises`/`Conserver` : « Remplacer » supprime
      réellement les événements de la piste dans la zone enregistrée avant
      prise ; valeur invalide refusée sans effet.
    - Punch In/Out **indépendants** (`punchInEnabled`, `punchOutEnabled`,
      positions réelles appliquées via `setRecordingOptions`) ; l'ancien champ
      `punchEnabled` arme les deux par compatibilité.
-   - **`setFixedTempo` utilise la valeur choisie** (validée 20–400 BPM,
+   - **`setFixedTempo` utilise la valeur choisie** (validée 20–300 BPM,
      refusée hors limites sans effet) au lieu d'imposer 120 BPM ; l'action UI
      « Tempo fixe » demande la valeur réelle.
    - Éditeur de piste de tempo : les boutons Fixed/Track pilotent le moteur
      (`setFixedTempo` / `setTrackTempo`) par envoi vérifié ; l'affichage suit
-     le mode publié. La mention « suivi de la carte de tempo non implémenté »
-     a disparu car le suivi est réel (`tempoTick`).
+     le mode publié. En mode fixe, la courbe principale affiche le BPM actif
+     et la carte Track reste conservée pour un retour ultérieur.
+
+   - `currentBar` publie désormais une position fractionnaire exacte.
+     L'automation lit cette position ; le métronome détecte chaque frontière
+     de temps depuis la carte, y compris après un changement de tempo au milieu
+     d'une mesure. Les clics conservent leur enveloppe au-delà des blocs audio.
+   - Les signatures ne peuvent être ajoutées qu'au début d'une mesure entière ;
+     le moteur accepte les dénominateurs 2, 4, 8 et 16. Les conversions de
+     timecode UI utilisent `secondsAtBar`, donc la carte tempo et la métrique.
 
 7. **Vérifications transverses**
    - R1 (concurrence sync/commandes) et R2 (alignement index UI↔moteur)
