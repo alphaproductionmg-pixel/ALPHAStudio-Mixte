@@ -7,8 +7,8 @@
 > ci-dessous décrivent l'état du POINT 1 intégral au commit `5a425f0` et
 > restent valables ; les compteurs de tests qu'elles citent (11 groupes C++,
 > T1–T11, 71 tests JS, livrable 1 224 696 octets) sont ceux de cette étape et
-> sont portés respectivement à **12 groupes**, **T1–T12**, **80 tests JS** et
-> **1 245 573 octets** par la section 7.
+> sont portés respectivement à **12 groupes**, **T1–T12**, **81 tests JS** et
+> **1 248 814 octets** par la section 7.
 
 **Date** : 28 novembre 2026 · **Branche** : `arena/42ddc677-alphastudio-mixte`
 **Commits** : `f3f6bb2` (modèle) · `94fbfc2` (moteur) · `5a425f0` (UI/pont natif + finalisation moteur) — sur `012c712` (docs POINT 1 initial), après `6f57fd9`/`8599cc0` (0.5.1).
@@ -141,7 +141,8 @@ existant assoupli).
 | f | **`replaceState` (commit d'interface partiel) écrasait la structure** : `parent`, `outputTrackId` et le bus n'étaient pas fusionnés par présence de clé, donc un commit de fader pouvait vider l'appartenance et la destination | fusion par présence de clé implémentée pour les autres sections seulement | **Corrigé + testé** (12.9, p1cx4) |
 | g | **Bus référencés par INDICE** entre moteur et modèle : supprimer ou réordonner un bus déplaçait **silencieusement** les pistes et les départs vers un autre bus ; aucune commande ne créait ni supprimait de bus, donc la suppression d'un bus référencé était impossible à garantir ; le format `.alpha` ne persistait **aucun bus** | `BusState` sans identifiant ; `TrackState.bus`/`SendState.bus` comme seules références ; `createBus` sans id unique ; XML `.alpha` sans élément BUS | **Corrigé des deux côtés + testé** (12.5, 12.11, T12 : sauvegarde `.alpha` → divergence volontaire → rechargement → bus, hiérarchie et routage restaurés, graphe recâblé) |
 | h′ | **Représentation des types non fidèle** : toutes les lignes publiées par le moteur recevaient la même hauteur (64 px), y compris les voies d'organisation et de timeline (dossier, marqueurs, tempo, règle, arrangeur) qui sont des lignes fines dans l'interface, et la hauteur réellement mémorisée dans le projet (`setTrackLayout`) était ignorée | `applyState` fixait `h: 64` pour toutes les pistes natives | **Corrigé + testé** (p1cx1, p1cx9) |
-| h | **Interface non câblée sur la structure réelle** : le pont publiait `parentId` mais jamais `parent`/`kids`/`open` (donc les dossiers du projet n'étaient **jamais visibles** et un dossier « replié » ne masquait rien) ; la signature d'état ignorait type/appartenance/destination/départs (un changement structurel confirmé par le moteur ne rafraîchissait **aucun** affichage) ; `structureIssues` n'était pas exposé ; les menus de bus routaient **par nom** ; duplication et suppression de piste restaient de simples modifications locales annoncées comme accomplies ; une piste dont le dossier avait disparu devenait **définitivement invisible** | `applyState` ne propageait pas la hiérarchie ; `visibleTracks` exigeait un dossier existant ET ouvert ; `ENGINE_CHECKED_COMMANDS` sans `moveTrack`/`addBus`/`removeBus` ; `windows.js` visait les bus par nom ou par indice | **Corrigé + testé** (p1cx1→p1cx9, 9 tests) |
+| i | **Type de canal perdu à la création depuis les menus** : dans le menu contextuel de la zone de montage, les entrées « Audio », « MIDI », « Instrument », « Dossier » et « Groupe » appelaient `addTrack` **sans argument** → toutes créaient une piste **audio** ; l'entrée « FX » appelait `addFX`, qui ouvre le navigateur de greffons de la piste sélectionnée et ne crée **aucun** canal FX. Même défaut dans « Projet ▸ Ajouter un canal FX » : Mono/Stéréo/Surround 5.1 appelaient `addFX` avec un argument **ignoré** (format perdu en silence, aucun canal créé) | entrées de menu sans `a:` ; `addFX` (commande hôte `showPluginBrowser`) pris pour une création de canal ; `actions.addFX` du pont ignorant son argument | **Corrigé + testé** (p1cx10) |
+| h | **Interface non câblée sur la structure réelle** : le pont publiait `parentId` mais jamais `parent`/`kids`/`open` (donc les dossiers du projet n'étaient **jamais visibles** et un dossier « replié » ne masquait rien) ; la signature d'état ignorait type/appartenance/destination/départs (un changement structurel confirmé par le moteur ne rafraîchissait **aucun** affichage) ; `structureIssues` n'était pas exposé ; les menus de bus routaient **par nom** ; duplication et suppression de piste restaient de simples modifications locales annoncées comme accomplies ; une piste dont le dossier avait disparu devenait **définitivement invisible** | `applyState` ne propageait pas la hiérarchie ; `visibleTracks` exigeait un dossier existant ET ouvert ; `ENGINE_CHECKED_COMMANDS` sans `moveTrack`/`addBus`/`removeBus` ; `windows.js` visait les bus par nom ou par indice | **Corrigé + testé** (p1cx1→p1cx10, 10 tests) |
 
 ### 7.2 Corrections par couche
 
@@ -242,6 +243,17 @@ existant assoupli).
   **vérifiés** quand le moteur est en ligne : plus de piste dupliquée ou
   supprimée uniquement dans l'affichage, plus d'identifiant inventé
   localement, et le nettoyage des références est fait par le modèle.
+- **Création des canaux fidèle au type choisi** : le menu contextuel de la zone
+  de montage propose les **12 types** et transmet réellement chacun d'eux
+  (`a: 'audio'`, `'midi'`, `'instrument'`, `'group'`, `'fx'`, `'folder'`,
+  `'marker'`, `'tempo'`, `'arrange'`, `'ruler'`, `'video'`, `'automation'`) ;
+  nouvelle action `addFxChannel` — le canal FX **stéréo est créé réellement**
+  (`addTrack`, `channelType: 'fx'`, envoi vérifié) et les formats que le moteur
+  n'implémente pas (FX mono, surround 5.1) sont annoncés **non implémentés**
+  sans rien créer ; le navigateur de greffons reste accessible sous son vrai
+  intitulé (« Affecter un greffon à la piste sélectionnée… »).
+- Le repli Web (pont natif absent) annonce explicitement que la ligne créée est
+  **locale et non inscrite dans un projet** : aucun succès moteur supposé.
 
 **Fenêtres — `UI/AlphaStudio/src/windows.js`**
 
@@ -283,10 +295,10 @@ existant assoupli).
 |---|---|---|
 | Modèle C++ — **12 groupes** (dont 12.1→12.11) | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS**, RC=0 |
 | Moteur comportemental — **T1→T12** | recette §3 → `/tmp/alpha-engine-test/behaviour` | **`T12 … : PASS`** puis **`BEHAVIOUR_OK`**, RC=0 |
-| Tests JS — **80** (10 fichiers, dont `point1-complementary-ui.test.js`, 9 nouveaux) | `node --test tests/*.test.js` | **80/80 PASS** |
+| Tests JS — **81** (10 fichiers, dont `point1-complementary-ui.test.js`, 10 nouveaux) | `node --test tests/*.test.js` | **81/81 PASS** |
 | Suite complète — 5 étapes | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` | **5/5 vertes**, RC=0 |
 | Syntaxe JUCE 8 `-Werror` | `bash tests/juce-syntax.sh` | OK (g++, **pas** MSVC) |
-| Livrable | `python3 UI/AlphaStudio/build.py` | **1 245 573 octets** |
+| Livrable | `python3 UI/AlphaStudio/build.py` | **1 248 814 octets** |
 
 Exigences de test du mandat, toutes couvertes par des tests réellement
 exécutés : A→B→A ; A→B→C→A ; déplacement dans un descendant ; suppression

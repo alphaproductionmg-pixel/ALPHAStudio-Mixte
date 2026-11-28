@@ -412,3 +412,46 @@ test('p1cx8 — pont : hiérarchie et identité publiées, bundle à jour', () =
     'structureIssues', 'openByFolder', 'data-cdelbus'].forEach((k) =>
     assert.ok(HTML.includes(k), 'bundle alpha-studio.html périmé : « ' + k + ' » absent (lancer build.py)'));
 });
+
+/* ------------------------------------------------------------------ p1cx10 */
+test('p1cx10 — création des canaux : les 12 types réellement transmis depuis les menus', async () => {
+  const { h, snapshot } = await ready();
+  // Le pont transmet le type choisi pour les 12 types du modèle (aucune
+  // dégradation en audio/group, aucune perte du format choisi).
+  const TYPES = ['audio', 'midi', 'instrument', 'group', 'fx', 'folder',
+    'marker', 'tempo', 'arrange', 'ruler', 'video', 'automation'];
+  TYPES.forEach((kind) => h.A.ACTIONS.addTrack(kind));
+  const sent = h.native.calls.filter((c) => c.name === 'addTrack');
+  assert.equal(sent.length, TYPES.length, 'une commande addTrack par type demandé');
+  assert.equal(JSON.stringify(sent.map((c) => c.data.channelType)), JSON.stringify(TYPES),
+    'channelType transmis tel quel pour les 12 types');
+  assert.ok(sent.every((c) => typeof c.data.name === 'string' && c.data.name.length > 0),
+    'chaque canal est créé avec un nom');
+  const answer = clone(snapshot);
+  answer.commandResult = { seq: 21, command: 'addTrack', ok: true, error: '', detail: '', status: '' };
+  h.native.completeNative(answer);
+  await h.flush();
+
+  // Menus de l'interface : le type choisi est TRANSMIS (défaut réel corrigé :
+  // les entrées « Ajouter une piste » de la zone de montage n'avaient aucun
+  // argument, donc Audio/MIDI/Instrument/Dossier/Groupe créaient tous une
+  // piste audio, et « FX » ouvrait le navigateur de greffons).
+  TYPES.forEach((kind) =>
+    assert.ok(APP.includes("{ t: '" + (kind === 'fx' ? 'Canal FX' : kind) + "', act: 'addTrack', a: '" + kind + "' }") ||
+      APP.includes("act: 'addTrack', a: '" + kind + "'"),
+      'l’entrée de menu du type « ' + kind + ' » doit transmettre son type'));
+  assert.ok(!/\{ t: 'Groupe', act: 'addTrack' \}/.test(APP),
+    'les entrées de menu sans argument (type perdu) doivent avoir disparu');
+  assert.ok(!/\{ t: 'FX', act: 'addFX' \}/.test(APP),
+    '« FX » ne doit plus ouvrir le navigateur de greffons au lieu de créer un canal FX');
+
+  // Canal FX : création réelle en stéréo, formats non implémentés annoncés
+  // comme tels (aucun succès simulé, rien de créé).
+  assert.match(APP, /addFxChannel: \(fmt\) => \{/);
+  assert.match(APP, /ACTIONS\.addTrack\('fx'\);/);
+  assert.match(APP, /non impl\\u00e9ment\\u00e9 \\u2014 le moteur ne ' \+/);
+  assert.match(APP, /mi\('Mono', '', 'addFxChannel', 'mono'\)/);
+  assert.match(APP, /mi\('Surround 5\.1', '', 'addFxChannel', 'surround'\)/);
+  // Le navigateur de greffons reste disponible, mais sous son vrai intitulé.
+  assert.match(APP, /mi\('Affecter un greffon \\u00e0 la piste s\\u00e9lectionn\\u00e9e\\u2026', '', 'addFX'\)/);
+});

@@ -183,6 +183,20 @@ couverts par des tests réellement exécutés. Détail complet :
   inexistant, départ orphelin, appartenance invalide, auto-routage,
   identifiant dupliqué, sortie hors des canaux actifs) qui rappelle les
   réparations publiées par le noyau.
+- **Création des canaux fidèle au type choisi** (`src/app.js`) : défaut réel
+  corrigé — dans le menu contextuel de la zone de montage, « Audio », « MIDI »,
+  « Instrument », « Dossier » et « Groupe » appelaient `addTrack` **sans
+  argument** (toutes ces entrées créaient une piste **audio**) et « FX »
+  appelait `addFX`, qui ouvre le navigateur de greffons de la piste
+  sélectionnée sans créer aucun canal. Le menu propose désormais les **12
+  types** et transmet réellement chacun d'eux. De même, « Projet ▸ Ajouter un
+  canal FX » (Mono/Stéréo/Surround 5.1) appelait `addFX` avec un argument
+  **ignoré** : nouvelle action `addFxChannel` — le canal FX **stéréo est créé
+  réellement** dans le moteur (`addTrack`, `channelType: 'fx'`, envoi
+  vérifié), les formats non implémentés (FX mono, surround 5.1) sont annoncés
+  comme tels **sans rien créer**, et le navigateur de greffons reste accessible
+  sous son vrai intitulé. Le repli Web (pont natif absent) annonce
+  explicitement que la ligne créée est locale et non inscrite dans un projet.
 - **Représentation fidèle des 12 types** dans le pont : les voies
   d'organisation et de timeline (dossier, marqueurs, tempo, règle,
   arrangeur) reçoivent leurs hauteurs de ligne fines — mêmes valeurs que les
@@ -190,7 +204,7 @@ couverts par des tests réellement exécutés. Détail complet :
   événements prennent la **hauteur réellement mémorisée dans le projet**
   (`setTrackLayout`), 64 px par défaut ; avant, toutes les lignes natives
   faisaient 64 px et la hauteur du projet était ignorée.
-- **Livrable** régénéré : `alpha-studio.html` = **1 245 573 octets**.
+- **Livrable** régénéré : `alpha-studio.html` = **1 248 814 octets**.
 
 ### Tests des corrections complémentaires (tous exécutés)
 
@@ -209,13 +223,15 @@ couverts par des tests réellement exécutés. Détail complet :
   type inconnu refusé, routage A→Groupe puis déplacement réel **mesuré dans
   le graphe**, bus créés/supprimés par identité stable avec recâblage mesuré,
   persistance `.alpha` (sauvegarde → divergence volontaire → rechargement).
-- JS : **80 tests PASS** (10 fichiers) — nouveau
-  `tests/point1-complementary-ui.test.js` (9 tests : dossiers appliqués à
+- JS : **81 tests PASS** (10 fichiers) — nouveau
+  `tests/point1-complementary-ui.test.js` (10 tests : dossiers appliqués à
   l'affichage, état replié conservé, `structureIssues` exposé et non
   renvoyé, identité des bus à l'aller-retour et aucun champ vide inventé,
   `moveTrack`/`addBus`/`removeBus` vérifiés, câblage des menus et actions,
   bus par identité stable dans les fenêtres, livrable non périmé, **les 12
-  types publiés 1:1 avec leur représentation vérifiée individuellement**).
+  types publiés 1:1 avec leur représentation vérifiée individuellement**, et
+  **création des canaux : les 12 types réellement transmis depuis les
+  menus**) ; `tests/run.sh` intègre ce fichier aux étapes 2 et 4.
 - `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` : **5/5 étapes vertes**
   (le nouveau fichier de tests est intégré aux étapes 2 et 4).
 - Syntaxe JUCE 8 `-Werror` : OK (vérification g++, **pas** une compilation

@@ -4625,10 +4625,20 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
         mi('Piste d\u2019automatisation', '', 'addTrack', 'automation'),
         mi('Piste d\u2019\u00e9chantillonnage', '', 'addTrack', 'sampler')
       ]),
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 4 et 5) — défaut réel :
+         ces trois entrées appelaient « addFX », qui ignore l'argument et ouvre
+         le navigateur de greffons de la piste sélectionnée. Le format choisi
+         (mono/stéréo/surround) était donc perdu en silence et AUCUN canal FX
+         n'était créé, alors que l'intitulé du menu annonce « Ajouter un canal
+         FX ». Désormais le canal FX stéréo est réellement créé dans le moteur
+         (addTrack, channelType « fx », envoi vérifié) et les formats que le
+         moteur n'implémente pas sont annoncés comme tels, sans succès simulé. */
       ms('Ajouter un canal FX', [
-        mi('Mono', '', 'addFX', 'mono'),
-        mi('St\u00e9r\u00e9o', '', 'addFX', 'stereo'),
-        mi('Surround 5.1', '', 'addFX', 'surround')
+        mi('St\u00e9r\u00e9o (canal r\u00e9el)', '', 'addFxChannel', 'stereo'),
+        mi('Mono', '', 'addFxChannel', 'mono'),
+        mi('Surround 5.1', '', 'addFxChannel', 'surround'),
+        SEP,
+        mi('Affecter un greffon \u00e0 la piste s\u00e9lectionn\u00e9e\u2026', '', 'addFX')
       ]),
       mi('Dupliquer les pistes', '', 'dupTracks'),
       mi('Supprimer les pistes', '', 'delTracks'),
@@ -5327,6 +5337,21 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       state.snapHeights = !state.snapHeights;
       toast('Snap Track Heights ' + (state.snapHeights ? 'activé : la hauteur de piste change par paliers de 8 px' : 'désactivé : redimensionnement libre') + '.', 'Hauteur de piste');
     },
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 4 et 5) — création RÉELLE
+       d'un canal FX : le canal est créé dans le moteur par addTrack avec son
+       channelType « fx » (envoi vérifié, jamais de succès sans confirmation).
+       Les formats que le moteur n'implémente pas (canal FX mono, surround 5.1)
+       sont annoncés non implémentés et ne créent RIEN : aucun succès simulé. */
+    addFxChannel: (fmt) => {
+      const f = String(fmt || 'stereo').toLowerCase();
+      if (f !== 'stereo') {
+        toast('Canal FX ' + (f === 'mono' ? 'mono' : 'surround 5.1') + ' : non impl\u00e9ment\u00e9 \u2014 le moteur ne ' +
+          'comporte que des canaux FX st\u00e9r\u00e9o (paire somm\u00e9e, inserts et d\u00e9parts r\u00e9els). ' +
+          'Aucun canal n\u2019a \u00e9t\u00e9 cr\u00e9\u00e9.', 'Ajouter un canal FX');
+        return;
+      }
+      ACTIONS.addTrack('fx');
+    },
     addTrack: (a) => {
       /* AUDIT v6 (A107) : « markers » (menu Piste de marqueurs) n'est plus un
          type invalide retombant sur une piste audio — la voie de marqueurs
@@ -5384,7 +5409,13 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       setTrackSel([id]);
       state.selectedTrack = id;
       renderTracks(); renderLanes(); renderOverview(); updateInspector(); updateStatus();
-      toast('Piste « ' + track.name + ' » créée en bas de la liste. Les pistes de type <b>' + nm[0].toLowerCase() +
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — ce chemin n'est atteint QUE si
+         le pont natif est absent (repli Web) : la ligne est alors locale et
+         l'annonce le dit explicitement. Moteur en ligne, c'est la version du
+         pont qui crée le canal réel (les 12 types transmis avec channelType)
+         et l'échec éventuel est affiché tel quel. */
+      toast('Piste « ' + track.name + ' » créée en bas de la liste (moteur natif hors ligne : ligne locale, ' +
+        'non inscrite dans un projet). Les pistes de type <b>' + nm[0].toLowerCase() +
         '</b> existent dans Nuendo 4 et se gèrent comme les autres (Projet ▸ Ajouter une piste).', 'Ajouter une piste');
     },
     /* ---------------- lot 8 : transport ---------------- */
@@ -7335,9 +7366,27 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       const tid = lane && lane.dataset.track;
       if (tid && trackById(tid) && trackById(tid).num) { trackMenu(e.clientX, e.clientY, trackById(tid)); return; }
       ctxMenu(e.clientX, e.clientY, [
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 4 et 5) — défaut réel :
+           aucune de ces entrées ne transmettait le type choisi (`act` sans
+           argument) : « Audio », « MIDI », « Instrument », « Dossier » et
+           « Groupe » créaient TOUS une piste audio, et « FX » ouvrait le
+           navigateur de greffons de la piste sélectionnée sans créer de canal
+           FX. Les 12 types du modèle sont proposés et réellement transmis
+           (channelType), y compris les voies d'organisation et de timeline. */
         { t: 'Ajouter une piste', items: [
-          { t: 'Audio', act: 'addTrack' }, { t: 'MIDI', act: 'addTrack' }, { t: 'Instrument', act: 'addTrack' },
-          { t: 'Dossier', act: 'addTrack' }, { t: 'Groupe', act: 'addTrack' }, { t: 'FX', act: 'addFX' }
+          { t: 'Audio', act: 'addTrack', a: 'audio' },
+          { t: 'MIDI', act: 'addTrack', a: 'midi' },
+          { t: 'Instrument', act: 'addTrack', a: 'instrument' },
+          { t: 'Groupe', act: 'addTrack', a: 'group' },
+          { t: 'Canal FX', act: 'addTrack', a: 'fx' },
+          { t: 'Dossier', act: 'addTrack', a: 'folder' },
+          SEP,
+          { t: 'Marqueurs', act: 'addTrack', a: 'marker' },
+          { t: 'Tempo', act: 'addTrack', a: 'tempo' },
+          { t: 'Arrangeur', act: 'addTrack', a: 'arrange' },
+          { t: 'R\u00e8gle', act: 'addTrack', a: 'ruler' },
+          { t: 'Vid\u00e9o', act: 'addTrack', a: 'video' },
+          { t: 'Automation', act: 'addTrack', a: 'automation' }
         ] },
         { t: 'Tout sélectionner', sc: 'Ctrl+A', act: 'selectAll' },
         { t: 'Désélectionner tout', sc: 'Ctrl+Maj+A', act: 'deselectAll' },

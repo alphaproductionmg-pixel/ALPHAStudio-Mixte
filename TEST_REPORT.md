@@ -18,13 +18,13 @@ est listé explicitement en section 4.
 | Étape | Commande réelle | Résultat |
 |---|---|---|
 | Syntaxe JS | `node --check` sur audio-core.js, audio.js, native-bridge.js, src/*.js, tous les tests | OK |
-| Tests JS | `node --test tests/j1-core.test.js tests/j1-runtime.test.js tests/j1-static.test.js tests/j2-j6-native.test.js tests/cycle2-native.test.js tests/point1-native.test.js tests/point1-complementary-ui.test.js tests/repair-0.5.test.js tests/verified-results.test.js tests/disponibilite.test.js` | **80 tests, 80 pass, 0 fail** |
+| Tests JS | `node --test tests/j1-core.test.js tests/j1-runtime.test.js tests/j1-static.test.js tests/j2-j6-native.test.js tests/cycle2-native.test.js tests/point1-native.test.js tests/point1-complementary-ui.test.js tests/repair-0.5.test.js tests/verified-results.test.js tests/disponibilite.test.js` | **81 tests, 81 pass, 0 fail** |
 | Noyau C++ | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS** — « OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 + point 1 (pistes/canaux) + corrections complémentaires du point 1 (architecture pistes/dossiers/références) : 12 groupes de tests PASS. » |
 | Syntaxe JUCE 8 | `tests/juce-syntax.sh` avec modules JUCE 8.0.4 réels, `-Werror` (Engine.h, Source/Main.cpp hôte WebView2, application de référence) | OK — **ce n'est pas une compilation MSVC** |
-| Livrable | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 245 573 octets** |
+| Livrable | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 248 814 octets** |
 | Hygiène | `git diff --check` | propre |
 
-### Détail des 80 tests JS (par fichier)
+### Détail des 81 tests JS (par fichier)
 
 - `j1-core` / `j1-runtime` / `j1-static` : moteur Web Audio J1 (contrat,
   runtime, preuves statiques).
@@ -41,7 +41,7 @@ est listé explicitement en section 4.
   rendu, SendProcessor, groupes avec détection de cycle, bus dynamiques,
   inserts de bus, mono/phase réels, XML .alpha étendu, CC 11/1 sur les
   départs) et de la synchronisation non destructive.
-- `point1-complementary-ui` (**9 nouveaux tests, corrections complémentaires
+- `point1-complementary-ui` (**10 nouveaux tests, corrections complémentaires
   du POINT 1 — volets 4 et 5**) : cohérence moteur ↔ pont ↔ interface pour
   l'architecture des pistes et des canaux, exécutée avec le pont natif réel
   dans le faux navigateur (`tests/support/harness.js`) :
@@ -79,6 +79,14 @@ est listé explicitement en section 4.
     (dossier/marqueurs/tempo 26 px, règle 22 px, arrangeur 30 px ; canaux à
     événements à la hauteur réellement mémorisée dans le projet) et aucun type
     ne disparaît au retour vers le moteur (`replaceState`).
+  - p1cx10 — **création des canaux** : les 12 types demandés depuis
+    l'interface sont transmis tels quels au moteur (`channelType` vérifié pour
+    chacun, nom présent), les entrées de menu transmettent réellement leur type
+    (défaut corrigé : « Audio », « MIDI », « Instrument », « Dossier » et
+    « Groupe » créaient tous une piste **audio**, et « FX » ouvrait le
+    navigateur de greffons sans créer de canal), et le canal FX est créé
+    réellement en stéréo — les formats mono/surround, non implémentés, sont
+    annoncés comme tels sans rien créer.
 - `cycle2-native` (**8 nouveaux tests, cycle 2**) :
   - c2a — `A.state.tempo` suit `bpmAt` à la position courante ; `bpm` jamais
     renvoyé au moteur dans `replaceState`.
@@ -288,10 +296,10 @@ simulée.
 |---|---|---|
 | Modèle C++ (12 groupes, dont 12.1→12.11 des corrections complémentaires) | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS** (RC=0), message final « … + corrections complémentaires du point 1 (architecture pistes/dossiers/références) : 12 groupes de tests PASS. » |
 | Moteur comportemental (T1→T12, `AlphaEngine` réel pompé bloc par bloc) | recette §3.3 (JUCE 8.0.4 + objets mini-build) → `/tmp/alpha-engine-test/behaviour` | **`T12 architecture pistes/dossiers/bus (moteur réel) : PASS`** puis **`BEHAVIOUR_OK`** (RC=0) ; T1→T11 inchangés, **aucun test existant assoupli** |
-| Tests JS (10 fichiers, dont le nouveau `point1-complementary-ui.test.js`) | `node --test tests/*.test.js` | **80 tests, 80 pass, 0 fail** |
+| Tests JS (10 fichiers, dont le nouveau `point1-complementary-ui.test.js`) | `node --test tests/*.test.js` | **81 tests, 81 pass, 0 fail** |
 | Suite complète | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` | **5/5 étapes vertes** (RC=0) |
 | Syntaxe JUCE 8 `-Werror` (Engine.h, hôte WebView2, application de référence) | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/juce-syntax.sh` | OK — **vérification syntaxique g++, pas une compilation MSVC** |
-| Livrable regroupé | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 245 573 octets** |
+| Livrable regroupé | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 248 814 octets** |
 | Hygiène | `git diff --check` | propre |
 
 Le test JS existant `j2s` (remplacement d'état C1/C2) a révélé un défaut réel
