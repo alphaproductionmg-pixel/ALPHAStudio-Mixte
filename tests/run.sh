@@ -24,6 +24,7 @@ for f in \
   tests/j2-j6-native.test.js \
   tests/cycle2-native.test.js \
   tests/point1-native.test.js \
+  tests/point1-complementary-ui.test.js \
   tests/repair-0.5.test.js \
   tests/verified-results.test.js \
   tests/disponibilite.test.js; do
@@ -34,8 +35,8 @@ echo "== 3/5 : noyau C++17 J2 → J6, sans JUCE =="
 g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp
 /tmp/alpha-core-tests
 
-echo "== 4/5 : tests J1, livraison, pont WebView2 J2 → J6 et cycle 2 (C4/C5/C6/C8/C10/transport) =="
-node --test tests/j1-core.test.js tests/j1-runtime.test.js tests/j1-static.test.js tests/j2-j6-native.test.js tests/cycle2-native.test.js tests/point1-native.test.js tests/repair-0.5.test.js tests/verified-results.test.js tests/disponibilite.test.js
+echo "== 4/5 : tests J1, livraison, pont WebView2 J2 → J6, cycle 2 (C4/C5/C6/C8/C10/transport) et corrections complémentaires du POINT 1 (volet 5 : moteur ↔ pont ↔ interface) =="
+node --test tests/j1-core.test.js tests/j1-runtime.test.js tests/j1-static.test.js tests/j2-j6-native.test.js tests/cycle2-native.test.js tests/point1-native.test.js tests/point1-complementary-ui.test.js tests/repair-0.5.test.js tests/verified-results.test.js tests/disponibilite.test.js
 
 echo "== 5/5 : syntaxe C++17/JUCE, propreté et grep de contrôle =="
 python3 - <<'PY'
@@ -59,4 +60,4 @@ grep -q '__juce__invoke' UI/AlphaStudio/alpha-studio.html
 grep -q 'if (A.setPlayhead) A.setPlayhead(A.state.pos);' UI/AlphaStudio/native-bridge.js
 ! grep -q '<script src=' UI/AlphaStudio/alpha-studio.html
 
-echo "OK — J1 → J6 + réparation 0.5.0 + correctif interface : installateur, ASIO, fenêtre native, DPI, audit, sources et livrable vérifiés."
+echo "OK — J1 → J6 + réparation 0.5.0 + correctif interface + POINT 1 (architecture pistes/dossiers/canaux, corrections complémentaires) : installateur, ASIO, fenêtre native, DPI, audit, sources et livrable vérifiés."

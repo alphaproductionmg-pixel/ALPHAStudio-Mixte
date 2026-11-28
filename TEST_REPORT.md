@@ -18,13 +18,13 @@ est listé explicitement en section 4.
 | Étape | Commande réelle | Résultat |
 |---|---|---|
 | Syntaxe JS | `node --check` sur audio-core.js, audio.js, native-bridge.js, src/*.js, tous les tests | OK |
-| Tests JS | `node --test tests/j1-core.test.js tests/j1-runtime.test.js tests/j1-static.test.js tests/j2-j6-native.test.js tests/cycle2-native.test.js tests/point1-native.test.js tests/repair-0.5.test.js tests/verified-results.test.js tests/disponibilite.test.js` | **71 tests, 71 pass, 0 fail** |
-| Noyau C++ | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **11 groupes PASS** — « OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 + point 1 (pistes/canaux) : 11 groupes de tests PASS. » |
+| Tests JS | `node --test tests/j1-core.test.js tests/j1-runtime.test.js tests/j1-static.test.js tests/j2-j6-native.test.js tests/cycle2-native.test.js tests/point1-native.test.js tests/point1-complementary-ui.test.js tests/repair-0.5.test.js tests/verified-results.test.js tests/disponibilite.test.js` | **79 tests, 79 pass, 0 fail** |
+| Noyau C++ | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS** — « OK — noyau C++ J2→J6 + audit v6 + disponibilité + sync C1/C2/C3 + cycle 2 + point 1 (pistes/canaux) + corrections complémentaires du point 1 (architecture pistes/dossiers/références) : 12 groupes de tests PASS. » |
 | Syntaxe JUCE 8 | `tests/juce-syntax.sh` avec modules JUCE 8.0.4 réels, `-Werror` (Engine.h, Source/Main.cpp hôte WebView2, application de référence) | OK — **ce n'est pas une compilation MSVC** |
-| Livrable | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 206 702 octets** |
+| Livrable | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 244 798 octets** |
 | Hygiène | `git diff --check` | propre |
 
-### Détail des 71 tests JS (par fichier)
+### Détail des 79 tests JS (par fichier)
 
 - `j1-core` / `j1-runtime` / `j1-static` : moteur Web Audio J1 (contrat,
   runtime, preuves statiques).
@@ -41,6 +41,39 @@ est listé explicitement en section 4.
   rendu, SendProcessor, groupes avec détection de cycle, bus dynamiques,
   inserts de bus, mono/phase réels, XML .alpha étendu, CC 11/1 sur les
   départs) et de la synchronisation non destructive.
+- `point1-complementary-ui` (**8 nouveaux tests, corrections complémentaires
+  du POINT 1 — volet 5**) : cohérence moteur ↔ pont ↔ interface pour
+  l'architecture des pistes et des canaux, exécutée avec le pont natif réel
+  dans le faux navigateur (`tests/support/harness.js`) :
+  - p1cx1 — la hiérarchie de dossiers publiée par le moteur est appliquée à
+    l'affichage (`parent`, `parentId`, `kids` dans l'ordre réel, `open`) et
+    les 12 types ne sont pas dégradés par ce câblage.
+  - p1cx2 — l'état ouvert/replié d'un dossier survit aux publications
+    suivantes (conservé par identifiant, jamais réinventé).
+  - p1cx3 — `structureIssues` (réparations du noyau : cycle coupé, bus
+    disparu réaffecté, id dupliqué régénéré) est exposé à l'interface avec
+    `routingIssues`, et n'est **jamais** renvoyé dans le projet
+    (`replaceState`) ; l'appartenance réelle, elle, est bien restituée.
+  - p1cx4 — l'identité stable des bus (`busId` des pistes **et** des départs,
+    `id` des bus) survit à l'aller-retour UI ↔ moteur ; pour un ancien projet
+    sans identité, **aucun champ vide n'est inventé** (sinon `replaceState`
+    écraserait l'identité réelle du modèle).
+  - p1cx5 — `moveTrack`, `addBus` et `removeBus` passent par l'envoi
+    **vérifié** : un refus du moteur (cycle de dossiers, bus introuvable)
+    remonte avec son message réel et `ok:false` ; une acceptation renvoie
+    `ok:true` et son `detail`.
+  - p1cx6 — câblage réel de l'interface : rangement dans un dossier
+    (`setTrackRouting` + `parent`), déplacement (`moveTrack` index/toIndex),
+    duplication (`duplicateTrack`) et suppression (`removeTrack`) confirmées
+    par le moteur ; une référence de dossier invalide ne masque plus une
+    piste (`visibleTracks`).
+  - p1cx7 — fenêtres : bus visés par **identité stable** (destination,
+    `setBus`, `setBusRouting`), création/suppression de bus réelles (les
+    annonces « non implémenté » et « bus fixes » ont disparu), départs
+    transmis par `targetId`/`busId`, contrôle de structure étendu.
+  - p1cx8 — pont : publication de `parent`/`kids`/`open`, signature d'état
+    incluant type/appartenance/routage/départs (sinon aucun rafraîchissement),
+    `structureIssues` exclu des données de projet, **livrable non périmé**.
 - `cycle2-native` (**8 nouveaux tests, cycle 2**) :
   - c2a — `A.state.tempo` suit `bpmAt` à la position courante ; `bpm` jamais
     renvoyé au moteur dans `replaceState`.
@@ -68,7 +101,7 @@ est listé explicitement en section 4.
   été remplacée par la vérification de l'implémentation **réelle**
   (`nativeChecked('setTrackTempo'`, `Engine::tempoTick`).
 
-### Détail des 11 groupes C++
+### Détail des 12 groupes C++
 
 1. j2a — JSON/`.alphaproj` round-trip.
 2. j2b — historique illimité, undo/redo/jump.
@@ -95,6 +128,41 @@ est listé explicitement en section 4.
     validée (propre piste et cible non-FX refusées, chemin field/value ET
     chemin direct), clamp dynamique des bus, persistance `.alphaproj` et
     fusion `replaceState` des nouveaux champs.
+12. **point 1 intégral — références stables** (identité de bout en bout,
+    routage validé, 12 types, migration) **et corrections complémentaires du
+    POINT 1** (`testPoint1ComplementaryArchitecture`, 11 sous-groupes) :
+    - 12.1 cycles de dossiers refusés **avant** modification (auto-
+      appartenance, dossier inexistant, parent non-dossier, cycle direct
+      A→B→A, cycle indirect A→B→C→A, déplacement d'un dossier dans son
+      descendant, voie de timeline dans un dossier) — chaque refus laisse
+      l'état et l'historique intacts.
+    - 12.2 ancien projet **déjà cyclique** chargé : réparation bornée (un
+      seul lien coupé par boucle, profondeur maximale conservée, aucune
+      piste supprimée) et publiée dans `structureNotes` → `structureIssues`.
+    - 12.3 suppression d'un dossier multi-niveaux : enfants réaffectés au
+      dossier du dessus, aucun orphelin, aucune référence invalide.
+    - 12.4 identifiants stables et uniques sur tout le cycle de vie
+      (créations, duplications de pistes et de dossiers, renommages,
+      déplacement réel avec sous-arbre, reload) ; la copie d'un dossier ne
+      reprend pas les enfants de l'original.
+    - 12.5 suppressions multi-référencées : piste référencée (destination de
+      routage, cible de départ, dossier parent) et **bus référencé** —
+      nettoyage/réaffectation réels, réparations signalées.
+    - 12.6 les **12 types** vérifiés individuellement (création, type refusé
+      inconnu, propriétés, comportement structurel, conversion, reload).
+    - 12.7 identifiants dupliqués ou absents et bus d'anciens projets
+      (sans `id`) : détectés et réparés à la normalisation.
+    - 12.8 instantanés appariés par **ID stable** (suppression, rechargement).
+    - 12.9 commit d'interface partiel (`replaceState`) : hiérarchie,
+      routage et bus conservés quand les clés sont absentes.
+    - 12.10 routage structurel : boucles refusées, destinations validées,
+      reload restauré exactement.
+    - 12.11 commandes **telles que l'interface les émet** : bus visé par
+      identité stable (`setTrackRouting`/`addSend`/`setSend`/`setBus`/
+      `setBusRouting` avec `busId`), `addBus`/`removeBus` réels (nom unique,
+      type Groupe/FX obligatoire, au moins un bus conservé, références
+      réaffectées et signalées), réordonnancement de bus suivi par identité
+      et non par indice, sortie de dossier (racine), reload exact.
 
 ## 3. Résultats — CI GitHub Actions (push `9e295fe`, cycle 2)
 
@@ -138,7 +206,7 @@ Toutes les commandes ci-dessous ont été réellement exécutées le 28 novembre
 | Syntaxe JUCE 8 | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/juce-syntax.sh` | OK (`-Werror`, Engine.h + hôte WebView2 + application de référence) |
 | Livrable | `python3 UI/AlphaStudio/build.py` | `alpha-studio.html` : **1 224 696 octets** |
 
-### Détail du harnais comportemental moteur (T1–T11, `tests/engine-behaviour.test.cpp`)
+### Détail du harnais comportemental moteur (T1–T12, `tests/engine-behaviour.test.cpp`)
 
 Ce harnais est **mesuré**, pas statique : il construit un `AlphaEngine` réel
 avec le graphe JUCE 8.0.4, le pompe bloc par bloc et vérifie les
@@ -167,6 +235,18 @@ avec le graphe JUCE 8.0.4, le pompe bloc par bloc et vérifie les
 - **T11 — §Q concurrence réelle** : commandes structurelles (ajout/suppression
   de pistes, conversions de type) envoyées **pendant** le pompage audio :
   pompage continu (> 50 blocs), aucun crash, état cohérent.
+- **T12 — architecture pistes/dossiers/bus sur le moteur réel** (ajouté par
+  les corrections complémentaires du POINT 1) : création de 5 canaux de types
+  différents et vérification de leur appartenance **côté moteur ET côté
+  modèle** ; cycles de dossiers refusés **sans aucun effet** sur le graphe ;
+  type inconnu refusé (aucune piste fantôme créée) ; routage A→Groupe puis
+  **déplacement réel** de la piste, mesuré dans le graphe
+  (`countConn(graph, faderId, tapId) == 2`) ; bus créés et supprimés **par
+  identité stable** avec recâblage mesuré et `structureIssues` publié ;
+  **persistance `.alpha` réelle** : sauvegarde, divergence volontaire de
+  l'état, rechargement → hiérarchie de dossiers, bus et routage restaurés,
+  aucun cycle. Résultat : `T12 architecture pistes/dossiers/bus (moteur
+  réel) : PASS` puis `BEHAVIOUR_OK`.
 
 Le harnais utilise l'API JUCE 8.0.4 réelle vérifiée par sondes :
 `AudioProcessorGraph::setBusesLayout` accepte `discreteChannels(n)`
@@ -191,6 +271,31 @@ Push vérifié le 28 novembre 2026 :
 | J1 Web Audio regression (suite JS complète + noyau C++ sur runner) | 46132972073 | **success** (24 s) |
 | Windows JUCE/WebView2 build — jobs « Tests internes C++17, J1 et pont J2-J6 » et « Compilation Windows / WebView2 » (MSVC Release, ASIO SDK, Inno Setup, installation/désinstallation silencieuses) | 46132972085 | **success** (~4 min) — le moteur POINT 1 intégral (AlphaMidiDispatch, RecLane multi-pistes, ensureGraphIOChannels, taps pré-fader, .alpha étendu, statisticsJson verrouillé) compile avec **MSVC réel** sur `windows-2022` ; artefact installateur produit |
 
+### 3.5 Résultats — corrections complémentaires du POINT 1 (sandbox, 28 novembre 2026)
+
+Périmètre : architecture des pistes et des canaux (hiérarchie de dossiers,
+intégrité des identifiants et des références, routage structurel, les 12
+types, cohérence moteur ↔ pont ↔ interface). **Hors MIDI.** Toutes les
+commandes ci-dessous ont été exécutées dans la sandbox ; aucune n'est
+simulée.
+
+| Vérification | Commande réelle | Résultat |
+|---|---|---|
+| Modèle C++ (12 groupes, dont 12.1→12.11 des corrections complémentaires) | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS** (RC=0), message final « … + corrections complémentaires du point 1 (architecture pistes/dossiers/références) : 12 groupes de tests PASS. » |
+| Moteur comportemental (T1→T12, `AlphaEngine` réel pompé bloc par bloc) | recette §3.3 (JUCE 8.0.4 + objets mini-build) → `/tmp/alpha-engine-test/behaviour` | **`T12 architecture pistes/dossiers/bus (moteur réel) : PASS`** puis **`BEHAVIOUR_OK`** (RC=0) ; T1→T11 inchangés, **aucun test existant assoupli** |
+| Tests JS (10 fichiers, dont le nouveau `point1-complementary-ui.test.js`) | `node --test tests/*.test.js` | **79 tests, 79 pass, 0 fail** |
+| Suite complète | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` | **5/5 étapes vertes** (RC=0) |
+| Syntaxe JUCE 8 `-Werror` (Engine.h, hôte WebView2, application de référence) | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/juce-syntax.sh` | OK — **vérification syntaxique g++, pas une compilation MSVC** |
+| Livrable regroupé | `python3 UI/AlphaStudio/build.py` | `UI/AlphaStudio/alpha-studio.html` : **1 244 798 octets** |
+| Hygiène | `git diff --check` | propre |
+
+Le test JS existant `j2s` (remplacement d'état C1/C2) a révélé un défaut réel
+du pont : un champ `busId` **vide** était inventé sur chaque départ, ce qui
+aurait écrasé l'identité réelle du bus déjà présente dans le modèle lors d'un
+commit partiel. Le défaut a été **corrigé dans le code** (le champ n'est
+ajouté que si le projet publie une identité) puis la suite relancée : le test
+`j2s` n'a été ni modifié ni assoupli.
+
 ## 4. Ce qui N'A PAS été testé (limites honnêtes)
 
 - **Chargement XML `.alpha` avec médias et plugins VST3 réels** : non testé —
@@ -207,9 +312,15 @@ Push vérifié le 28 novembre 2026 :
 - **Rendu sonore réel de l'architecture POINT 1** (modes de rendu par type
   de canal, sommation Groupe/FX, départs SendProcessor, sorties MIDI
   physiques, bus dynamiques) : code réel, compilation JUCE 8 `-Werror`,
-  **harnais comportemental mesuré BEHAVIOUR_OK** (échantillons vérifiés en
-  sandbox, section 3.3) — mais **aucun son sur carte audio matérielle ni
-  périphérique MIDI physique** : la sandbox n'a pas de matériel (W-1/W-3).
+  **harnais comportemental mesuré BEHAVIOUR_OK (T1–T12)** (échantillons et
+  connexions du graphe vérifiés en sandbox, sections 3.3 et 3.5) — mais
+  **aucun son sur carte audio matérielle ni périphérique MIDI physique** :
+  la sandbox n'a pas de matériel (W-1/W-3).
+- **Interface dans un vrai navigateur avec le moteur natif en ligne** : les
+  câblages de l'interface (dossiers, déplacement, duplication, suppression,
+  bus par identité stable) sont vérifiés par le pont natif réel lancé dans le
+  faux navigateur `tests/support/harness.js` et par analyse de source ; aucun
+  essai n'a été fait dans WebView2 réel ni dans Chromium (N-2).
 - La CI Windows (MSVC) des commits POINT 1 intégral est **vérifiée**
   (section 3.4 : runs 46132972073 et 46132972085, succès).
 

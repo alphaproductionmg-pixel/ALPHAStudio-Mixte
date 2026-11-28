@@ -3017,8 +3017,16 @@ private:
     }
     static bool setBus (ProjectState& s, const JsonValue& p, std::string& err)
     {
-        const int i = jInt (p, "index", -1);
-        if (i < 0 || i >= static_cast<int> (s.buses.size())) { err = "Indice de bus invalide"; return false; }
+        /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 5) — un bus peut
+           être visé par son identifiant stable (« id »/« busId ») aussi bien
+           que par son indice : l'interface et le moteur n'ont plus besoin de
+           connaître l'ordre des bus, et un renommage/suppression/réordonnancement
+           ne peut plus faire écrire le réglage dans un AUTRE bus. Un id inconnu
+           est refusé explicitement, jamais replié sur l'indice 0. */
+        const auto busWanted = jString (p, "id", jString (p, "busId"));
+        const int i = busWanted.empty() ? jInt (p, "index", -1) : s.busIndexById (busWanted);
+        if (i < 0 || i >= static_cast<int> (s.buses.size()))
+        { err = "Bus introuvable" + (busWanted.empty() ? std::string (" (indice invalide)") : " (id " + busWanted + ")"); return false; }
         auto& b = s.buses[static_cast<size_t> (i)];
         const auto field = jString (p, "field");
         /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 2) — renommage de bus

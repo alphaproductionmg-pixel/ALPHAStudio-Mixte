@@ -3801,7 +3801,19 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
 
   /* --------------------------------------------------------------- RENDU */
   function visibleTracks() {
-    return TRACKS.filter((t) => !t.hidden && (!t.parent || (trackById(t.parent) && trackById(t.parent).open)));
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 5) — défaut réel :
+       une piste dont le dossier parent était introuvable (référence cassée
+       après suppression ou rechargement d'un ancien projet) disparaissait
+       définitivement de l'affichage, sans message et sans moyen de la
+       retrouver (« Tout afficher » ne la rendait pas non plus). Une
+       appartenance invalide est désormais traitée comme une appartenance
+       absente : la piste reste visible, le moteur répare la référence. */
+    return TRACKS.filter((t) => {
+      if (t.hidden) return false;
+      if (!t.parent) return true;
+      const folder = trackById(t.parent);
+      return !folder || folder.open !== false;
+    });
   }
 
   function renderTracks() {
@@ -5938,6 +5950,18 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     dupTrack: (id) => {
       const i = TRACKS.findIndex((t) => t.id === id);
       if (i < 0) return;
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 5) — la duplication d'une
+         piste passe par le moteur et n'est plus seulement locale : l'interface
+         n'affiche plus une piste dupliquée que le projet ne contient pas (et
+         l'identifiant inventé localement n'entre plus dans le modèle). En cas
+         d'échec réel, le message du moteur est montré et rien n'est ajouté. */
+      const bn = window.ALPHA_NATIVE;
+      const idxNat = ACTIONS.nativeTrackIndexOf(id);
+      if (bn && bn.sendChecked && idxNat >= 0) {
+        nativeCheckedSay('duplicateTrack', { index: idxNat },
+          'Piste « ' + TRACKS[i].name + ' » dupliquée dans le projet (identifiant neuf, confirmé par le moteur).', 'Pistes');
+        return;
+      }
       const src = TRACKS[i];
       const copy = JSON.parse(JSON.stringify(src));
       copy.id = src.id + '_copy' + (Date.now() % 1000);
@@ -5953,6 +5977,18 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     delTrack: (id) => {
       const i = TRACKS.findIndex((t) => t.id === id);
       if (i < 0) return;
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 5) — la suppression
+         est confiée au moteur : c'est lui qui nettoie ou réaffecte TOUTES les
+         références (enfants d'un dossier supprimé remontés dans le dossier
+         parent, destinations de routage et départs retirés). L'interface
+         n'annonce la suppression qu'après confirmation. */
+      const bn = window.ALPHA_NATIVE;
+      const idxNat = ACTIONS.nativeTrackIndexOf(id);
+      if (bn && bn.sendChecked && idxNat >= 0) {
+        nativeCheckedSay('removeTrack', { index: idxNat },
+          'Piste « ' + TRACKS[i].name + ' » supprimée du projet — références nettoyées par le moteur.', 'Pistes');
+        return;
+      }
       const name = TRACKS[i].name;
       TRACKS.splice(i, 1);
       for (let k = PARTS.length - 1; k >= 0; k--) if (PARTS[k].track === id) PARTS.splice(k, 1);
@@ -5985,6 +6021,69 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
       t.open = !t.open;
       renderTracks(); renderLanes();
     },
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 5) — rangement RÉEL
+       d'une piste dans un dossier. La commande native setTrackRouting est
+       vérifiée : cycle de dossiers, dossier inexistant, parent qui n'est pas
+       un dossier ou voie de timeline sont refusés par le noyau, le message
+       réel est montré et rien n'est annoncé comme accompli. */
+    trackToFolder: (arg) => {
+      const parts = String(arg).split('|');
+      const id = parts[0], folder = parts.slice(1).join('|');
+      const t = trackById(id);
+      if (!t) return;
+      const label = folder ? 'rangée dans le dossier « ' + ((trackById(folder) || {}).name || folder) + ' »'
+                           : 'sortie de son dossier (racine du projet)';
+      const bn = window.ALPHA_NATIVE;
+      const idxNat = ACTIONS.nativeTrackIndexOf(id);
+      if (bn && bn.sendChecked && idxNat >= 0) {
+        nativeCheckedSay('setTrackRouting', { index: idxNat, parent: folder },
+          'Piste « ' + t.name + ' » ' + label + ' — confirmé par le moteur.', 'Dossiers');
+        return;
+      }
+      if (folder) {
+        const f = trackById(folder);
+        if (!f || f.kind !== 'folder') { toast('Échec réel : dossier introuvable — rien n’a été modifié.', 'Dossiers'); return; }
+        if (folder === id) { toast('Échec réel : une piste ne peut pas être son propre dossier.', 'Dossiers'); return; }
+        const seen = [];
+        let cur = f;
+        while (cur && cur.parent) {
+          if (cur.parent === id || seen.indexOf(cur.parent) >= 0)
+          { toast('Échec réel : le déplacement créerait un cycle de dossiers — rien n’a été modifié.', 'Dossiers'); return; }
+          seen.push(cur.parent);
+          cur = trackById(cur.parent);
+        }
+      }
+      if (folder) t.parent = folder; else delete t.parent;
+      renderTracks(); renderLanes(); updateStatus();
+      toast('Piste « ' + t.name + ' » ' + label + ' (moteur natif hors ligne : affichage local).', 'Dossiers');
+    },
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 5) — déplacement RÉEL
+       d'une piste : la commande native moveTrack repositionne la piste (et
+       tout son sous-arbre si c'est un dossier) ; les références étant stables,
+       routage, départs et appartenance des enfants sont conservés. */
+    moveTrackBy: (id, delta) => {
+      const t = trackById(id);
+      if (!t) return;
+      const bn = window.ALPHA_NATIVE;
+      const from = ACTIONS.nativeTrackIndexOf(id);
+      if (bn && bn.sendChecked && from >= 0) {
+        const st = (bn.getState && bn.getState()) || {};
+        const last = Math.max(0, ((st.tracks || []).length || from + 1) - 1);
+        const to = Math.min(last, Math.max(0, from + delta));
+        if (to === from) { toast('Position déjà atteinte : « ' + t.name + ' » est en ' + (delta < 0 ? 'tête' : 'fin') + ' de liste.', 'Pistes'); return; }
+        nativeCheckedSay('moveTrack', { index: from, toIndex: to },
+          'Piste « ' + t.name + ' » déplacée de la position ' + (from + 1) + ' vers ' + (to + 1) + ' — confirmé par le moteur.', 'Pistes');
+        return;
+      }
+      const i = TRACKS.findIndex((x) => x.id === id);
+      const j = i + delta;
+      if (i < 0 || j < 0 || j >= TRACKS.length) return;
+      TRACKS.splice(j, 0, TRACKS.splice(i, 1)[0]);
+      renderTracks(); renderLanes(); updateStatus();
+      toast('Piste « ' + t.name + ' » déplacée (moteur natif hors ligne : affichage local).', 'Pistes');
+    },
+    moveTrackUp: (id) => ACTIONS.moveTrackBy(id, -1),
+    moveTrackDown: (id) => ACTIONS.moveTrackBy(id, 1),
     addMarkerAtCursor: () => {
       const name = 'Marqueur ' + (MARKERS.length + 1);
       MARKERS.push([Math.round(state.pos), name]);
@@ -7173,6 +7272,19 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
   function trackMenu(x, y, t) {
     ctxMenu(x, y, [
       { t: 'Renommer\u2026', act: 'renameTrack', a: t.id },
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 5) — hiérarchie de
+         dossiers réellement opérable depuis l'interface : le moteur valide
+         chaque appartenance (cycle, dossier inexistant, voie de timeline) et
+         son refus est présenté tel quel. */
+      { t: 'Ranger dans un dossier', items: (() => {
+        const items = TRACKS.filter((f) => f && f.kind === 'folder' && f.id !== t.id)
+          .map((f) => ({ t: f.name + (t.parent === f.id ? '  ✓' : ''), act: 'trackToFolder', a: t.id + '|' + f.id }));
+        if (t.parent) items.push(SEP, { t: 'Sortir du dossier (racine)', act: 'trackToFolder', a: t.id + '|' });
+        if (!items.length) items.push({ t: 'Aucun dossier dans le projet', act: 'addTrack' });
+        return items;
+      }) },
+      { t: 'Monter la piste', act: 'moveTrackUp', a: t.id },
+      { t: 'Descendre la piste', act: 'moveTrackDown', a: t.id },
       { t: 'Couleur de piste', items: COLORS.map((c) => ({ t: c[0], act: 'trackColor', a: t.id + '|' + c[1] + '|' + c[2] })) },
       { t: 'Hauteur de piste', items: H() },
       { t: 'Zoom vertical', items: [{ t: 'Zoom +', act: 'zoomVert', a: 1 }, { t: 'Zoom −', act: 'zoomVert', a: -1 }] },
@@ -7256,6 +7368,19 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
           { t: 'Ouvrir / fermer le dossier', act: 'toggleFolder', a: t.id },
           { t: 'Renommer\u2026', act: 'renameTrack', a: t.id },
           { t: 'Ajouter une piste dans le dossier', act: 'addTrack' },
+          /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — le dossier est un canal du
+             projet à part entière : le ranger dans un autre dossier (ou en
+             racine) et le déplacer passent par les commandes validées du
+             moteur, qui refuse tout cycle de dossiers. */
+          { t: 'Ranger ce dossier dans', items: (() => {
+            const items = TRACKS.filter((f) => f && f.kind === 'folder' && f.id !== t.id)
+              .map((f) => ({ t: f.name + (t.parent === f.id ? '  ✓' : ''), act: 'trackToFolder', a: t.id + '|' + f.id }));
+            if (t.parent) items.push(SEP, { t: 'Sortir du dossier (racine)', act: 'trackToFolder', a: t.id + '|' });
+            if (!items.length) items.push({ t: 'Aucun autre dossier dans le projet', act: 'addTrack' });
+            return items;
+          }) },
+          { t: 'Monter le dossier', act: 'moveTrackUp', a: t.id },
+          { t: 'Descendre le dossier', act: 'moveTrackDown', a: t.id },
           SEP,
           { t: 'Tout afficher', act: 'showAllTracks' }
         ], t.name);
@@ -9007,13 +9132,20 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     const realTrack = (t.id === 'master' ? {} : ((deviceState().tracks || []).filter((x) => String(x.id || '') === String(t.id || ''))[0] || {}));
     const realBuses = deviceState().buses || [];
     const realSends = Array.isArray(realTrack.sends) ? realTrack.sends : [];
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 5) — le libellé d'un
+       départ est résolu par IDENTITÉ STABLE (targetId / busId publiés par le
+       moteur) et non plus par indice : après une suppression, une duplication
+       ou un déplacement, l'ancien indice pointait sur une autre piste ou un
+       autre bus et l'affichage mentait sur la destination réelle. */
+    const trackByIdReal = (id) => (deviceState().tracks || []).filter((x) => String(x.id || '') === String(id || ''))[0];
+    const busByIdReal = (id) => realBuses.filter((x) => String(x.id || '') === String(id || ''))[0];
     const sendLabel = (sd, i) => {
-      const tgt = Number(sd && sd.targetTrack);
-      if (tgt >= 0) {
-        const tt = (deviceState().tracks || [])[tgt];
-        if (tt) return 'FX ' + (i + 1) + ' · ' + String(tt.name || 'Cible');
-      }
-      const b = realBuses[Math.max(0, Number(sd && sd.bus) || 0)];
+      const tid = String((sd && sd.targetId) || '');
+      const tt = tid ? trackByIdReal(tid) : (deviceState().tracks || [])[Number(sd && sd.targetTrack)];
+      if (tt) return 'FX ' + (i + 1) + ' · ' + String(tt.name || 'Cible');
+      if (tid) return 'FX ' + (i + 1) + ' · cible introuvable (référence vidée par le moteur)';
+      const bid = String((sd && sd.busId) || '');
+      const b = bid ? busByIdReal(bid) : realBuses[Math.max(0, Number(sd && sd.bus) || 0)];
       return 'FX ' + (i + 1) + ' · ' + String((b && b.name) || ('Bus ' + String.fromCharCode(65 + (Math.max(0, Number(sd && sd.bus) || 0)))));
     };
     const st = {
@@ -9033,7 +9165,10 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
         const dbv = Number(sd.db);
         const pct = dbv > -60 ? Math.max(0, Math.min(100, (dbv + 18) / 0.2)) : 0;
         st.sends.push([sendLabel(sd, si), Math.round(pct), sd.preFader ? 'pré' : 'post', {
-          targetTrack: Number(sd.targetTrack), bus: Number(sd.bus) || 0, enabled: sd.enabled !== false
+          targetTrack: Number(sd.targetTrack), bus: Number(sd.bus) || 0, enabled: sd.enabled !== false,
+          /* CORRECTIONS POINT 1 — identités stables conservées pour l'écriture
+             réelle : ce sont elles qui font foi côté modèle et moteur. */
+          targetId: String(sd.targetId || ''), busId: String(sd.busId || '')
         }]);
       } else st.sends.push(['FX ' + (si + 1) + ' · Aucun', 0, 'pré', null]);
     }
@@ -9316,10 +9451,19 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
              transmise avec le niveau et la prise pré/post-fader. */
           const tgt = x[3] ? Number(x[3].targetTrack) : -1;
           const busIdx = x[3] ? Number(x[3].bus) || 0 : (i % busCount);
+          /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 3) — cible et bus
+             transmis par ID STABLE quand ils existent : le moteur refuse une
+             référence inconnue au lieu de la replier silencieusement sur un
+             autre bus ou une autre piste. */
+          const tid = x[3] ? String(x[3].targetId || '') : '';
+          const bid = x[3] ? String(x[3].busId || '') : '';
+          const patch = { db: db, preFader: pre, enabled: pct > 0 };
+          if (tid) patch.targetId = tid; else patch.targetTrack = tgt >= 0 ? tgt : -1;
+          if (bid) patch.busId = bid;
           if (i < existing.length)
-            nativeSend('setSend', { index: ti, sendIndex: i, db: db, preFader: pre, enabled: pct > 0, targetTrack: tgt >= 0 ? tgt : -1 });
+            nativeSend('setSend', Object.assign({ index: ti, sendIndex: i }, patch));
           else
-            nativeSend('addSend', { index: ti, bus: busIdx, db: db, preFader: pre, enabled: pct > 0, targetTrack: tgt >= 0 ? tgt : -1 });
+            nativeSend('addSend', Object.assign({ index: ti }, patch, bid ? {} : { bus: busIdx }));
         };
         const commitStrip = () => {
           const ti = chIndex();
@@ -9580,9 +9724,20 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
             } else if (k === 'output') {
               items.push({ label: 'Sortie principale', run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: '', outputTrackId: '' },
                 'Destination de « ' + t.name + ' » : sortie principale (via son bus).', 'Réglages de canal') });
-              (deviceState().buses || []).forEach((bb, bi) => items.push({ label: 'Bus ' + String(bb.name || String.fromCharCode(65 + bi)),
-                run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: String(bb.name || ''), outputTrackId: '' },
-                  'Destination de « ' + t.name + ' » : bus « ' + (bb.name || '') + ' ».', 'Réglages de canal') }));
+              /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 3) — la
+                 destination bus est demandée par ID STABLE (« busId ») et non
+                 plus par NOM : deux bus homonymes ou un bus renommé ne
+                 déconnectent plus la piste, et un bus supprimé est refusé par
+                 le moteur au lieu d'être résolu sur un autre. */
+              (deviceState().buses || []).forEach((bb, bi) => {
+                const bid = String(bb.id || '');
+                const label = 'Bus ' + String(bb.name || String.fromCharCode(65 + bi));
+                items.push({ label: label, run: () => nativeCheckedSay('setTrackRouting',
+                  bid ? { index: ti, busId: bid, outputTrackId: '' }
+                      : { index: ti, outputDevice: String(bb.name || ''), outputTrackId: '' },
+                  'Destination de « ' + t.name + ' » : bus « ' + (bb.name || '') + ' »' +
+                    (bid ? ' (par ID stable)' : '') + '.', 'Réglages de canal') });
+              });
               (deviceState().tracks || []).forEach((tt2, gi) => {
                 /* Destination Groupe/FX par ID STABLE (§F/§N) : le nom n'est
                    plus l'identité de routage ; un renommage ou un décalage
@@ -11452,10 +11607,14 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
        est modifiable (setBusRouting) et renommable (setBus), les sorties MIDI
        réellement ouvertes (setMidiOutputDevice) et les chemins d'écoute du
        Control Room avec les niveaux vraiment appliqués au mix (setControlRoom).
-       Ce qui n'a aucun code dans le moteur — FX externes, presets de
-       configuration, compensation de délai externe, renommage des ports
-       physiques, ajout/suppression de bus — est annoncé comme non implémenté
-       au lieu d'être simulé. */
+       CORRECTIONS COMPLÉMENTAIRES POINT 1 — l'ajout et la suppression de bus
+       sont RÉELS (commandes addBus/removeBus du modèle : identifiant stable
+       unique, réaffectation des pistes et départs publiée dans
+       structureIssues), et les bus sont visés par identifiant stable plutôt
+       que par nom ou par indice. Ce qui n'a aucun code dans le moteur — FX
+       externes, presets de configuration, compensation de délai externe,
+       renommage des ports physiques — reste annoncé comme non implémenté au
+       lieu d'être simulé. */
     const CTX = 'Connexions VST';
     const st = { tab: 'sorties', allPorts: false, sel: 0 };
     const NAMES = { entrees: 'Entrées', sorties: 'Sorties', groupfx: 'Group/FX', extfx: 'FX externes',
@@ -11519,11 +11678,15 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
             '<td>' + (b.mute ? 'muet' : (b.solo ? 'solo' : 'actif')) + '</td>' +
             '<td><button class="w-btn" data-croute="' + i + '" style="height:14px;padding:0 5px">' +
               esc(String(b.outputDevice || 'Sortie principale')) + ' · ' + esc(pair(Number(b.outputChannel || 0))) +
-              '</button></td></tr>').join('')
+              '</button>' + (L.length > 1
+                ? ' <button class="w-btn" data-cdelbus="' + i + '" style="height:14px;padding:0 5px" ' +
+                  'title="Supprimer ce bus (identifiant ' + esc(String(b.id || '—')) + ')">&#10005;</button>'
+                : '') + '</td></tr>').join('')
             : '<tr><td colspan="5">Aucun bus dans le projet.</td></tr>') +
           '</tbody></table>' +
-          '<div class="conn-note">Les ' + L.length + ' bus sont fixes (aucun ajout/suppression dans le moteur) ; leur ' +
-          'routage de sortie et leur nom sont réellement modifiables.</div>';
+          '<div class="conn-note">Les ' + L.length + ' bus du projet ont chacun un identifiant stable : leur nom, ' +
+          'leur routage de sortie et leur volume/pan/mute sont réellement modifiables, et un bus peut être créé ou ' +
+          'supprimé (les pistes et départs qui le visaient sont réaffectés par le moteur, réparation publiée).</div>';
       }
       if (k === 'extfx')
         return '<table class="conn-table"><thead><tr><th>Fonction</th><th>État réel</th></tr></thead><tbody>' +
@@ -11641,6 +11804,21 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
           }));
           $$('[data-cbus]', body).forEach((tr) => tr.addEventListener('click', () => { st.sel = +tr.dataset.cbus; }));
           /* Réaffectation RÉELLE de la sortie d'un bus (paire suivante du pilote). */
+          /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 3) — suppression
+             RÉELLE d'un bus : le modèle retire le bus, réaffecte les pistes et
+             les départs qui le visaient et publie la réparation dans
+             structureIssues. L'interface n'annonce rien tant que le moteur n'a
+             pas confirmé. */
+          $$('[data-cdelbus]', body).forEach((b) => b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const bus = buses()[+b.dataset.cdelbus];
+            if (!bus) return;
+            const bid = String(bus.id || '');
+            if (!bid) { A.showToast('Suppression refusée : ce bus n’a pas d’identifiant stable dans l’état publié.', CTX); return; }
+            nativeCheckedSay('removeBus', { busId: bid },
+              'Bus « ' + String(bus.name || bid) + ' » supprimé — pistes et départs réaffectés par le moteur', CTX)
+              .then((r) => { if (r.ok) redraw(); });
+          }));
           $$('[data-croute]', body).forEach((b) => b.addEventListener('click', (e) => {
             e.stopPropagation();
             const i = +b.dataset.croute;
@@ -11652,8 +11830,12 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
               return;
             }
             const nextCh = (Number(bus.outputChannel || 0) + 2) > maxPair ? 0 : (Number(bus.outputChannel || 0) + 2);
-            nativeCheckedSay('setBusRouting', { index: i, outputChannel: nextCh, outputDevice: devName() },
-              'Routage du bus', CTX).then((r) => { if (r.ok) redraw(); });
+            /* CORRECTIONS POINT 1 — bus visé par identité stable quand elle est
+               publiée (l'indice n'est plus l'identité de routage). */
+            const bid = String(bus.id || '');
+            nativeCheckedSay('setBusRouting',
+              Object.assign(bid ? { busId: bid } : { index: i }, { outputChannel: nextCh, outputDevice: devName() }),
+              'Routage du bus « ' + String(bus.name || '') + ' »', CTX).then((r) => { if (r.ok) redraw(); });
           }));
           /* Ouverture RÉELLE d'une sortie MIDI (octets écrits par le moteur). */
           $$('[data-cmidi]', body).forEach((b) => b.addEventListener('click', (e) => {
@@ -11702,8 +11884,13 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
             const bus = buses()[st.sel];
             if (!bus) { A.showToast('Aucun bus sélectionné dans l’onglet Group/FX.', CTX); return; }
             const nom = String(bus.name || ('Bus ' + (st.sel + 1))) + ' (renommé)';
-            nativeCheckedSay('setBus', { index: st.sel, field: 'name', value: nom }, 'Bus renommé', CTX)
-              .then((r) => { if (r.ok) redraw(); });
+            /* CORRECTIONS POINT 1 — renommage ciblé par ID STABLE (le nom n'est
+               plus l'identité du bus) ; un doublon est refusé par le modèle avec
+               son erreur réelle, affichée telle quelle. */
+            const bid = String(bus.id || '');
+            nativeCheckedSay('setBus',
+              Object.assign(bid ? { busId: bid } : { index: st.sel }, { field: 'name', value: nom }),
+              'Bus renommé en « ' + nom + ' »', CTX).then((r) => { if (r.ok) redraw(); });
             return;
           }
           if (k === 'check') {
@@ -11711,16 +11898,46 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
                existant et chaque bus une paire de sorties existante. */
             const L = buses();
             const tracks = s().tracks || [];
-            const badTrack = tracks.filter((t) => Number(t.bus || 0) >= L.length).length;
+            /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2, 3 et 5) — le
+               contrôle porte sur les RÉFÉRENCES RÉELLES (identité stable), pas
+               seulement sur les indices : piste vers bus inexistant, départ
+               vers bus ou cible inexistante, appartenance de dossier invalide,
+               auto-routage, identifiant dupliqué. Les réparations publiées par
+               le noyau sont rappelées, jamais masquées. */
+            const ids = {};
+            let dupIds = 0, badParent = 0, selfOut = 0;
+            tracks.forEach((t) => { const id = String(t.id || ''); if (id) { if (ids[id]) dupIds++; ids[id] = 1; } });
+            const busIds = {};
+            L.forEach((b) => { const id = String(b.id || ''); if (id) busIds[id] = 1; });
+            const badTrack = tracks.filter((t) => {
+              const bid = String(t.busId || '');
+              return bid ? !busIds[bid] : Number(t.bus || 0) >= L.length;
+            }).length;
+            const badSend = tracks.reduce((n, t) => n + (Array.isArray(t.sends) ? t.sends.filter((sd) => {
+              const bid = String(sd.busId || '');
+              if (bid && !busIds[bid]) return true;
+              const tid = String(sd.targetId || '');
+              return tid && !ids[tid];
+            }).length : 0), 0);
+            tracks.forEach((t) => {
+              if (t.parent && !ids[String(t.parent)]) badParent++;
+              if (t.outputTrackId && String(t.outputTrackId) === String(t.id || '')) selfOut++;
+            });
             const maxPair = Math.max(0, actOut() - 2);
             const badBus = L.filter((b) => Number(b.outputChannel || 0) > maxPair).length;
-            if (!badTrack && !badBus)
-              A.showToast('Routage vérifié sur l’état réel du moteur : ' + tracks.length + ' piste(s) vers ' +
-                L.length + ' bus, ' + L.length + ' bus vers des sorties existantes (' + actOut() +
-                ' canaux actifs). Aucun conflit.', CTX);
+            const structure = Array.isArray(s().structureIssues) ? s().structureIssues : [];
+            const conflicts = badTrack + badSend + badParent + selfOut + badBus + dupIds;
+            if (!conflicts)
+              A.showToast('Structure vérifiée sur l’état réel du moteur : ' + tracks.length + ' piste(s) vers ' +
+                L.length + ' bus (identité stable), ' + L.length + ' bus vers des sorties existantes (' + actOut() +
+                ' canaux actifs), aucune référence inconnue, aucun doublon d’identifiant, aucune appartenance de ' +
+                'dossier invalide' + (structure.length ? '. Réparations publiées : ' + structure.join(' · ') : '') + '.', CTX);
             else
-              A.showToast('Routage incohérent détecté : ' + badTrack + ' piste(s) visent un bus inexistant, ' +
-                badBus + ' bus visent une sortie hors des ' + actOut() + ' canaux actifs.', CTX);
+              A.showToast('Structure incohérente détectée : ' + badTrack + ' piste(s) visent un bus inexistant, ' +
+                badSend + ' départ(s) visent un bus ou une cible inexistante, ' + badParent +
+                ' appartenance(s) de dossier invalide(s), ' + selfOut + ' auto-routage(s), ' + dupIds +
+                ' identifiant(s) dupliqué(s), ' + badBus + ' bus visent une sortie hors des ' + actOut() +
+                ' canaux actifs.', CTX);
             return;
           }
           if (k === 'applysynch') {
@@ -11729,10 +11946,18 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
               ' Synchronisation ASIO externe : non implémentée.', CTX);
             return;
           }
-          A.showToast(k === 'add'
-            ? 'Ajouter un bus : non implémenté — le moteur comporte ' + buses().length + ' bus fixes (volume, pan, ' +
-              'mute, routage et nom réels).'
-            : 'Bus externe (FX ou instrument) : non implémenté — aucun envoi/retour matériel dans le moteur.', CTX);
+          /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 3) — la création
+             d'un bus est RÉELLE : le modèle lui attribue un identifiant stable
+             unique (jamais son indice), le moteur crée la tête de bus et son
+             graphe, et l'état publié est rafraîchi. Seuls les bus externes
+             (envoi/retour matériel) restent non implémentés. */
+          if (k === 'add') {
+            nativeCheckedSay('addBus', { name: 'Bus ' + String.fromCharCode(65 + (buses().length % 26)) },
+              'Bus créé dans le projet (identifiant stable ; volume, pan, mute et routage réels)', CTX)
+              .then((r) => { if (r.ok) redraw(); });
+            return;
+          }
+          A.showToast('Bus externe (FX ou instrument) : non implémenté — aucun envoi/retour matériel dans le moteur.', CTX);
         }));
         redraw();
         let guard = 0;
@@ -18990,9 +19215,18 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     out.pan = clamp(t.pan, -1, 1, 0);
     out.mute = !!t.mute; out.solo = !!t.solo; out.arm = !!t.arm;
     out.instrument = !!t.instrument;
-    /* POINT 1 — clamp DYNAMIQUE : le projet peut déclarer plus de 4 bus. */
+    /* POINT 1 — clamp DYNAMIQUE : le projet peut déclarer plus de 4 bus.
+       CORRECTIONS COMPLÉMENTAIRES POINT 1 — l'identité stable du bus (busId)
+       est conservée à l'aller-retour : c'est elle qui fait foi côté modèle,
+       l'indice n'est qu'un cache (un bus supprimé/réordonné ne déplace plus
+       une piste vers un autre bus en silence). */
     const busCount = Math.max(1, ((lastSnapshot && lastSnapshot.buses) || []).length);
     out.bus = Math.round(clamp(t.bus, 0, busCount - 1, 0));
+    /* Le champ n'est ajouté QUE si le projet publie une identité de bus : un
+       ancien projet sans busId reste strictement inchangé et replaceState
+       conserve alors l'identité réelle déjà présente dans le modèle (un champ
+       vide envoyé l'aurait écrasée). */
+    if (String(t.busId || '')) out.busId = String(t.busId);
     out.sendDb = clamp(t.sendDb, -60, 12, 0);
     out.fx = clone(t.fx || {});
     out.midiNotes = clone(t.midiNotes || []);
@@ -19013,17 +19247,25 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     out.parent = String(t.parent || '');
     out.midiChannel = Math.round(clamp(t.midiChannel, 1, 16, 1));
     out.inputChannel = Math.round(clamp(t.inputChannel, 0, 64, 0));
-    out.sends = (Array.isArray(t.sends) ? t.sends : []).map((sd) => ({
-      bus: Math.round(clamp(sd && sd.bus, 0, Math.max(0, busCount - 1), 0)),
-      db: clamp(sd && sd.db, -60, 12, -60),
-      preFader: !!(sd && sd.preFader),
-      enabled: sd ? sd.enabled !== false : true,
-      targetTrack: Math.round(num(sd && sd.targetTrack, -1)),
-      /* POINT 1 (finalisation) — cible du départ par ID STABLE : conservée
-         à l'aller-retour ; le moteur la résout en indice à chaque
-         reconstruction (suppressions/duplications sans corruption). */
-      targetId: String((sd && sd.targetId) || '')
-    }));
+    out.sends = (Array.isArray(t.sends) ? t.sends : []).map((sd) => {
+      const os = {
+        bus: Math.round(clamp(sd && sd.bus, 0, Math.max(0, busCount - 1), 0)),
+        db: clamp(sd && sd.db, -60, 12, -60),
+        preFader: !!(sd && sd.preFader),
+        enabled: sd ? sd.enabled !== false : true,
+        targetTrack: Math.round(num(sd && sd.targetTrack, -1)),
+        /* POINT 1 (finalisation) — cible du départ par ID STABLE : conservée
+           à l'aller-retour ; le moteur la résout en indice à chaque
+           reconstruction (suppressions/duplications sans corruption). */
+        targetId: String((sd && sd.targetId) || '')
+      };
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — bus de destination par ID STABLE,
+         conservé lui aussi à l'aller-retour (l'indice seul glissait vers un
+         autre bus après suppression/réordonnancement). Ajouté uniquement s'il
+         existe : aucun champ vide inventé dans un ancien projet. */
+      if (String((sd && sd.busId) || '')) os.busId = String(sd.busId);
+      return os;
+    });
     return out;
   }
   /* C1 — le projet renvoyé au moteur est un PASS-THROUGH du snapshot :
@@ -19044,7 +19286,12 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     'safeArea', 'playing', 'recording',
     /* POINT 1 (finalisation) — mesures natives publiées pour l'affichage et
        la vérification (§J/§K/§E/§N) : elles ne font pas partie du projet. */
-    'routingIssues', 'recordingLanes', 'midiDispatchSent', 'midiDispatchDropped'
+    'routingIssues', 'recordingLanes', 'midiDispatchSent', 'midiDispatchDropped',
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — réparations structurelles
+       réellement effectuées par le noyau (cycle de dossiers coupé, référence
+       de bus disparue réaffectée, identifiant dupliqué régénéré…). Elles sont
+       publiées pour l'affichage, pas renvoyées dans le projet. */
+    'structureIssues'
   ];
   function normaliseProject(snapshot) {
     snapshot = snapshot || {};
@@ -19166,6 +19413,11 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
     setMaster: 1, setControlRoom: 1, setPreferences: 1, setProjectInfo: 1,
     setMidiNotes: 1, setInsertBypass: 1, setInsertState: 1, resetMeters: 1,
     addTrack: 1, removeTrack: 1, duplicateTrack: 1, setChannelType: 1,
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — nouvelles commandes réelles du
+       modèle : déplacement validé d'une piste (position + dossier) et
+       création/suppression de bus à identité stable. Elles passent par le
+       même chemin vérifié : aucun succès affiché sans confirmation du moteur. */
+    moveTrack: 1, addBus: 1, removeBus: 1,
     setTrackRouting: 1, setTrackLayout: 1, setBusRouting: 1, setTrackColour: 1,
     addClip: 1, removeClip: 1, moveClip: 1, splitClip: 1, duplicateClip: 1,
     setClipStart: 1, setClipLength: 1, pasteClips: 1, stretchClip: 1,
@@ -19267,6 +19519,16 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
   A.nativeBusRouting = function (idx, patch) {
     return send('setBusRouting', Object.assign({ index: idx }, patch || {}));
   };
+  /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 5) — déplacement RÉEL
+     d'une piste validé par le moteur (position et/ou dossier). Un cycle de
+     dossiers, un dossier inexistant ou une voie de timeline dans un dossier
+     sont refusés par le noyau : l'erreur remonte à l'interface et rien n'est
+     affiché comme accompli. */
+  A.nativeMoveTrack = function (idx, patch) {
+    return sendChecked('moveTrack', Object.assign({ index: idx }, patch || {}));
+  };
+  A.nativeAddBus = function (patch) { return sendChecked('addBus', patch || {}); };
+  A.nativeRemoveBus = function (patch) { return sendChecked('removeBus', patch || {}); };
 
   function applyDisplayMetrics(snapshot) {
     const root = document.documentElement;
@@ -19326,9 +19588,17 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
         A.state.signatures = clone(sigs);
       }
       lastProjectSignature = JSON.stringify(normaliseProject(snapshot));
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 5) — la signature d'état
+         ignorait le type de canal, l'appartenance à un dossier, la destination
+         de routage et les départs : un changement de hiérarchie ou de type
+         confirmé par le moteur ne déclenchait AUCUN rafraîchissement de
+         l'affichage (l'interface restait sur l'ancienne structure). */
       const signature = JSON.stringify(snapshot.tracks.map(t => ({
         name: t.name, volumeDb: t.volumeDb, pan: t.pan, mute: t.mute,
         solo: t.solo, arm: t.arm, colour: t.colour,
+        channelType: t.channelType, kind: t.kind, parent: t.parent,
+        outputTrackId: t.outputTrackId, bus: t.bus, busId: t.busId,
+        sends: (t.sends || []).map(sd => [sd.targetId, sd.busId, sd.bus, sd.db, sd.preFader, sd.enabled]),
         clips: (t.clips || []).map(c => [c.id, c.name, c.media, c.startBars, c.lengthBars || c.lenBars, c.offsetBars])
       })));
       /* POINT 1 — identité RÉELLE des canaux du projet : le type exact du
@@ -19338,20 +19608,46 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
          l'id d'index fabriqué. */
       const NATIVE_KINDS = ['audio', 'instrument', 'midi', 'group', 'fx', 'marker', 'folder',
         'video', 'tempo', 'arrange', 'ruler', 'automation'];
-      const nativeTracks = snapshot.tracks.map((t, i) => ({
-        id: String(t.id || ('native_' + i)),
-        kind: NATIVE_KINDS.indexOf(t.kind) >= 0 ? t.kind : (NATIVE_KINDS.indexOf(t.channelType) >= 0 ? t.channelType : (t.instrument ? 'instrument' : 'audio')),
-        channelType: NATIVE_KINDS.indexOf(t.kind) >= 0 ? t.kind : (t.channelType || 'audio'),
-        num: String(i + 1).padStart(2, '0'),
-        name: t.name || ('Audio ' + (i + 1)), h: 64,
-        color: t.colour || '#4f7fa8', partColor: t.colour || '#8fb6d6',
-        db: Number(t.volumeDb || 0), pan: Number(t.pan || 0),
-        mute: !!t.mute, solo: !!t.solo, rec: !!t.arm,
-        mon: !!t.mono, phase: !!t.phaseInvert, out: String(t.outputDevice || ''),
-        outTrackId: String(t.outputTrackId || ''), parentId: String(t.parent || ''),
-        midich: Number(t.midiChannel || 1), inch: Number(t.inputChannel || 0),
-        sends: Array.isArray(t.sends) ? clone(t.sends) : [], vol: 70
-      }));
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 5) — la hiérarchie de
+         dossiers du projet RÉEL est appliquée à l'affichage. Avant, seule la
+         copie locale « parentId » était conservée et la propriété « parent »
+         (celle que lit visibleTracks) restait vide : les dossiers du projet
+         n'étaient jamais visibles à l'écran, et les pistes d'un dossier replié
+         restaient affichées. L'état ouvert/replié est conservé par identifiant
+         entre deux rafraîchissements. */
+      const openByFolder = {};
+      (A.TRACKS || []).forEach((t) => { if (t && t.id && typeof t.open === 'boolean') openByFolder[t.id] = t.open; });
+      const nativeTracks = snapshot.tracks.map((t, i) => {
+        const kind = NATIVE_KINDS.indexOf(t.kind) >= 0 ? t.kind
+          : (NATIVE_KINDS.indexOf(t.channelType) >= 0 ? t.channelType : (t.instrument ? 'instrument' : 'audio'));
+        const parentId = String(t.parent || '');
+        return {
+          id: String(t.id || ('native_' + i)),
+          kind: kind,
+          channelType: NATIVE_KINDS.indexOf(t.kind) >= 0 ? t.kind : (t.channelType || 'audio'),
+          num: String(i + 1).padStart(2, '0'),
+          name: t.name || ('Audio ' + (i + 1)),
+          h: kind === 'folder' ? 26 : (kind === 'marker' || kind === 'tempo' || kind === 'ruler' || kind === 'arrange' ? 26 : 64),
+          color: t.colour || '#4f7fa8', partColor: t.colour || '#8fb6d6',
+          db: Number(t.volumeDb || 0), pan: Number(t.pan || 0),
+          mute: !!t.mute, solo: !!t.solo, rec: !!t.arm,
+          mon: !!t.mono, phase: !!t.phaseInvert, out: String(t.outputDevice || ''),
+          outTrackId: String(t.outputTrackId || ''), parentId: parentId,
+          /* propriété lue par visibleTracks()/renderTracks() : l'appartenance
+             réelle publiée par le moteur, jamais une copie locale inventée. */
+          parent: parentId,
+          busId: String(t.busId || ''), busIndex: Number(t.bus || 0),
+          midich: Number(t.midiChannel || 1), inch: Number(t.inputChannel || 0),
+          sends: Array.isArray(t.sends) ? clone(t.sends) : [], vol: 70,
+          open: kind === 'folder' ? (openByFolder[String(t.id || ('native_' + i))] !== false) : undefined
+        };
+      });
+      // enfants de chaque dossier, dans l'ordre réel du projet (puces affichées
+      // sur un dossier replié)
+      nativeTracks.forEach((row) => {
+        if (row.kind === 'folder')
+          row.kids = nativeTracks.filter((o) => o.parent === row.id).map((o) => o.id);
+      });
       const nativeParts = [];
       snapshot.tracks.forEach((t, ti) => (t.clips || []).forEach((clip, ci) => {
         nativeParts.push({
@@ -19434,12 +19730,20 @@ Mic : Alpha C12, préampli AlphaPre 2.</textarea>
          indisponibles, boucles) sont affichés, jamais masqués. Le message
          apparaît une fois par changement de liste. */
       const issues = Array.isArray(snapshot.routingIssues) ? snapshot.routingIssues : [];
-      const issuesSignature = JSON.stringify(issues);
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 5) — les réparations
+         structurelles du noyau (cycle de dossiers coupé au chargement, bus
+         disparu réaffecté, identifiant dupliqué régénéré, départ orphelin
+         retiré) sont présentées à l'utilisateur avec les problèmes de routage :
+         aucune réparation ne reste silencieuse. */
+      const structureIssues = Array.isArray(snapshot.structureIssues) ? snapshot.structureIssues : [];
+      const allIssues = issues.concat(structureIssues.filter((n) => issues.indexOf(n) < 0));
+      const issuesSignature = JSON.stringify(allIssues);
       if (issuesSignature !== lastRoutingIssuesSignature) {
         lastRoutingIssuesSignature = issuesSignature;
-        if (issues.length && A.showToast)
-          A.showToast('Routage signalé par le moteur : ' + issues.join(' · '), 'Graphe audio');
+        if (allIssues.length && A.showToast)
+          A.showToast('Architecture signalée par le moteur : ' + allIssues.join(' · '), 'Graphe audio');
         A.state.routingIssues = issues;
+        A.state.structureIssues = structureIssues;
       }
       /* §J : voies d'enregistrement indépendantes réellement actives. */
       A.state.recordingLanes = Array.isArray(snapshot.recordingLanes) ? clone(snapshot.recordingLanes) : [];

@@ -946,13 +946,20 @@
     const realTrack = (t.id === 'master' ? {} : ((deviceState().tracks || []).filter((x) => String(x.id || '') === String(t.id || ''))[0] || {}));
     const realBuses = deviceState().buses || [];
     const realSends = Array.isArray(realTrack.sends) ? realTrack.sends : [];
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 5) — le libellé d'un
+       départ est résolu par IDENTITÉ STABLE (targetId / busId publiés par le
+       moteur) et non plus par indice : après une suppression, une duplication
+       ou un déplacement, l'ancien indice pointait sur une autre piste ou un
+       autre bus et l'affichage mentait sur la destination réelle. */
+    const trackByIdReal = (id) => (deviceState().tracks || []).filter((x) => String(x.id || '') === String(id || ''))[0];
+    const busByIdReal = (id) => realBuses.filter((x) => String(x.id || '') === String(id || ''))[0];
     const sendLabel = (sd, i) => {
-      const tgt = Number(sd && sd.targetTrack);
-      if (tgt >= 0) {
-        const tt = (deviceState().tracks || [])[tgt];
-        if (tt) return 'FX ' + (i + 1) + ' · ' + String(tt.name || 'Cible');
-      }
-      const b = realBuses[Math.max(0, Number(sd && sd.bus) || 0)];
+      const tid = String((sd && sd.targetId) || '');
+      const tt = tid ? trackByIdReal(tid) : (deviceState().tracks || [])[Number(sd && sd.targetTrack)];
+      if (tt) return 'FX ' + (i + 1) + ' · ' + String(tt.name || 'Cible');
+      if (tid) return 'FX ' + (i + 1) + ' · cible introuvable (référence vidée par le moteur)';
+      const bid = String((sd && sd.busId) || '');
+      const b = bid ? busByIdReal(bid) : realBuses[Math.max(0, Number(sd && sd.bus) || 0)];
       return 'FX ' + (i + 1) + ' · ' + String((b && b.name) || ('Bus ' + String.fromCharCode(65 + (Math.max(0, Number(sd && sd.bus) || 0)))));
     };
     const st = {
@@ -972,7 +979,10 @@
         const dbv = Number(sd.db);
         const pct = dbv > -60 ? Math.max(0, Math.min(100, (dbv + 18) / 0.2)) : 0;
         st.sends.push([sendLabel(sd, si), Math.round(pct), sd.preFader ? 'pré' : 'post', {
-          targetTrack: Number(sd.targetTrack), bus: Number(sd.bus) || 0, enabled: sd.enabled !== false
+          targetTrack: Number(sd.targetTrack), bus: Number(sd.bus) || 0, enabled: sd.enabled !== false,
+          /* CORRECTIONS POINT 1 — identités stables conservées pour l'écriture
+             réelle : ce sont elles qui font foi côté modèle et moteur. */
+          targetId: String(sd.targetId || ''), busId: String(sd.busId || '')
         }]);
       } else st.sends.push(['FX ' + (si + 1) + ' · Aucun', 0, 'pré', null]);
     }
@@ -1255,10 +1265,19 @@
              transmise avec le niveau et la prise pré/post-fader. */
           const tgt = x[3] ? Number(x[3].targetTrack) : -1;
           const busIdx = x[3] ? Number(x[3].bus) || 0 : (i % busCount);
+          /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 3) — cible et bus
+             transmis par ID STABLE quand ils existent : le moteur refuse une
+             référence inconnue au lieu de la replier silencieusement sur un
+             autre bus ou une autre piste. */
+          const tid = x[3] ? String(x[3].targetId || '') : '';
+          const bid = x[3] ? String(x[3].busId || '') : '';
+          const patch = { db: db, preFader: pre, enabled: pct > 0 };
+          if (tid) patch.targetId = tid; else patch.targetTrack = tgt >= 0 ? tgt : -1;
+          if (bid) patch.busId = bid;
           if (i < existing.length)
-            nativeSend('setSend', { index: ti, sendIndex: i, db: db, preFader: pre, enabled: pct > 0, targetTrack: tgt >= 0 ? tgt : -1 });
+            nativeSend('setSend', Object.assign({ index: ti, sendIndex: i }, patch));
           else
-            nativeSend('addSend', { index: ti, bus: busIdx, db: db, preFader: pre, enabled: pct > 0, targetTrack: tgt >= 0 ? tgt : -1 });
+            nativeSend('addSend', Object.assign({ index: ti }, patch, bid ? {} : { bus: busIdx }));
         };
         const commitStrip = () => {
           const ti = chIndex();
@@ -1519,9 +1538,20 @@
             } else if (k === 'output') {
               items.push({ label: 'Sortie principale', run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: '', outputTrackId: '' },
                 'Destination de « ' + t.name + ' » : sortie principale (via son bus).', 'Réglages de canal') });
-              (deviceState().buses || []).forEach((bb, bi) => items.push({ label: 'Bus ' + String(bb.name || String.fromCharCode(65 + bi)),
-                run: () => nativeCheckedSay('setTrackRouting', { index: ti, outputDevice: String(bb.name || ''), outputTrackId: '' },
-                  'Destination de « ' + t.name + ' » : bus « ' + (bb.name || '') + ' ».', 'Réglages de canal') }));
+              /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 3) — la
+                 destination bus est demandée par ID STABLE (« busId ») et non
+                 plus par NOM : deux bus homonymes ou un bus renommé ne
+                 déconnectent plus la piste, et un bus supprimé est refusé par
+                 le moteur au lieu d'être résolu sur un autre. */
+              (deviceState().buses || []).forEach((bb, bi) => {
+                const bid = String(bb.id || '');
+                const label = 'Bus ' + String(bb.name || String.fromCharCode(65 + bi));
+                items.push({ label: label, run: () => nativeCheckedSay('setTrackRouting',
+                  bid ? { index: ti, busId: bid, outputTrackId: '' }
+                      : { index: ti, outputDevice: String(bb.name || ''), outputTrackId: '' },
+                  'Destination de « ' + t.name + ' » : bus « ' + (bb.name || '') + ' »' +
+                    (bid ? ' (par ID stable)' : '') + '.', 'Réglages de canal') });
+              });
               (deviceState().tracks || []).forEach((tt2, gi) => {
                 /* Destination Groupe/FX par ID STABLE (§F/§N) : le nom n'est
                    plus l'identité de routage ; un renommage ou un décalage
@@ -3391,10 +3421,14 @@
        est modifiable (setBusRouting) et renommable (setBus), les sorties MIDI
        réellement ouvertes (setMidiOutputDevice) et les chemins d'écoute du
        Control Room avec les niveaux vraiment appliqués au mix (setControlRoom).
-       Ce qui n'a aucun code dans le moteur — FX externes, presets de
-       configuration, compensation de délai externe, renommage des ports
-       physiques, ajout/suppression de bus — est annoncé comme non implémenté
-       au lieu d'être simulé. */
+       CORRECTIONS COMPLÉMENTAIRES POINT 1 — l'ajout et la suppression de bus
+       sont RÉELS (commandes addBus/removeBus du modèle : identifiant stable
+       unique, réaffectation des pistes et départs publiée dans
+       structureIssues), et les bus sont visés par identifiant stable plutôt
+       que par nom ou par indice. Ce qui n'a aucun code dans le moteur — FX
+       externes, presets de configuration, compensation de délai externe,
+       renommage des ports physiques — reste annoncé comme non implémenté au
+       lieu d'être simulé. */
     const CTX = 'Connexions VST';
     const st = { tab: 'sorties', allPorts: false, sel: 0 };
     const NAMES = { entrees: 'Entrées', sorties: 'Sorties', groupfx: 'Group/FX', extfx: 'FX externes',
@@ -3458,11 +3492,15 @@
             '<td>' + (b.mute ? 'muet' : (b.solo ? 'solo' : 'actif')) + '</td>' +
             '<td><button class="w-btn" data-croute="' + i + '" style="height:14px;padding:0 5px">' +
               esc(String(b.outputDevice || 'Sortie principale')) + ' · ' + esc(pair(Number(b.outputChannel || 0))) +
-              '</button></td></tr>').join('')
+              '</button>' + (L.length > 1
+                ? ' <button class="w-btn" data-cdelbus="' + i + '" style="height:14px;padding:0 5px" ' +
+                  'title="Supprimer ce bus (identifiant ' + esc(String(b.id || '—')) + ')">&#10005;</button>'
+                : '') + '</td></tr>').join('')
             : '<tr><td colspan="5">Aucun bus dans le projet.</td></tr>') +
           '</tbody></table>' +
-          '<div class="conn-note">Les ' + L.length + ' bus sont fixes (aucun ajout/suppression dans le moteur) ; leur ' +
-          'routage de sortie et leur nom sont réellement modifiables.</div>';
+          '<div class="conn-note">Les ' + L.length + ' bus du projet ont chacun un identifiant stable : leur nom, ' +
+          'leur routage de sortie et leur volume/pan/mute sont réellement modifiables, et un bus peut être créé ou ' +
+          'supprimé (les pistes et départs qui le visaient sont réaffectés par le moteur, réparation publiée).</div>';
       }
       if (k === 'extfx')
         return '<table class="conn-table"><thead><tr><th>Fonction</th><th>État réel</th></tr></thead><tbody>' +
@@ -3580,6 +3618,21 @@
           }));
           $$('[data-cbus]', body).forEach((tr) => tr.addEventListener('click', () => { st.sel = +tr.dataset.cbus; }));
           /* Réaffectation RÉELLE de la sortie d'un bus (paire suivante du pilote). */
+          /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 3) — suppression
+             RÉELLE d'un bus : le modèle retire le bus, réaffecte les pistes et
+             les départs qui le visaient et publie la réparation dans
+             structureIssues. L'interface n'annonce rien tant que le moteur n'a
+             pas confirmé. */
+          $$('[data-cdelbus]', body).forEach((b) => b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const bus = buses()[+b.dataset.cdelbus];
+            if (!bus) return;
+            const bid = String(bus.id || '');
+            if (!bid) { A.showToast('Suppression refusée : ce bus n’a pas d’identifiant stable dans l’état publié.', CTX); return; }
+            nativeCheckedSay('removeBus', { busId: bid },
+              'Bus « ' + String(bus.name || bid) + ' » supprimé — pistes et départs réaffectés par le moteur', CTX)
+              .then((r) => { if (r.ok) redraw(); });
+          }));
           $$('[data-croute]', body).forEach((b) => b.addEventListener('click', (e) => {
             e.stopPropagation();
             const i = +b.dataset.croute;
@@ -3591,8 +3644,12 @@
               return;
             }
             const nextCh = (Number(bus.outputChannel || 0) + 2) > maxPair ? 0 : (Number(bus.outputChannel || 0) + 2);
-            nativeCheckedSay('setBusRouting', { index: i, outputChannel: nextCh, outputDevice: devName() },
-              'Routage du bus', CTX).then((r) => { if (r.ok) redraw(); });
+            /* CORRECTIONS POINT 1 — bus visé par identité stable quand elle est
+               publiée (l'indice n'est plus l'identité de routage). */
+            const bid = String(bus.id || '');
+            nativeCheckedSay('setBusRouting',
+              Object.assign(bid ? { busId: bid } : { index: i }, { outputChannel: nextCh, outputDevice: devName() }),
+              'Routage du bus « ' + String(bus.name || '') + ' »', CTX).then((r) => { if (r.ok) redraw(); });
           }));
           /* Ouverture RÉELLE d'une sortie MIDI (octets écrits par le moteur). */
           $$('[data-cmidi]', body).forEach((b) => b.addEventListener('click', (e) => {
@@ -3641,8 +3698,13 @@
             const bus = buses()[st.sel];
             if (!bus) { A.showToast('Aucun bus sélectionné dans l’onglet Group/FX.', CTX); return; }
             const nom = String(bus.name || ('Bus ' + (st.sel + 1))) + ' (renommé)';
-            nativeCheckedSay('setBus', { index: st.sel, field: 'name', value: nom }, 'Bus renommé', CTX)
-              .then((r) => { if (r.ok) redraw(); });
+            /* CORRECTIONS POINT 1 — renommage ciblé par ID STABLE (le nom n'est
+               plus l'identité du bus) ; un doublon est refusé par le modèle avec
+               son erreur réelle, affichée telle quelle. */
+            const bid = String(bus.id || '');
+            nativeCheckedSay('setBus',
+              Object.assign(bid ? { busId: bid } : { index: st.sel }, { field: 'name', value: nom }),
+              'Bus renommé en « ' + nom + ' »', CTX).then((r) => { if (r.ok) redraw(); });
             return;
           }
           if (k === 'check') {
@@ -3650,16 +3712,46 @@
                existant et chaque bus une paire de sorties existante. */
             const L = buses();
             const tracks = s().tracks || [];
-            const badTrack = tracks.filter((t) => Number(t.bus || 0) >= L.length).length;
+            /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2, 3 et 5) — le
+               contrôle porte sur les RÉFÉRENCES RÉELLES (identité stable), pas
+               seulement sur les indices : piste vers bus inexistant, départ
+               vers bus ou cible inexistante, appartenance de dossier invalide,
+               auto-routage, identifiant dupliqué. Les réparations publiées par
+               le noyau sont rappelées, jamais masquées. */
+            const ids = {};
+            let dupIds = 0, badParent = 0, selfOut = 0;
+            tracks.forEach((t) => { const id = String(t.id || ''); if (id) { if (ids[id]) dupIds++; ids[id] = 1; } });
+            const busIds = {};
+            L.forEach((b) => { const id = String(b.id || ''); if (id) busIds[id] = 1; });
+            const badTrack = tracks.filter((t) => {
+              const bid = String(t.busId || '');
+              return bid ? !busIds[bid] : Number(t.bus || 0) >= L.length;
+            }).length;
+            const badSend = tracks.reduce((n, t) => n + (Array.isArray(t.sends) ? t.sends.filter((sd) => {
+              const bid = String(sd.busId || '');
+              if (bid && !busIds[bid]) return true;
+              const tid = String(sd.targetId || '');
+              return tid && !ids[tid];
+            }).length : 0), 0);
+            tracks.forEach((t) => {
+              if (t.parent && !ids[String(t.parent)]) badParent++;
+              if (t.outputTrackId && String(t.outputTrackId) === String(t.id || '')) selfOut++;
+            });
             const maxPair = Math.max(0, actOut() - 2);
             const badBus = L.filter((b) => Number(b.outputChannel || 0) > maxPair).length;
-            if (!badTrack && !badBus)
-              A.showToast('Routage vérifié sur l’état réel du moteur : ' + tracks.length + ' piste(s) vers ' +
-                L.length + ' bus, ' + L.length + ' bus vers des sorties existantes (' + actOut() +
-                ' canaux actifs). Aucun conflit.', CTX);
+            const structure = Array.isArray(s().structureIssues) ? s().structureIssues : [];
+            const conflicts = badTrack + badSend + badParent + selfOut + badBus + dupIds;
+            if (!conflicts)
+              A.showToast('Structure vérifiée sur l’état réel du moteur : ' + tracks.length + ' piste(s) vers ' +
+                L.length + ' bus (identité stable), ' + L.length + ' bus vers des sorties existantes (' + actOut() +
+                ' canaux actifs), aucune référence inconnue, aucun doublon d’identifiant, aucune appartenance de ' +
+                'dossier invalide' + (structure.length ? '. Réparations publiées : ' + structure.join(' · ') : '') + '.', CTX);
             else
-              A.showToast('Routage incohérent détecté : ' + badTrack + ' piste(s) visent un bus inexistant, ' +
-                badBus + ' bus visent une sortie hors des ' + actOut() + ' canaux actifs.', CTX);
+              A.showToast('Structure incohérente détectée : ' + badTrack + ' piste(s) visent un bus inexistant, ' +
+                badSend + ' départ(s) visent un bus ou une cible inexistante, ' + badParent +
+                ' appartenance(s) de dossier invalide(s), ' + selfOut + ' auto-routage(s), ' + dupIds +
+                ' identifiant(s) dupliqué(s), ' + badBus + ' bus visent une sortie hors des ' + actOut() +
+                ' canaux actifs.', CTX);
             return;
           }
           if (k === 'applysynch') {
@@ -3668,10 +3760,18 @@
               ' Synchronisation ASIO externe : non implémentée.', CTX);
             return;
           }
-          A.showToast(k === 'add'
-            ? 'Ajouter un bus : non implémenté — le moteur comporte ' + buses().length + ' bus fixes (volume, pan, ' +
-              'mute, routage et nom réels).'
-            : 'Bus externe (FX ou instrument) : non implémenté — aucun envoi/retour matériel dans le moteur.', CTX);
+          /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 3) — la création
+             d'un bus est RÉELLE : le modèle lui attribue un identifiant stable
+             unique (jamais son indice), le moteur crée la tête de bus et son
+             graphe, et l'état publié est rafraîchi. Seuls les bus externes
+             (envoi/retour matériel) restent non implémentés. */
+          if (k === 'add') {
+            nativeCheckedSay('addBus', { name: 'Bus ' + String.fromCharCode(65 + (buses().length % 26)) },
+              'Bus créé dans le projet (identifiant stable ; volume, pan, mute et routage réels)', CTX)
+              .then((r) => { if (r.ok) redraw(); });
+            return;
+          }
+          A.showToast('Bus externe (FX ou instrument) : non implémenté — aucun envoi/retour matériel dans le moteur.', CTX);
         }));
         redraw();
         let guard = 0;

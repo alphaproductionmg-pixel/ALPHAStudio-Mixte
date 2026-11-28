@@ -148,9 +148,18 @@
     out.pan = clamp(t.pan, -1, 1, 0);
     out.mute = !!t.mute; out.solo = !!t.solo; out.arm = !!t.arm;
     out.instrument = !!t.instrument;
-    /* POINT 1 — clamp DYNAMIQUE : le projet peut déclarer plus de 4 bus. */
+    /* POINT 1 — clamp DYNAMIQUE : le projet peut déclarer plus de 4 bus.
+       CORRECTIONS COMPLÉMENTAIRES POINT 1 — l'identité stable du bus (busId)
+       est conservée à l'aller-retour : c'est elle qui fait foi côté modèle,
+       l'indice n'est qu'un cache (un bus supprimé/réordonné ne déplace plus
+       une piste vers un autre bus en silence). */
     const busCount = Math.max(1, ((lastSnapshot && lastSnapshot.buses) || []).length);
     out.bus = Math.round(clamp(t.bus, 0, busCount - 1, 0));
+    /* Le champ n'est ajouté QUE si le projet publie une identité de bus : un
+       ancien projet sans busId reste strictement inchangé et replaceState
+       conserve alors l'identité réelle déjà présente dans le modèle (un champ
+       vide envoyé l'aurait écrasée). */
+    if (String(t.busId || '')) out.busId = String(t.busId);
     out.sendDb = clamp(t.sendDb, -60, 12, 0);
     out.fx = clone(t.fx || {});
     out.midiNotes = clone(t.midiNotes || []);
@@ -171,17 +180,25 @@
     out.parent = String(t.parent || '');
     out.midiChannel = Math.round(clamp(t.midiChannel, 1, 16, 1));
     out.inputChannel = Math.round(clamp(t.inputChannel, 0, 64, 0));
-    out.sends = (Array.isArray(t.sends) ? t.sends : []).map((sd) => ({
-      bus: Math.round(clamp(sd && sd.bus, 0, Math.max(0, busCount - 1), 0)),
-      db: clamp(sd && sd.db, -60, 12, -60),
-      preFader: !!(sd && sd.preFader),
-      enabled: sd ? sd.enabled !== false : true,
-      targetTrack: Math.round(num(sd && sd.targetTrack, -1)),
-      /* POINT 1 (finalisation) — cible du départ par ID STABLE : conservée
-         à l'aller-retour ; le moteur la résout en indice à chaque
-         reconstruction (suppressions/duplications sans corruption). */
-      targetId: String((sd && sd.targetId) || '')
-    }));
+    out.sends = (Array.isArray(t.sends) ? t.sends : []).map((sd) => {
+      const os = {
+        bus: Math.round(clamp(sd && sd.bus, 0, Math.max(0, busCount - 1), 0)),
+        db: clamp(sd && sd.db, -60, 12, -60),
+        preFader: !!(sd && sd.preFader),
+        enabled: sd ? sd.enabled !== false : true,
+        targetTrack: Math.round(num(sd && sd.targetTrack, -1)),
+        /* POINT 1 (finalisation) — cible du départ par ID STABLE : conservée
+           à l'aller-retour ; le moteur la résout en indice à chaque
+           reconstruction (suppressions/duplications sans corruption). */
+        targetId: String((sd && sd.targetId) || '')
+      };
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — bus de destination par ID STABLE,
+         conservé lui aussi à l'aller-retour (l'indice seul glissait vers un
+         autre bus après suppression/réordonnancement). Ajouté uniquement s'il
+         existe : aucun champ vide inventé dans un ancien projet. */
+      if (String((sd && sd.busId) || '')) os.busId = String(sd.busId);
+      return os;
+    });
     return out;
   }
   /* C1 — le projet renvoyé au moteur est un PASS-THROUGH du snapshot :
@@ -202,7 +219,12 @@
     'safeArea', 'playing', 'recording',
     /* POINT 1 (finalisation) — mesures natives publiées pour l'affichage et
        la vérification (§J/§K/§E/§N) : elles ne font pas partie du projet. */
-    'routingIssues', 'recordingLanes', 'midiDispatchSent', 'midiDispatchDropped'
+    'routingIssues', 'recordingLanes', 'midiDispatchSent', 'midiDispatchDropped',
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — réparations structurelles
+       réellement effectuées par le noyau (cycle de dossiers coupé, référence
+       de bus disparue réaffectée, identifiant dupliqué régénéré…). Elles sont
+       publiées pour l'affichage, pas renvoyées dans le projet. */
+    'structureIssues'
   ];
   function normaliseProject(snapshot) {
     snapshot = snapshot || {};
@@ -324,6 +346,11 @@
     setMaster: 1, setControlRoom: 1, setPreferences: 1, setProjectInfo: 1,
     setMidiNotes: 1, setInsertBypass: 1, setInsertState: 1, resetMeters: 1,
     addTrack: 1, removeTrack: 1, duplicateTrack: 1, setChannelType: 1,
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — nouvelles commandes réelles du
+       modèle : déplacement validé d'une piste (position + dossier) et
+       création/suppression de bus à identité stable. Elles passent par le
+       même chemin vérifié : aucun succès affiché sans confirmation du moteur. */
+    moveTrack: 1, addBus: 1, removeBus: 1,
     setTrackRouting: 1, setTrackLayout: 1, setBusRouting: 1, setTrackColour: 1,
     addClip: 1, removeClip: 1, moveClip: 1, splitClip: 1, duplicateClip: 1,
     setClipStart: 1, setClipLength: 1, pasteClips: 1, stretchClip: 1,
@@ -425,6 +452,16 @@
   A.nativeBusRouting = function (idx, patch) {
     return send('setBusRouting', Object.assign({ index: idx }, patch || {}));
   };
+  /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 5) — déplacement RÉEL
+     d'une piste validé par le moteur (position et/ou dossier). Un cycle de
+     dossiers, un dossier inexistant ou une voie de timeline dans un dossier
+     sont refusés par le noyau : l'erreur remonte à l'interface et rien n'est
+     affiché comme accompli. */
+  A.nativeMoveTrack = function (idx, patch) {
+    return sendChecked('moveTrack', Object.assign({ index: idx }, patch || {}));
+  };
+  A.nativeAddBus = function (patch) { return sendChecked('addBus', patch || {}); };
+  A.nativeRemoveBus = function (patch) { return sendChecked('removeBus', patch || {}); };
 
   function applyDisplayMetrics(snapshot) {
     const root = document.documentElement;
@@ -484,9 +521,17 @@
         A.state.signatures = clone(sigs);
       }
       lastProjectSignature = JSON.stringify(normaliseProject(snapshot));
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 5) — la signature d'état
+         ignorait le type de canal, l'appartenance à un dossier, la destination
+         de routage et les départs : un changement de hiérarchie ou de type
+         confirmé par le moteur ne déclenchait AUCUN rafraîchissement de
+         l'affichage (l'interface restait sur l'ancienne structure). */
       const signature = JSON.stringify(snapshot.tracks.map(t => ({
         name: t.name, volumeDb: t.volumeDb, pan: t.pan, mute: t.mute,
         solo: t.solo, arm: t.arm, colour: t.colour,
+        channelType: t.channelType, kind: t.kind, parent: t.parent,
+        outputTrackId: t.outputTrackId, bus: t.bus, busId: t.busId,
+        sends: (t.sends || []).map(sd => [sd.targetId, sd.busId, sd.bus, sd.db, sd.preFader, sd.enabled]),
         clips: (t.clips || []).map(c => [c.id, c.name, c.media, c.startBars, c.lengthBars || c.lenBars, c.offsetBars])
       })));
       /* POINT 1 — identité RÉELLE des canaux du projet : le type exact du
@@ -496,20 +541,46 @@
          l'id d'index fabriqué. */
       const NATIVE_KINDS = ['audio', 'instrument', 'midi', 'group', 'fx', 'marker', 'folder',
         'video', 'tempo', 'arrange', 'ruler', 'automation'];
-      const nativeTracks = snapshot.tracks.map((t, i) => ({
-        id: String(t.id || ('native_' + i)),
-        kind: NATIVE_KINDS.indexOf(t.kind) >= 0 ? t.kind : (NATIVE_KINDS.indexOf(t.channelType) >= 0 ? t.channelType : (t.instrument ? 'instrument' : 'audio')),
-        channelType: NATIVE_KINDS.indexOf(t.kind) >= 0 ? t.kind : (t.channelType || 'audio'),
-        num: String(i + 1).padStart(2, '0'),
-        name: t.name || ('Audio ' + (i + 1)), h: 64,
-        color: t.colour || '#4f7fa8', partColor: t.colour || '#8fb6d6',
-        db: Number(t.volumeDb || 0), pan: Number(t.pan || 0),
-        mute: !!t.mute, solo: !!t.solo, rec: !!t.arm,
-        mon: !!t.mono, phase: !!t.phaseInvert, out: String(t.outputDevice || ''),
-        outTrackId: String(t.outputTrackId || ''), parentId: String(t.parent || ''),
-        midich: Number(t.midiChannel || 1), inch: Number(t.inputChannel || 0),
-        sends: Array.isArray(t.sends) ? clone(t.sends) : [], vol: 70
-      }));
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 5) — la hiérarchie de
+         dossiers du projet RÉEL est appliquée à l'affichage. Avant, seule la
+         copie locale « parentId » était conservée et la propriété « parent »
+         (celle que lit visibleTracks) restait vide : les dossiers du projet
+         n'étaient jamais visibles à l'écran, et les pistes d'un dossier replié
+         restaient affichées. L'état ouvert/replié est conservé par identifiant
+         entre deux rafraîchissements. */
+      const openByFolder = {};
+      (A.TRACKS || []).forEach((t) => { if (t && t.id && typeof t.open === 'boolean') openByFolder[t.id] = t.open; });
+      const nativeTracks = snapshot.tracks.map((t, i) => {
+        const kind = NATIVE_KINDS.indexOf(t.kind) >= 0 ? t.kind
+          : (NATIVE_KINDS.indexOf(t.channelType) >= 0 ? t.channelType : (t.instrument ? 'instrument' : 'audio'));
+        const parentId = String(t.parent || '');
+        return {
+          id: String(t.id || ('native_' + i)),
+          kind: kind,
+          channelType: NATIVE_KINDS.indexOf(t.kind) >= 0 ? t.kind : (t.channelType || 'audio'),
+          num: String(i + 1).padStart(2, '0'),
+          name: t.name || ('Audio ' + (i + 1)),
+          h: kind === 'folder' ? 26 : (kind === 'marker' || kind === 'tempo' || kind === 'ruler' || kind === 'arrange' ? 26 : 64),
+          color: t.colour || '#4f7fa8', partColor: t.colour || '#8fb6d6',
+          db: Number(t.volumeDb || 0), pan: Number(t.pan || 0),
+          mute: !!t.mute, solo: !!t.solo, rec: !!t.arm,
+          mon: !!t.mono, phase: !!t.phaseInvert, out: String(t.outputDevice || ''),
+          outTrackId: String(t.outputTrackId || ''), parentId: parentId,
+          /* propriété lue par visibleTracks()/renderTracks() : l'appartenance
+             réelle publiée par le moteur, jamais une copie locale inventée. */
+          parent: parentId,
+          busId: String(t.busId || ''), busIndex: Number(t.bus || 0),
+          midich: Number(t.midiChannel || 1), inch: Number(t.inputChannel || 0),
+          sends: Array.isArray(t.sends) ? clone(t.sends) : [], vol: 70,
+          open: kind === 'folder' ? (openByFolder[String(t.id || ('native_' + i))] !== false) : undefined
+        };
+      });
+      // enfants de chaque dossier, dans l'ordre réel du projet (puces affichées
+      // sur un dossier replié)
+      nativeTracks.forEach((row) => {
+        if (row.kind === 'folder')
+          row.kids = nativeTracks.filter((o) => o.parent === row.id).map((o) => o.id);
+      });
       const nativeParts = [];
       snapshot.tracks.forEach((t, ti) => (t.clips || []).forEach((clip, ci) => {
         nativeParts.push({
@@ -592,12 +663,20 @@
          indisponibles, boucles) sont affichés, jamais masqués. Le message
          apparaît une fois par changement de liste. */
       const issues = Array.isArray(snapshot.routingIssues) ? snapshot.routingIssues : [];
-      const issuesSignature = JSON.stringify(issues);
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 5) — les réparations
+         structurelles du noyau (cycle de dossiers coupé au chargement, bus
+         disparu réaffecté, identifiant dupliqué régénéré, départ orphelin
+         retiré) sont présentées à l'utilisateur avec les problèmes de routage :
+         aucune réparation ne reste silencieuse. */
+      const structureIssues = Array.isArray(snapshot.structureIssues) ? snapshot.structureIssues : [];
+      const allIssues = issues.concat(structureIssues.filter((n) => issues.indexOf(n) < 0));
+      const issuesSignature = JSON.stringify(allIssues);
       if (issuesSignature !== lastRoutingIssuesSignature) {
         lastRoutingIssuesSignature = issuesSignature;
-        if (issues.length && A.showToast)
-          A.showToast('Routage signalé par le moteur : ' + issues.join(' · '), 'Graphe audio');
+        if (allIssues.length && A.showToast)
+          A.showToast('Architecture signalée par le moteur : ' + allIssues.join(' · '), 'Graphe audio');
         A.state.routingIssues = issues;
+        A.state.structureIssues = structureIssues;
       }
       /* §J : voies d'enregistrement indépendantes réellement actives. */
       A.state.recordingLanes = Array.isArray(snapshot.recordingLanes) ? clone(snapshot.recordingLanes) : [];

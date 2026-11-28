@@ -1,5 +1,15 @@
 # POINT 1 INTÉGRAL (A–T) — Rapport final
 
+> **Mise à jour du 28 novembre 2026** : les **corrections complémentaires du
+> POINT 1** (hiérarchie de dossiers, intégrité des identifiants et des
+> références, routage structurel, les 12 types, cohérence moteur ↔ pont ↔
+> interface) sont terminées et décrites en **section 7**. Les sections 1 à 6
+> ci-dessous décrivent l'état du POINT 1 intégral au commit `5a425f0` et
+> restent valables ; les compteurs de tests qu'elles citent (11 groupes C++,
+> T1–T11, 71 tests JS, livrable 1 224 696 octets) sont ceux de cette étape et
+> sont portés respectivement à **12 groupes**, **T1–T12**, **79 tests JS** et
+> **1 244 798 octets** par la section 7.
+
 **Date** : 28 novembre 2026 · **Branche** : `arena/42ddc677-alphastudio-mixte`
 **Commits** : `f3f6bb2` (modèle) · `94fbfc2` (moteur) · `5a425f0` (UI/pont natif + finalisation moteur) — sur `012c712` (docs POINT 1 initial), après `6f57fd9`/`8599cc0` (0.5.1).
 
@@ -99,10 +109,214 @@ Rien de ce qui suit n'est simulé ; chaque point est suivi dans
 
 | ID | Objet | État |
 |---|---|---|
-| **W-1 / W-3** | Audio matériel : ASIO carte réelle, latence, écoute Control Room, **rendu sonore de l'architecture POINT 1 sur carte audio** et périphériques MIDI physiques | harnais mesuré vert en sandbox ; aucun matériel — test utilisateur Windows requis |
+| **W-1 / W-3** | Audio matériel : ASIO carte réelle, latence, écoute Control Room, **rendu sonore de l'architecture POINT 1 sur carte audio** et périphériques MIDI physiques | harnais mesuré vert en sandbox (**T1–T12**, section 7) ; aucun matériel — test utilisateur Windows requis |
 | **C3** | Chargement `.alpha` avec médias et plugins VST3 réels | code + tests unitaires verts ; NON validé sans test réel |
 | **W-2** | Installateur sur machine utilisateur | artefact CI ; installation réelle à faire |
 | **V-1** | Vidéo | verrouillée jusqu'au test Windows confirmé |
 | **N-2** | Audit visuel intégral des 59 fenêtres dans un vrai Chromium | jamais effectué |
 | **D9 (§H)** | Compensation de latence des inserts VST3 | **jamais implémentée** (décision produit ; nécessite VST3 réels pour mesurer) |
 | ✅ vérifié | CI Windows (MSVC) des commits POINT 1 intégral : runs 46132972073 (J1 regression) et 46132972085 (Windows JUCE/WebView2 build) — **succès** (TEST_REPORT §3.4) | fermé |
+
+---
+
+## 7. CORRECTIONS COMPLÉMENTAIRES DU POINT 1 (volets 1–8)
+
+Périmètre : **architecture des pistes et des canaux** — hiérarchie de
+dossiers, intégrité des identifiants et des références sur tout le cycle de
+vie, routage structurel, les 12 types, cohérence modèle ↔ moteur ↔ pont ↔
+interface, docs et tests. **Hors MIDI.** Méthode : inspection du code,
+correction réelle de chaque défaut constaté, protection par validation,
+puis tests réellement exécutés (jamais de simulation, jamais de test
+existant assoupli).
+
+### 7.1 Défauts réels constatés, causes exactes et état final
+
+| # | Défaut constaté dans le code | Cause exacte | État |
+|---|---|---|---|
+| a | **Cycles de dossiers possibles** : une piste pouvait devenir son propre dossier, un dossier pouvait être rangé dans l'un de ses descendants (A→B→A et A→B→C→A) ; `moveTrack` n'existait pas et `setTrackRouting` écrivait `parent` sans aucune vérification | `parent` affecté directement, sans validation préalable ni détection de cycle ; parcours de la chaîne des parents inexistant | **Corrigé + testé** (12.1, 12.2, 12.3, T12) |
+| b | **Ancien projet cyclique réparé en silence, ou non réparé** : le chargement d'un document contenant déjà un cycle pouvait boucler, et les notes de réparation n'atteignaient jamais l'interface | `stateFromJson` normalise (donc répare et note) puis `resetTo` **vide** `structureNotes` et re-normalise un état déjà propre : les notes étaient perdues | **Corrigé + testé** (12.2, p1cx3) |
+| c | **`addTrack` acceptait n'importe quel type** et n'importe quel parent : un type inconnu créait une piste fantôme rendue comme audio ; une voie de timeline pouvait être rangée dans un dossier | absence de `isValidChannelType` et de `canParent` à la création | **Corrigé + testé** (12.6, T12) |
+| d | **`setChannelType` ne gérait pas les conséquences structurelles** : convertir un dossier en piste laissait ses enfants orphelins (invisible à l'écran), convertir une voie en type non-sommant laissait des pistes routées vers elle | conversion appliquée au seul champ `channelType` | **Corrigé + testé** (12.6) |
+| e | **Instantanés (snapshots) appariés par indice** : après suppression ou rechargement, un instantané rappelait l'état d'**une autre piste** ; identité de canal absente des instantanés | appariement positionnel, aucun `id` enregistré | **Corrigé + testé** (12.8) |
+| f | **`replaceState` (commit d'interface partiel) écrasait la structure** : `parent`, `outputTrackId` et le bus n'étaient pas fusionnés par présence de clé, donc un commit de fader pouvait vider l'appartenance et la destination | fusion par présence de clé implémentée pour les autres sections seulement | **Corrigé + testé** (12.9, p1cx4) |
+| g | **Bus référencés par INDICE** entre moteur et modèle : supprimer ou réordonner un bus déplaçait **silencieusement** les pistes et les départs vers un autre bus ; aucune commande ne créait ni supprimait de bus, donc la suppression d'un bus référencé était impossible à garantir ; le format `.alpha` ne persistait **aucun bus** | `BusState` sans identifiant ; `TrackState.bus`/`SendState.bus` comme seules références ; `createBus` sans id unique ; XML `.alpha` sans élément BUS | **Corrigé des deux côtés + testé** (12.5, 12.11, T12 : sauvegarde `.alpha` → divergence volontaire → rechargement → bus, hiérarchie et routage restaurés, graphe recâblé) |
+| h | **Interface non câblée sur la structure réelle** : le pont publiait `parentId` mais jamais `parent`/`kids`/`open` (donc les dossiers du projet n'étaient **jamais visibles** et un dossier « replié » ne masquait rien) ; la signature d'état ignorait type/appartenance/destination/départs (un changement structurel confirmé par le moteur ne rafraîchissait **aucun** affichage) ; `structureIssues` n'était pas exposé ; les menus de bus routaient **par nom** ; duplication et suppression de piste restaient de simples modifications locales annoncées comme accomplies ; une piste dont le dossier avait disparu devenait **définitivement invisible** | `applyState` ne propageait pas la hiérarchie ; `visibleTracks` exigeait un dossier existant ET ouvert ; `ENGINE_CHECKED_COMMANDS` sans `moveTrack`/`addBus`/`removeBus` ; `windows.js` visait les bus par nom ou par indice | **Corrigé + testé** (p1cx1→p1cx8, 8 tests) |
+
+### 7.2 Corrections par couche
+
+**Modèle — `Engines/ALPHA-Studio/Source/AlphaProjectCore.h`**
+
+- **Validation AVANT modification** : `canParent(index, folderId, err)` —
+  dossier existant et réellement de type `folder`, jamais la piste
+  elle-même, jamais un descendant (cycles direct **et** indirect), jamais
+  une voie de timeline. Appelée par `setTrackRouting`, `moveTrack` et
+  `addTrack`. Un refus renvoie son erreur explicite et ne modifie **rien**
+  (ni état, ni historique).
+- **Parcours borné** : `parentChainCycles` et `isDescendantOf` sont bornés
+  par le nombre de pistes — aucune boucle infinie possible, même sur une
+  hiérarchie déjà corrompue.
+- **Réparation au chargement** : `repairParentHierarchy` coupe **un seul
+  lien** par boucle (préservation maximale de la profondeur), ne supprime ni
+  ne déplace aucune piste, et publie chaque réparation dans
+  `structureNotes` → `apiState.structureIssues`. `load()` conserve les notes
+  produites par `stateFromJson` (défaut b).
+- **Identité stable des bus** : `BusState.id` (`makeBusId`, unique),
+  `TrackState.busId`, `SendState.busId` ; toute affectation passe par
+  `assignTrackBus`/`assignSendBus` (indice **et** identité mis à jour
+  ensemble) ; `busIndexById` ; migration des anciens projets (bus sans `id`,
+  départs sans `busId`).
+- **Nouvelles commandes réelles** : `moveTrack` (position **et** dossier,
+  sous-arbre déplacé niveau par niveau — un dossier reste au-dessus de ses
+  enfants —, sélection suivie par identifiant), `addBus` (nom unique non
+  vide, type `group`/`fx` obligatoire, plafond 64), `removeBus` (au moins un
+  bus conservé ; **toutes** les références — pistes, départs de pistes et
+  départs de bus — réaffectées au bus restant, réparation signalée).
+- **Validations étendues** : `setBus` accepte `id`/`busId` (renommage à nom
+  unique non vide), `setBusRouting` accepte `id`/`busId` et refuse un type
+  invalide, `setTrackRouting` accepte `busId` (inconnu → refus explicite),
+  `addSend`/`setSend` acceptent `busId` et `targetId`.
+- **Suppressions propres** : `removeTrack` réaffecte les enfants d'un dossier
+  supprimé au dossier du dessus et nettoie destinations et départs ;
+  `dropReferencesTo` **conserve** les départs (niveau, pré/post-fader,
+  activation, bus) en vidant uniquement `targetId`/`targetTrack`, et vide
+  `outputTrackId` (retombée sur le bus) : aucune configuration utilisateur
+  n'est détruite.
+- **Identifiants de piste** : présents et uniques après chargement
+  (doublons régénérés, premier porteur conservé).
+- **Instantanés à identité complète** (id, type, dossier, destination, bus,
+  mono, phase) rappelés **par ID stable**.
+- **`replaceState`** : `parent`, `outputTrackId` et `busId` fusionnés par
+  présence de clé ; `resetTo` vide `structureNotes` (notes du chargement
+  courant uniquement).
+
+**Moteur — `Engines/ALPHA-Studio/Source/Engine.h`**
+
+- `Track.busId` et `Bus.busId` ; `createBus` attribue un identifiant unique ;
+  `findBusIndexById` ; résolutions stables (`resolveTrackOutput`,
+  `resolveSendTarget`) — l'indice n'est plus l'identité de routage.
+- `applyCoreState` suit le nombre de bus du modèle et recopie les
+  identifiants ; `syncCoreFromEngine` **restitue les bus au modèle** (ils
+  n'étaient pas remontés).
+- **Persistance `.alpha` réelle des bus** : éléments `BUS` et `SEND`,
+  attribut `busId` sur les pistes et les départs.
+
+**Pont natif — `UI/AlphaStudio/native-bridge.js`**
+
+- `applyState` publie la hiérarchie réelle : `parent` (propriété lue par
+  `visibleTracks`/`renderTracks`), `parentId`, `kids` (enfants dans l'ordre
+  réel du projet), `open` (état ouvert/replié **conservé par identifiant**
+  entre deux publications), `busId`/`busIndex`, hauteurs de ligne par type.
+- La **signature d'état** inclut désormais `channelType`, `kind`, `parent`,
+  `outputTrackId`, `bus`, `busId` et les départs (`targetId`, `busId`,
+  niveau, pré/post-fader, activation) : un changement structurel confirmé
+  par le moteur rafraîchit réellement l'affichage.
+- `structureIssues` publié sur `A.state` et affiché avec `routingIssues`
+  (aucune réparation silencieuse) ; ajouté à `NON_PROJECT_KEYS` — jamais
+  renvoyé dans le projet.
+- `normaliseTrack` conserve `busId` (piste et départs) **uniquement si le
+  projet en publie un** : aucun champ vide inventé, donc aucun écrasement de
+  l'identité réelle du modèle par un commit partiel.
+- Nouvelles commandes **vérifiées** : `nativeMoveTrack`, `nativeAddBus`,
+  `nativeRemoveBus` ; `moveTrack`, `addBus`, `removeBus` ajoutés à
+  `ENGINE_CHECKED_COMMANDS` (confirmation `commandResult` exigée).
+
+**Interface — `UI/AlphaStudio/src/app.js`**
+
+- `visibleTracks` : une appartenance **invalide** (dossier introuvable) est
+  traitée comme une appartenance absente — la piste reste visible au lieu de
+  disparaître définitivement.
+- Nouvelles actions câblées au moteur : `trackToFolder` (rangement dans un
+  dossier / sortie vers la racine, `setTrackRouting` vérifié, garde-fous
+  locaux hors ligne : auto-appartenance, dossier inexistant, cycle),
+  `moveTrackBy`/`moveTrackUp`/`moveTrackDown` (`moveTrack` vérifié,
+  sous-arbre inclus).
+- Menus de piste et de dossier : « Ranger dans un dossier » (liste réelle des
+  dossiers du projet, dossier courant coché, « Sortir du dossier (racine) »),
+  « Monter/Descendre la piste », idem pour un dossier.
+- `dupTrack` et `delTrack` passent par `duplicateTrack`/`removeTrack`
+  **vérifiés** quand le moteur est en ligne : plus de piste dupliquée ou
+  supprimée uniquement dans l'affichage, plus d'identifiant inventé
+  localement, et le nettoyage des références est fait par le modèle.
+
+**Fenêtres — `UI/AlphaStudio/src/windows.js`**
+
+- Réglages de canal : destination « Bus » demandée par **identité stable**
+  (`busId`) au lieu du nom ; départs auxiliaires transmis avec `targetId` et
+  `busId` ; libellé d'un départ résolu par identité (un indice périmé ne
+  ment plus sur la destination).
+- Connexions VST : bus visés par identité stable (`setBus`, `setBusRouting`),
+  **création réelle** d'un bus (« Ajouter un bus » n'est plus annoncé non
+  implémenté), **suppression réelle** par ligne (✕) avec réaffectation
+  publiée par le moteur ; note « les bus sont fixes » supprimée.
+- « Vérifier le routage » étendu en **contrôle de structure** : pistes vers
+  bus inexistant, départs vers bus ou cible inexistante, appartenances de
+  dossier invalides, auto-routages, identifiants dupliqués, bus hors des
+  sorties actives ; les réparations publiées par le noyau sont rappelées.
+
+### 7.3 Protections ajoutées (règles désormais invariantes)
+
+1. Aucune appartenance de dossier n'est écrite sans `canParent` ; un refus ne
+   modifie ni l'état ni l'historique.
+2. Toute chaîne de parents est parcourue avec un garde-fou borné par le
+   nombre de pistes : aucune boucle infinie, même sur un document corrompu.
+3. Toute affectation de bus passe par `assignTrackBus`/`assignSendBus`
+   (indice + identité ensemble) ; un `busId` inconnu est **refusé**, jamais
+   replié sur un autre bus.
+4. Toute référence (destination, cible de départ, dossier) est par
+   **identifiant stable** ; les indices sont des caches recalculés par
+   `remapTrackReferences`.
+5. Toute réparation structurelle est **publiée** (`structureIssues`) et
+   affichée ; aucune n'est silencieuse.
+6. Aucune commande structurelle de l'interface n'annonce de succès sans
+   `commandResult.ok === true` du moteur.
+7. Un projet sans identité de bus ne reçoit **aucun champ vide inventé** par
+   le pont (sinon un commit partiel écraserait l'identité réelle).
+
+### 7.4 Tests exécutés et résultats (volet 7)
+
+| Vérification | Commande | Résultat |
+|---|---|---|
+| Modèle C++ — **12 groupes** (dont 12.1→12.11) | `g++ -std=c++17 -Wall -Wextra -O1 -o /tmp/alpha-core-tests tests/alpha-core.test.cpp && /tmp/alpha-core-tests` | **12 groupes PASS**, RC=0 |
+| Moteur comportemental — **T1→T12** | recette §3 → `/tmp/alpha-engine-test/behaviour` | **`T12 … : PASS`** puis **`BEHAVIOUR_OK`**, RC=0 |
+| Tests JS — **79** (10 fichiers, dont `point1-complementary-ui.test.js`, 8 nouveaux) | `node --test tests/*.test.js` | **79/79 PASS** |
+| Suite complète — 5 étapes | `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` | **5/5 vertes**, RC=0 |
+| Syntaxe JUCE 8 `-Werror` | `bash tests/juce-syntax.sh` | OK (g++, **pas** MSVC) |
+| Livrable | `python3 UI/AlphaStudio/build.py` | **1 244 798 octets** |
+
+Exigences de test du mandat, toutes couvertes par des tests réellement
+exécutés : A→B→A ; A→B→C→A ; déplacement dans un descendant ; suppression
+d'un dossier parent multi-niveaux ; conversion dossier→piste ; chargement
+d'un ancien projet avec cycle ; opérations refusées sans corruption ;
+créations multiples et duplications (pistes et groupes) ; renommage et
+déplacement ; suppression d'une piste multi-référencée et d'un bus
+référencé ; sauvegarde/rechargement ; détection de références inexistantes
+ou dupliquées ; les 12 types vérifiés individuellement ; save/reload du
+routage exact ; intégration moteur ↔ interface.
+
+**Aucun test existant n'a été supprimé, contourné ni assoupli.** Le test JS
+`j2s` a révélé un défaut réel du pont (champ `busId` vide inventé sur chaque
+départ) : le **code** a été corrigé, puis la suite relancée verte.
+
+### 7.5 Limites restantes (inchangées, honnêtes)
+
+W-1 / W-3 (audio matériel et périphériques MIDI physiques), C3
+(chargement `.alpha` avec médias et VST3 réels), W-2 (installateur sur
+machine utilisateur), V-1 (vidéo verrouillée), N-2 (audit visuel des 59
+fenêtres dans un vrai navigateur), N-3/N-4, D9 (compensation de latence des
+inserts, jamais implémentée). S'y ajoute : les câblages d'interface sont
+vérifiés avec le pont natif réel dans le faux navigateur de test et par
+analyse de source, **pas** dans WebView2 réel.
+
+### 7.6 Fichiers modifiés, commits et CI
+
+Fichiers : `Engines/ALPHA-Studio/Source/AlphaProjectCore.h`,
+`Engines/ALPHA-Studio/Source/Engine.h`, `UI/AlphaStudio/native-bridge.js`,
+`UI/AlphaStudio/src/app.js`, `UI/AlphaStudio/src/windows.js`,
+`UI/AlphaStudio/alpha-studio.html` (livrable régénéré),
+`tests/alpha-core.test.cpp`, `tests/engine-behaviour.test.cpp`,
+`tests/point1-complementary-ui.test.js` (nouveau), `tests/run.sh`,
+`POINT1-INTEGRAL.md`, `FEATURE_STATUS.md`, `ISSUE_TRACKER.md`,
+`TEST_REPORT.md`, `CHANGELOG.md`.
+
+Commits : `dfda979` (modèle + moteur + tests C++) puis le commit
+UI/pont/docs de la présente étape. Runs CI : voir `TEST_REPORT.md` §3.6.

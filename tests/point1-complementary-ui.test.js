@@ -1,0 +1,362 @@
+'use strict';
+/* CORRECTIONS COMPLÉMENTAIRES DU POINT 1 (volet 5) — cohérence
+   moteur ↔ pont ↔ interface pour l'architecture des pistes et des canaux.
+
+   Vérifications RÉELLES exécutées ici (pont natif lancé dans un faux
+   navigateur, source de l'interface analysée) :
+     • la hiérarchie de dossiers publiée par le moteur est appliquée à
+       l'affichage (parent / kids / open) et l'état replié survit au
+       rafraîchissement suivant ;
+     • les réparations structurelles du noyau (structureIssues) sont exposées
+       à l'interface et ne sont JAMAIS renvoyées dans le projet ;
+     • l'identité stable des bus (busId) survit à l'aller-retour UI ↔ moteur,
+       et aucun champ vide n'est inventé pour un ancien projet sans identité ;
+     • les nouvelles commandes (moveTrack, addBus, removeBus) passent par
+       l'envoi VÉRIFIÉ : un échec du moteur n'est jamais présenté comme un
+       succès ;
+     • l'interface câble réellement les dossiers, le déplacement, la
+       duplication et la suppression au moteur (plus de modification locale
+       annoncée comme accomplie). */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHarness } = require('./support/harness.js');
+
+const ROOT = path.resolve(__dirname, '..');
+const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+const APP = read('UI/AlphaStudio/src/app.js');
+const WIN = read('UI/AlphaStudio/src/windows.js');
+const BRIDGE = read('UI/AlphaStudio/native-bridge.js');
+const HTML = read('UI/AlphaStudio/alpha-studio.html');
+
+function fx() {
+  return {
+    eqEnabled: false,
+    eq: [
+      { freq: 100, gainDb: 0, q: 0.707, enabled: true, lowShelf: true, highShelf: false },
+      { freq: 500, gainDb: 0, q: 0.707, enabled: true, lowShelf: false, highShelf: false },
+      { freq: 2400, gainDb: 0, q: 0.707, enabled: true, lowShelf: false, highShelf: false },
+      { freq: 8000, gainDb: 0, q: 0.707, enabled: true, lowShelf: false, highShelf: true }
+    ],
+    dynamics: { thresholdDb: -18, ratio: 3, attackMs: 5, releaseMs: 80, makeupDb: 0, enabled: false }
+  };
+}
+
+function baseTrack(i, over) {
+  return Object.assign({
+    id: 'native_' + i,
+    name: 'Piste ' + i,
+    colour: '#4f7fa8',
+    volumeDb: -6, pan: 0, mute: false, solo: false, arm: false, instrument: false,
+    bus: 0, sendDb: 0, fx: fx(), clips: [], midiNotes: [], automation: [],
+    channelType: 'audio', mono: false, phaseInvert: false, outputDevice: '',
+    midiChannel: 1, inputChannel: 0, sends: [], inserts: [], quickControls: [],
+    height: 64, visible: true, frozen: false, locked: false,
+    transposeSemitones: 0, delaySamples: 0, outputChannel: 0
+  }, over || {});
+}
+
+/* Projet publié par le moteur : un dossier réel avec deux enfants, un Groupe
+   et un FX, et quatre bus à identité stable. */
+function makeSnapshot(over) {
+  const snap = {
+    schema: 2, format: 'ALPHAPROJ', name: 'Test architecture POINT 1',
+    createdUtc: '', modifiedUtc: '', bpm: 120, masterDb: 0,
+    looping: false, metronome: false, loopStartBars: 1, loopEndBars: 9,
+    punchEnabled: false, punchInBars: 1, punchInEnabled: false, punchOutBars: 9, punchOutEnabled: false,
+    precountBars: 1, latencyMs: 0,
+    tracks: [
+      baseTrack(0, { id: 'native_20', name: ' couplets', kind: 'folder', channelType: 'folder' }),
+      baseTrack(1, { id: 'native_21', name: 'VOIX LEAD', parent: 'native_20', busId: 'bus-b', bus: 1 }),
+      baseTrack(2, { id: 'native_22', name: 'GUITARE', parent: 'native_20', busId: 'bus-b', bus: 1,
+        outputTrackId: 'native_23', outputDevice: 'Sous-mix Voix',
+        sends: [{ bus: 2, busId: 'bus-c', db: -6, preFader: true, enabled: true, targetTrack: 3, targetId: 'native_24' }] }),
+      baseTrack(3, { id: 'native_23', name: 'Sous-mix Voix', kind: 'group', channelType: 'group', busId: 'bus-a', bus: 0 }),
+      baseTrack(4, { id: 'native_24', name: 'FX Réverb', kind: 'fx', channelType: 'fx', busId: 'bus-d', bus: 3 })
+    ],
+    buses: [
+      { id: 'bus-a', index: 0, name: 'Bus A', volumeDb: 0, pan: 0, mute: false, solo: false, mono: false, channelType: 'group', outputDevice: 'Sortie principale', outputChannel: 0, sends: [], inserts: [] },
+      { id: 'bus-b', index: 1, name: 'Bus B', volumeDb: 0, pan: 0, mute: false, solo: false, mono: false, channelType: 'group', outputDevice: 'Sortie principale', outputChannel: 0, sends: [], inserts: [] },
+      { id: 'bus-c', index: 2, name: 'Bus C', volumeDb: 0, pan: 0, mute: false, solo: false, mono: false, channelType: 'group', outputDevice: 'Sortie principale', outputChannel: 0, sends: [], inserts: [] },
+      { id: 'bus-d', index: 3, name: 'Bus D', volumeDb: 0, pan: 0, mute: false, solo: false, mono: false, channelType: 'fx', outputDevice: 'Sortie principale', outputChannel: 0, sends: [], inserts: [] }
+    ],
+    markers: [], media: [], templates: [], preferences: {}, controlRoom: {},
+    positionBars: 1, playing: false, recording: false,
+    sampleRate: 48000, device: 'Carte simulée', status: 'Moteur POINT 1 prêt',
+    projectPath: '', autosavePath: '', projectLengthBars: 84,
+    history: [], historyCount: 0, historyIndex: 0, canUndo: false, canRedo: false, dirty: false,
+    routingIssues: [], structureIssues: [],
+    videoEnabled: false, videoPolicy: 'after_final_confirmed_test'
+  };
+  return Object.assign(snap, over || {});
+}
+
+async function ready(over) {
+  const h = createHarness({ nativeBridge: true });
+  h.runTimers(0);
+  assert.equal(h.native.calls[0].name, 'getState');
+  const snapshot = makeSnapshot(over);
+  h.native.completeNative(snapshot);
+  for (let k = 0; k < 6; k++) await h.flush();
+  return { h, snapshot };
+}
+
+const rows = (h) => h.A.TRACKS.slice(4);
+const rowById = (h, id) => rows(h).filter((t) => t.id === id)[0];
+
+/* ------------------------------------------------------------------ 1 */
+test('p1cx1 — dossiers du moteur appliqués à l’affichage (parent / kids / open)', async () => {
+  const { h } = await ready();
+  const r = rows(h);
+  assert.equal(r.length, 5);
+  const folder = rowById(h, 'native_20');
+  assert.ok(folder, 'le dossier publié par le moteur doit apparaître dans la liste');
+  assert.equal(folder.kind, 'folder');
+  assert.equal(folder.channelType, 'folder');
+  assert.equal(folder.open, true, 'un dossier publié est ouvert par défaut');
+  // Les enfants sont listés dans l'ordre réel du projet (puces d'un dossier replié).
+  assert.equal(JSON.stringify(folder.kids), JSON.stringify(['native_21', 'native_22']));
+  // L'appartenance réelle est publiée sur les DEUX propriétés lues par l'UI.
+  ['native_21', 'native_22'].forEach((id) => {
+    const t = rowById(h, id);
+    assert.equal(t.parent, 'native_20', 'parent (lu par visibleTracks/renderTracks)');
+    assert.equal(t.parentId, 'native_20', 'parentId (copie publiée)');
+    assert.equal(t.open, undefined, 'une piste n’a pas d’état ouvert/replié');
+  });
+  // Le type des canaux n'est pas dégradé par le câblage des dossiers.
+  assert.equal(rowById(h, 'native_23').kind, 'group');
+  assert.equal(rowById(h, 'native_24').kind, 'fx');
+});
+
+/* ------------------------------------------------------------------ 2 */
+test('p1cx2 — état ouvert/replié d’un dossier conservé entre deux publications', async () => {
+  const { h } = await ready();
+  // L'utilisateur replie le dossier dans l'interface.
+  rowById(h, 'native_20').open = false;
+  // Le moteur republie l'état (un réglage a changé : la signature diffère).
+  const next = makeSnapshot();
+  next.tracks[1].volumeDb = -3.5;
+  h.window.ALPHA_NATIVE.requestState();
+  h.native.completeNative(next);
+  for (let k = 0; k < 6; k++) await h.flush();
+  assert.equal(rowById(h, 'native_20').open, false, 'le dossier reste replié après rafraîchissement');
+  assert.equal(JSON.stringify(rowById(h, 'native_20').kids), JSON.stringify(['native_21', 'native_22']));
+  // Puis il le rouvre : l'état suit, sans être réinventé à chaque publication.
+  rowById(h, 'native_20').open = true;
+  const next2 = makeSnapshot();
+  next2.tracks[1].volumeDb = -9;
+  h.window.ALPHA_NATIVE.requestState();
+  h.native.completeNative(next2);
+  for (let k = 0; k < 6; k++) await h.flush();
+  assert.equal(rowById(h, 'native_20').open, true);
+});
+
+/* ------------------------------------------------------------------ 3 */
+test('p1cx3 — réparations structurelles exposées à l’UI, jamais renvoyées dans le projet', async () => {
+  const note1 = 'Hiérarchie réparée : « GUITARE » a perdu son appartenance à « VOIX LEAD » (cycle de dossiers).';
+  const note2 = 'Bus bus-x disparu : « VOIX LEAD » réaffectée au bus « Bus A ».';
+  const { h } = await ready({ structureIssues: [note1, note2], routingIssues: ['Connexion refusée : sortie 7-8 indisponible'] });
+  assert.equal(JSON.stringify(h.A.state.structureIssues), JSON.stringify([note1, note2]),
+    'les réparations du noyau doivent être publiées à l’interface');
+  assert.equal(JSON.stringify(h.A.state.routingIssues),
+    JSON.stringify(['Connexion refusée : sortie 7-8 indisponible']));
+  // Un commit d'interface renvoie le projet SANS les notes (elles ne sont pas
+  // des données de projet) et SANS écraser la hiérarchie réelle.
+  rows(h)[1].db = -4.2;                       // édition réelle d'un fader
+  h.document.dispatchEvent({ type: 'change', target: { closest: () => null } });
+  h.runTimers(60);
+  const reps = h.native.calls.filter((c) => c.name === 'replaceState');
+  assert.ok(reps.length >= 1, 'un commit d’interface doit partir');
+  const st = reps[reps.length - 1].data.state;
+  assert.equal('structureIssues' in st, false, 'structureIssues n’appartient pas au projet');
+  assert.equal('routingIssues' in st, false, 'routingIssues n’appartient pas au projet');
+  assert.equal(st.tracks[1].parent, 'native_20', 'l’appartenance réelle est restituée au moteur');
+  assert.equal(st.tracks[2].parent, 'native_20');
+  assert.equal(st.tracks[0].channelType, 'folder');
+  assert.equal(st.tracks[1].volumeDb, -4.2, 'l’édition de l’interface est bien transmise');
+});
+
+/* ------------------------------------------------------------------ 4 */
+test('p1cx4 — identité stable des bus conservée à l’aller-retour (et jamais inventée)', async () => {
+  const { h } = await ready();
+  rows(h)[2].db = -7.5;                       // édition réelle → commit d'interface
+  h.document.dispatchEvent({ type: 'change', target: { closest: () => null } });
+  h.runTimers(60);
+  const reps = h.native.calls.filter((c) => c.name === 'replaceState');
+  assert.ok(reps.length >= 1);
+  const st = reps[reps.length - 1].data.state;
+  // Pistes : l'identité du bus fait foi, l'indice n'est qu'un cache.
+  assert.equal(st.tracks[1].busId, 'bus-b');
+  assert.equal(st.tracks[1].bus, 1);
+  assert.equal(st.tracks[3].busId, 'bus-a');
+  assert.equal(st.tracks[4].busId, 'bus-d');
+  // Départs auxiliaires : cible ET bus par identité stable.
+  assert.equal(st.tracks[2].sends[0].busId, 'bus-c');
+  assert.equal(st.tracks[2].sends[0].targetId, 'native_24');
+  assert.equal(st.tracks[2].outputTrackId, 'native_23');
+  // Les bus du projet conservent leur identifiant (pass-through). Comparaison
+  // par JSON : les objets viennent du contexte vm (prototypes d'un autre realm).
+  assert.equal(JSON.stringify(st.buses.map((b) => b.id)),
+    JSON.stringify(['bus-a', 'bus-b', 'bus-c', 'bus-d']));
+
+  // Ancien projet SANS identité de bus : aucun champ vide n'est inventé (sinon
+  // replaceState écraserait l'identité réelle déjà présente dans le modèle).
+  const h2 = createHarness({ nativeBridge: true });
+  h2.runTimers(0);
+  const old = makeSnapshot();
+  old.tracks.forEach((t) => { delete t.busId; (t.sends || []).forEach((sd) => { delete sd.busId; }); });
+  old.buses.forEach((b) => { delete b.id; });
+  h2.native.completeNative(old);
+  for (let k = 0; k < 6; k++) await h2.flush();
+  h2.A.TRACKS.slice(4)[1].db = -2.5;          // édition réelle → commit d'interface
+  h2.document.dispatchEvent({ type: 'change', target: { closest: () => null } });
+  h2.runTimers(60);
+  const reps2 = h2.native.calls.filter((c) => c.name === 'replaceState');
+  assert.ok(reps2.length >= 1);
+  const st2 = reps2[reps2.length - 1].data.state;
+  assert.equal('busId' in st2.tracks[1], false, 'aucun busId vide inventé sur une piste');
+  assert.equal('busId' in st2.tracks[2].sends[0], false, 'aucun busId vide inventé sur un départ');
+  assert.equal(st2.tracks[1].bus, 1, 'l’indice de bus reste transmis pour les anciens projets');
+});
+
+/* ------------------------------------------------------------------ 5 */
+test('p1cx5 — moveTrack / addBus / removeBus passent par l’envoi VÉRIFIÉ', async () => {
+  const { h } = await ready();
+  assert.equal(typeof h.A.nativeMoveTrack, 'function');
+  assert.equal(typeof h.A.nativeAddBus, 'function');
+  assert.equal(typeof h.A.nativeRemoveBus, 'function');
+  // Les trois commandes exigent une confirmation du moteur (commandResult) :
+  // aucune n'est en envoi simple.
+  assert.match(BRIDGE, /moveTrack: 1, addBus: 1, removeBus: 1,/);
+
+  const { snapshot } = { snapshot: makeSnapshot() };
+  const answer = (command, ok, error, detail) => {
+    const snap = clone(snapshot);
+    snap.commandResult = { seq: 7, command: command, ok: ok, error: error || '', detail: detail || '', status: '' };
+    return snap;
+  };
+
+  // 1. Déplacement REFUSÉ par le moteur (cycle de dossiers) : l'échec réel
+  //    remonte tel quel, rien n'est présenté comme accompli.
+  const moved = h.A.nativeMoveTrack(0, { toIndex: 3 });
+  assert.equal(h.native.calls[h.native.calls.length - 1].name, 'moveTrack');
+  assert.equal(h.native.calls[h.native.calls.length - 1].data.index, 0);
+  assert.equal(h.native.calls[h.native.calls.length - 1].data.toIndex, 3);
+  h.native.completeNative(answer('moveTrack', false, 'Appartenance refusée : « couplets » est un descendant de « VOIX LEAD » — le déplacement créerait un cycle de dossiers'));
+  const r1 = await moved;
+  await h.flush();
+  assert.equal(r1.ok, false);
+  assert.match(r1.error, /cycle de dossiers/);
+
+  // 2. Déplacement ACCEPTÉ : confirmation explicite du moteur.
+  const moved2 = h.A.nativeMoveTrack(1, { toIndex: 0 });
+  h.native.completeNative(answer('moveTrack', true, '', 'Piste déplacée'));
+  const r1b = await moved2;
+  await h.flush();
+  assert.equal(r1b.ok, true);
+  assert.equal(r1b.detail, 'Piste déplacée');
+
+  // 3. Création d'un bus : commande vérifiée, identité stable publiée ensuite.
+  const added = h.A.nativeAddBus({ name: 'Bus E' });
+  assert.equal(h.native.calls[h.native.calls.length - 1].name, 'addBus');
+  assert.equal(h.native.calls[h.native.calls.length - 1].data.name, 'Bus E');
+  h.native.completeNative(answer('addBus', true, '', 'Bus créé'));
+  const r2 = await added;
+  await h.flush();
+  assert.equal(r2.ok, true);
+
+  // 4. Suppression d'un bus par identité stable.
+  const removed = h.A.nativeRemoveBus({ busId: 'bus-d' });
+  assert.equal(h.native.calls[h.native.calls.length - 1].name, 'removeBus');
+  assert.equal(h.native.calls[h.native.calls.length - 1].data.busId, 'bus-d');
+  h.native.completeNative(answer('removeBus', true, '', '1 référence(s) réaffectée(s)'));
+  const r3 = await removed;
+  await h.flush();
+  assert.equal(r3.ok, true);
+
+  // 5. Suppression refusée (bus introuvable) : l'erreur du moteur est rendue.
+  const removed2 = h.A.nativeRemoveBus({ busId: 'bus-inexistant' });
+  h.native.completeNative(answer('removeBus', false, 'Suppression refusée : bus introuvable (id bus-inexistant)'));
+  const r4 = await removed2;
+  await h.flush();
+  assert.equal(r4.ok, false);
+  assert.match(r4.error, /bus introuvable/);
+});
+
+/* ------------------------------------------------------------------ 6 */
+test('p1cx6 — interface : dossiers, déplacement, duplication et suppression câblés au moteur', () => {
+  // Hiérarchie de dossiers opérable depuis l'interface (menus de piste).
+  assert.match(APP, /trackToFolder: \(arg\) =>/, 'action de rangement dans un dossier absente');
+  assert.match(APP, /nativeCheckedSay\('setTrackRouting', \{ index: idxNat, parent: folder \}/,
+    'le rangement d’une piste doit passer par la commande vérifiée du moteur');
+  assert.match(APP, /Ranger dans un dossier/, 'le menu de piste doit proposer le rangement dans un dossier');
+  assert.match(APP, /Ouvrir \/ fermer le dossier/, 'le menu de dossier doit conserver l’ouverture/fermeture');
+
+  // Déplacement RÉEL d'une piste (position) par la commande validée du modèle.
+  assert.match(APP, /moveTrackBy: \(id, delta\) =>/, 'action de déplacement absente');
+  assert.match(APP, /nativeCheckedSay\('moveTrack', \{ index: from, toIndex: to \}/,
+    'le déplacement doit passer par moveTrack (position + sous-arbre)');
+  assert.match(APP, /moveTrackUp: \(id\) => ACTIONS\.moveTrackBy\(id, -1\)/);
+  assert.match(APP, /moveTrackDown: \(id\) => ACTIONS\.moveTrackBy\(id, 1\)/);
+  assert.match(APP, /Monter la piste/);
+  assert.match(APP, /Descendre la piste/);
+
+  // Duplication et suppression ne sont plus de simples modifications locales
+  // annoncées comme accomplies : elles passent par le moteur quand il est en ligne.
+  assert.match(APP, /dupTrack: \(id\) => \{[\s\S]{0,1400}?nativeCheckedSay\('duplicateTrack', \{ index: idxNat \}/,
+    'la duplication doit être confirmée par le moteur');
+  assert.match(APP, /delTrack: \(id\) => \{[\s\S]{0,1400}?nativeCheckedSay\('removeTrack', \{ index: idxNat \}/,
+    'la suppression doit être confirmée par le moteur (nettoyage des références)');
+
+  // Une référence de dossier invalide ne masque plus définitivement une piste.
+  const vis = APP.match(/function visibleTracks\(\)[\s\S]{0,1200}?\n {2}\}/);
+  assert.ok(vis, 'visibleTracks introuvable');
+  assert.match(vis[0], /const folder = trackById\(t\.parent\);/);
+  assert.match(vis[0], /return !folder \|\| folder\.open !== false;/);
+  assert.ok(!/!t\.parent \|\| \(trackById\(t\.parent\) && trackById\(t\.parent\)\.open\)/.test(APP),
+    'l’ancien filtre (piste masquée si le dossier est introuvable) doit avoir disparu');
+});
+
+/* ------------------------------------------------------------------ 7 */
+test('p1cx7 — fenêtres : bus visés par identité stable, création et suppression réelles', () => {
+  // Destination d'un canal vers un bus : par ID stable, plus par nom.
+  assert.match(WIN, /bid \? \{ index: ti, busId: bid, outputTrackId: '' \}/,
+    'le menu de destination doit viser le bus par identifiant stable');
+  assert.ok(!/setTrackRouting', \{ index: ti, outputDevice: String\(bb\.name/.test(WIN),
+    'l’ancien routage de bus par NOM doit avoir disparu');
+  // Réglage, renommage et routage d'un bus par identité stable.
+  assert.match(WIN, /nativeCheckedSay\('setBus',\n\s*Object\.assign\(bid \? \{ busId: bid \} : \{ index: st\.sel \}/);
+  assert.match(WIN, /Object\.assign\(bid \? \{ busId: bid \} : \{ index: i \}, \{ outputChannel: nextCh/);
+  // Création et suppression RÉELLES (annoncées « non implémentées » avant).
+  assert.match(WIN, /nativeCheckedSay\('addBus', \{ name: 'Bus ' \+ String\.fromCharCode/);
+  assert.match(WIN, /nativeCheckedSay\('removeBus', \{ busId: bid \}/);
+  assert.ok(!/Ajouter un bus : non implémenté/.test(WIN),
+    'l’ajout de bus est réel : l’annonce « non implémenté » doit avoir disparu');
+  assert.ok(!/bus sont fixes \(aucun ajout\/suppression dans le moteur\)/.test(WIN),
+    'la note « bus fixes » doit avoir disparu');
+  // Départs auxiliaires : cible et bus transmis par identité stable.
+  assert.match(WIN, /if \(tid\) patch\.targetId = tid; else patch\.targetTrack = tgt >= 0 \? tgt : -1;/);
+  assert.match(WIN, /if \(bid\) patch\.busId = bid;/);
+  // Contrôle de structure : références réelles vérifiées, réparations rappelées.
+  assert.match(WIN, /structure incohérente détectée/i);
+  assert.match(WIN, /structureIssues/);
+});
+
+/* ------------------------------------------------------------------ 8 */
+test('p1cx8 — pont : hiérarchie et identité publiées, bundle à jour', () => {
+  // Le pont publie la hiérarchie réelle (pas seulement une copie locale).
+  assert.match(BRIDGE, /parent: parentId,/, 'le pont doit publier « parent » (lu par visibleTracks)');
+  assert.match(BRIDGE, /row\.kids = nativeTracks\.filter\(\(o\) => o\.parent === row\.id\)\.map\(\(o\) => o\.id\);/);
+  assert.match(BRIDGE, /openByFolder/, 'l’état ouvert/replié doit être conservé par identifiant');
+  assert.match(BRIDGE, /'structureIssues'/, 'structureIssues doit être exclu des données de projet renvoyées');
+  assert.match(BRIDGE, /A\.state\.structureIssues = structureIssues;/);
+  assert.match(BRIDGE, /channelType: t\.channelType, kind: t\.kind, parent: t\.parent,/,
+    'la signature d’état doit inclure type, appartenance et routage (sinon aucun rafraîchissement)');
+  // Le livrable regroupé n'est pas périmé : il contient les nouveaux câblages.
+  ['trackToFolder', 'nativeMoveTrack', 'nativeAddBus', 'nativeRemoveBus',
+    'structureIssues', 'openByFolder', 'data-cdelbus'].forEach((k) =>
+    assert.ok(HTML.includes(k), 'bundle alpha-studio.html périmé : « ' + k + ' » absent (lancer build.py)'));
+});

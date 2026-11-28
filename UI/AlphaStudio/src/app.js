@@ -508,7 +508,19 @@
 
   /* --------------------------------------------------------------- RENDU */
   function visibleTracks() {
-    return TRACKS.filter((t) => !t.hidden && (!t.parent || (trackById(t.parent) && trackById(t.parent).open)));
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 5) — défaut réel :
+       une piste dont le dossier parent était introuvable (référence cassée
+       après suppression ou rechargement d'un ancien projet) disparaissait
+       définitivement de l'affichage, sans message et sans moyen de la
+       retrouver (« Tout afficher » ne la rendait pas non plus). Une
+       appartenance invalide est désormais traitée comme une appartenance
+       absente : la piste reste visible, le moteur répare la référence. */
+    return TRACKS.filter((t) => {
+      if (t.hidden) return false;
+      if (!t.parent) return true;
+      const folder = trackById(t.parent);
+      return !folder || folder.open !== false;
+    });
   }
 
   function renderTracks() {
@@ -2645,6 +2657,18 @@
     dupTrack: (id) => {
       const i = TRACKS.findIndex((t) => t.id === id);
       if (i < 0) return;
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volet 5) — la duplication d'une
+         piste passe par le moteur et n'est plus seulement locale : l'interface
+         n'affiche plus une piste dupliquée que le projet ne contient pas (et
+         l'identifiant inventé localement n'entre plus dans le modèle). En cas
+         d'échec réel, le message du moteur est montré et rien n'est ajouté. */
+      const bn = window.ALPHA_NATIVE;
+      const idxNat = ACTIONS.nativeTrackIndexOf(id);
+      if (bn && bn.sendChecked && idxNat >= 0) {
+        nativeCheckedSay('duplicateTrack', { index: idxNat },
+          'Piste « ' + TRACKS[i].name + ' » dupliquée dans le projet (identifiant neuf, confirmé par le moteur).', 'Pistes');
+        return;
+      }
       const src = TRACKS[i];
       const copy = JSON.parse(JSON.stringify(src));
       copy.id = src.id + '_copy' + (Date.now() % 1000);
@@ -2660,6 +2684,18 @@
     delTrack: (id) => {
       const i = TRACKS.findIndex((t) => t.id === id);
       if (i < 0) return;
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 2 et 5) — la suppression
+         est confiée au moteur : c'est lui qui nettoie ou réaffecte TOUTES les
+         références (enfants d'un dossier supprimé remontés dans le dossier
+         parent, destinations de routage et départs retirés). L'interface
+         n'annonce la suppression qu'après confirmation. */
+      const bn = window.ALPHA_NATIVE;
+      const idxNat = ACTIONS.nativeTrackIndexOf(id);
+      if (bn && bn.sendChecked && idxNat >= 0) {
+        nativeCheckedSay('removeTrack', { index: idxNat },
+          'Piste « ' + TRACKS[i].name + ' » supprimée du projet — références nettoyées par le moteur.', 'Pistes');
+        return;
+      }
       const name = TRACKS[i].name;
       TRACKS.splice(i, 1);
       for (let k = PARTS.length - 1; k >= 0; k--) if (PARTS[k].track === id) PARTS.splice(k, 1);
@@ -2692,6 +2728,69 @@
       t.open = !t.open;
       renderTracks(); renderLanes();
     },
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 5) — rangement RÉEL
+       d'une piste dans un dossier. La commande native setTrackRouting est
+       vérifiée : cycle de dossiers, dossier inexistant, parent qui n'est pas
+       un dossier ou voie de timeline sont refusés par le noyau, le message
+       réel est montré et rien n'est annoncé comme accompli. */
+    trackToFolder: (arg) => {
+      const parts = String(arg).split('|');
+      const id = parts[0], folder = parts.slice(1).join('|');
+      const t = trackById(id);
+      if (!t) return;
+      const label = folder ? 'rangée dans le dossier « ' + ((trackById(folder) || {}).name || folder) + ' »'
+                           : 'sortie de son dossier (racine du projet)';
+      const bn = window.ALPHA_NATIVE;
+      const idxNat = ACTIONS.nativeTrackIndexOf(id);
+      if (bn && bn.sendChecked && idxNat >= 0) {
+        nativeCheckedSay('setTrackRouting', { index: idxNat, parent: folder },
+          'Piste « ' + t.name + ' » ' + label + ' — confirmé par le moteur.', 'Dossiers');
+        return;
+      }
+      if (folder) {
+        const f = trackById(folder);
+        if (!f || f.kind !== 'folder') { toast('Échec réel : dossier introuvable — rien n’a été modifié.', 'Dossiers'); return; }
+        if (folder === id) { toast('Échec réel : une piste ne peut pas être son propre dossier.', 'Dossiers'); return; }
+        const seen = [];
+        let cur = f;
+        while (cur && cur.parent) {
+          if (cur.parent === id || seen.indexOf(cur.parent) >= 0)
+          { toast('Échec réel : le déplacement créerait un cycle de dossiers — rien n’a été modifié.', 'Dossiers'); return; }
+          seen.push(cur.parent);
+          cur = trackById(cur.parent);
+        }
+      }
+      if (folder) t.parent = folder; else delete t.parent;
+      renderTracks(); renderLanes(); updateStatus();
+      toast('Piste « ' + t.name + ' » ' + label + ' (moteur natif hors ligne : affichage local).', 'Dossiers');
+    },
+    /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 5) — déplacement RÉEL
+       d'une piste : la commande native moveTrack repositionne la piste (et
+       tout son sous-arbre si c'est un dossier) ; les références étant stables,
+       routage, départs et appartenance des enfants sont conservés. */
+    moveTrackBy: (id, delta) => {
+      const t = trackById(id);
+      if (!t) return;
+      const bn = window.ALPHA_NATIVE;
+      const from = ACTIONS.nativeTrackIndexOf(id);
+      if (bn && bn.sendChecked && from >= 0) {
+        const st = (bn.getState && bn.getState()) || {};
+        const last = Math.max(0, ((st.tracks || []).length || from + 1) - 1);
+        const to = Math.min(last, Math.max(0, from + delta));
+        if (to === from) { toast('Position déjà atteinte : « ' + t.name + ' » est en ' + (delta < 0 ? 'tête' : 'fin') + ' de liste.', 'Pistes'); return; }
+        nativeCheckedSay('moveTrack', { index: from, toIndex: to },
+          'Piste « ' + t.name + ' » déplacée de la position ' + (from + 1) + ' vers ' + (to + 1) + ' — confirmé par le moteur.', 'Pistes');
+        return;
+      }
+      const i = TRACKS.findIndex((x) => x.id === id);
+      const j = i + delta;
+      if (i < 0 || j < 0 || j >= TRACKS.length) return;
+      TRACKS.splice(j, 0, TRACKS.splice(i, 1)[0]);
+      renderTracks(); renderLanes(); updateStatus();
+      toast('Piste « ' + t.name + ' » déplacée (moteur natif hors ligne : affichage local).', 'Pistes');
+    },
+    moveTrackUp: (id) => ACTIONS.moveTrackBy(id, -1),
+    moveTrackDown: (id) => ACTIONS.moveTrackBy(id, 1),
     addMarkerAtCursor: () => {
       const name = 'Marqueur ' + (MARKERS.length + 1);
       MARKERS.push([Math.round(state.pos), name]);
@@ -3880,6 +3979,19 @@
   function trackMenu(x, y, t) {
     ctxMenu(x, y, [
       { t: 'Renommer\u2026', act: 'renameTrack', a: t.id },
+      /* CORRECTIONS COMPLÉMENTAIRES POINT 1 (volets 1 et 5) — hiérarchie de
+         dossiers réellement opérable depuis l'interface : le moteur valide
+         chaque appartenance (cycle, dossier inexistant, voie de timeline) et
+         son refus est présenté tel quel. */
+      { t: 'Ranger dans un dossier', items: (() => {
+        const items = TRACKS.filter((f) => f && f.kind === 'folder' && f.id !== t.id)
+          .map((f) => ({ t: f.name + (t.parent === f.id ? '  ✓' : ''), act: 'trackToFolder', a: t.id + '|' + f.id }));
+        if (t.parent) items.push(SEP, { t: 'Sortir du dossier (racine)', act: 'trackToFolder', a: t.id + '|' });
+        if (!items.length) items.push({ t: 'Aucun dossier dans le projet', act: 'addTrack' });
+        return items;
+      }) },
+      { t: 'Monter la piste', act: 'moveTrackUp', a: t.id },
+      { t: 'Descendre la piste', act: 'moveTrackDown', a: t.id },
       { t: 'Couleur de piste', items: COLORS.map((c) => ({ t: c[0], act: 'trackColor', a: t.id + '|' + c[1] + '|' + c[2] })) },
       { t: 'Hauteur de piste', items: H() },
       { t: 'Zoom vertical', items: [{ t: 'Zoom +', act: 'zoomVert', a: 1 }, { t: 'Zoom −', act: 'zoomVert', a: -1 }] },
@@ -3963,6 +4075,19 @@
           { t: 'Ouvrir / fermer le dossier', act: 'toggleFolder', a: t.id },
           { t: 'Renommer\u2026', act: 'renameTrack', a: t.id },
           { t: 'Ajouter une piste dans le dossier', act: 'addTrack' },
+          /* CORRECTIONS COMPLÉMENTAIRES POINT 1 — le dossier est un canal du
+             projet à part entière : le ranger dans un autre dossier (ou en
+             racine) et le déplacer passent par les commandes validées du
+             moteur, qui refuse tout cycle de dossiers. */
+          { t: 'Ranger ce dossier dans', items: (() => {
+            const items = TRACKS.filter((f) => f && f.kind === 'folder' && f.id !== t.id)
+              .map((f) => ({ t: f.name + (t.parent === f.id ? '  ✓' : ''), act: 'trackToFolder', a: t.id + '|' + f.id }));
+            if (t.parent) items.push(SEP, { t: 'Sortir du dossier (racine)', act: 'trackToFolder', a: t.id + '|' });
+            if (!items.length) items.push({ t: 'Aucun autre dossier dans le projet', act: 'addTrack' });
+            return items;
+          }) },
+          { t: 'Monter le dossier', act: 'moveTrackUp', a: t.id },
+          { t: 'Descendre le dossier', act: 'moveTrackDown', a: t.id },
           SEP,
           { t: 'Tout afficher', act: 'showAllTracks' }
         ], t.name);

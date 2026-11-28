@@ -99,6 +99,129 @@ supprimer les défauts restants vérifiés dans le code, avec tests réels.
   utilisateur (W-2), vidéo (V-1, verrouillée), audit visuel Chromium (N-2).
   Voir `POINT1-INTEGRAL.md` (rapport final T).
 
+### POINT 1 — corrections complémentaires (architecture des pistes et canaux, hors MIDI), commit `dfda979` + UI/pont/docs
+
+Reprise complète du périmètre « architecture des pistes et des canaux » :
+huit défauts réels constatés dans le code, corrigés de bout en bout
+(modèle → moteur → pont → interface → livrable), protégés par validation et
+couverts par des tests réellement exécutés. Détail complet :
+`POINT1-INTEGRAL.md` §7.
+
+- **Modèle (`AlphaProjectCore.h`)** —
+  - **Hiérarchie de dossiers validée AVANT chaque modification**
+    (`canParent`) : dossier existant et réellement de type `folder`, jamais
+    la piste elle-même, jamais un descendant (cycles **direct A→B→A** et
+    **indirect A→B→C→A**), jamais une voie de timeline. Un refus renvoie son
+    erreur explicite et ne modifie **rien** (ni état, ni historique).
+    Parcours des parents **borné** par le nombre de pistes : aucune boucle
+    infinie possible, même sur un document déjà corrompu.
+  - **Réparation au chargement** (`repairParentHierarchy`) : un ancien projet
+    cyclique est réparé en coupant **un seul lien** par boucle (profondeur
+    maximale conservée, aucune piste supprimée ni déplacée) et chaque
+    réparation est **publiée** (`structureNotes` → `structureIssues`) ;
+    `load()` ne perd plus ces notes (elles étaient effacées par `resetTo`).
+  - **Identité stable des bus** : `BusState.id` (`makeBusId`, unique),
+    `TrackState.busId`, `SendState.busId`, affectation uniquement par
+    `assignTrackBus`/`assignSendBus` (indice **et** identité ensemble),
+    `busIndexById`, migration des anciens projets (bus sans `id`, départs
+    sans `busId`). Supprimer ou réordonner un bus ne déplace plus
+    silencieusement des pistes vers un autre bus.
+  - **Nouvelles commandes réelles** : `moveTrack` (position **et** dossier,
+    sous-arbre déplacé niveau par niveau — un dossier reste au-dessus de ses
+    enfants —, sélection suivie par identifiant), `addBus` (nom unique non
+    vide, type Groupe/FX obligatoire, plafond 64), `removeBus` (au moins un
+    bus conservé, **toutes** les références réaffectées et réparation
+    signalée). `setBus`, `setBusRouting`, `setTrackRouting`, `addSend` et
+    `setSend` acceptent l'identité stable (`id`/`busId`) et **refusent** un
+    identifiant inconnu.
+  - **Suppressions propres** : `removeTrack` réaffecte les enfants d'un
+    dossier supprimé au dossier du dessus et nettoie destinations et
+    départs ; `dropReferencesTo` **conserve** les départs (niveau,
+    pré/post-fader, activation, bus) en vidant seulement la cible, et vide
+    `outputTrackId` (retombée sur le bus) : aucune configuration utilisateur
+    n'est détruite. Identifiants de piste présents et uniques après
+    chargement (doublons régénérés).
+  - **Conversions de type structurelles** : dossier→piste remonte les
+    enfants, une voie de timeline perd toute appartenance, un canal non
+    Groupe/FX ne peut plus être destination ; `addTrack` refuse un type
+    inconnu (plus de piste fantôme).
+  - **Instantanés à identité complète** (id, type, dossier, destination,
+    bus, mono, phase) rappelés **par ID stable** ; `replaceState` fusionne
+    `parent`, `outputTrackId` et `busId` par présence de clé (un commit de
+    fader ne vide plus la structure).
+- **Moteur (`Engine.h`)** — `Track.busId` et `Bus.busId`, `createBus` à
+  identifiant unique, `findBusIndexById`, résolutions **stables**
+  (`resolveTrackOutput`, `resolveSendTarget`), `applyCoreState` recopie les
+  identités de bus, `syncCoreFromEngine` **restitue les bus au modèle**, et
+  le format `.alpha` persiste réellement les bus (éléments `BUS`/`SEND` +
+  attribut `busId`) : sauvegarde → rechargement restaure bus, hiérarchie et
+  routage.
+- **Pont natif (`native-bridge.js`)** — `applyState` publie la hiérarchie
+  réelle (`parent`, `parentId`, `kids` dans l'ordre du projet, `open`
+  conservé par identifiant, `busId`/`busIndex`, hauteurs par type) ; la
+  signature d'état inclut type, appartenance, destination, bus et départs
+  (un changement structurel confirmé rafraîchit **réellement** l'affichage) ;
+  `structureIssues` publié sur l'état UI, affiché avec `routingIssues` et
+  exclu des données de projet renvoyées ; `busId` conservé à l'aller-retour
+  **uniquement s'il existe** (aucun champ vide inventé) ; nouvelles commandes
+  vérifiées `nativeMoveTrack`/`nativeAddBus`/`nativeRemoveBus` et
+  `moveTrack`/`addBus`/`removeBus` ajoutés aux commandes à confirmation.
+- **Interface (`src/app.js`)** — une référence de dossier invalide ne masque
+  plus **définitivement** une piste (`visibleTracks`) ; nouvelles actions
+  câblées au moteur : `trackToFolder` (rangement / sortie vers la racine),
+  `moveTrackBy`/`moveTrackUp`/`moveTrackDown` (déplacement réel avec
+  sous-arbre) ; menus de piste et de dossier « Ranger dans un dossier »,
+  « Monter/Descendre » ; **duplication et suppression passent par le moteur**
+  (`duplicateTrack`/`removeTrack` vérifiés) au lieu de modifications locales
+  annoncées comme accomplies.
+- **Fenêtres (`src/windows.js`)** — bus visés par **identité stable**
+  (destination du canal, `setBus`, `setBusRouting`) au lieu du nom ou de
+  l'indice ; départs transmis avec `targetId`/`busId` et libellés résolus par
+  identité ; **création et suppression de bus réelles** dans « Connexions VST »
+  (les annonces « non implémenté » et « les bus sont fixes » ont disparu) ;
+  « Vérifier le routage » devient un **contrôle de structure** (bus
+  inexistant, départ orphelin, appartenance invalide, auto-routage,
+  identifiant dupliqué, sortie hors des canaux actifs) qui rappelle les
+  réparations publiées par le noyau.
+- **Livrable** régénéré : `alpha-studio.html` = **1 244 798 octets**.
+
+### Tests des corrections complémentaires (tous exécutés)
+
+- Modèle C++ : **12 groupes PASS** — nouveau groupe
+  `testPoint1ComplementaryArchitecture` (12.1 cycles de dossiers refusés sans
+  effet ; 12.2 ancien projet cyclique chargé et réparé ; 12.3 suppression
+  d'un dossier multi-niveaux ; 12.4 identifiants stables et uniques sur tout
+  le cycle de vie ; 12.5 suppressions multi-référencées, piste **et** bus ;
+  12.6 les **12 types** vérifiés individuellement ; 12.7 identifiants
+  dupliqués/absents et bus anciens ; 12.8 instantanés par ID stable ;
+  12.9 commit d'interface partiel ; 12.10 routage structurel ; 12.11
+  commandes telles que l'interface les émet).
+- Moteur comportemental : **`T12 architecture pistes/dossiers/bus (moteur
+  réel) : PASS`** puis **`BEHAVIOUR_OK`** (T1–T12) — création de 5 canaux,
+  appartenance vérifiée côté moteur **et** modèle, cycles refusés sans effet,
+  type inconnu refusé, routage A→Groupe puis déplacement réel **mesuré dans
+  le graphe**, bus créés/supprimés par identité stable avec recâblage mesuré,
+  persistance `.alpha` (sauvegarde → divergence volontaire → rechargement).
+- JS : **79 tests PASS** (10 fichiers) — nouveau
+  `tests/point1-complementary-ui.test.js` (8 tests : dossiers appliqués à
+  l'affichage, état replié conservé, `structureIssues` exposé et non
+  renvoyé, identité des bus à l'aller-retour et aucun champ vide inventé,
+  `moveTrack`/`addBus`/`removeBus` vérifiés, câblage des menus et actions,
+  bus par identité stable dans les fenêtres, livrable non périmé).
+- `JUCE_MODULES_DIR=/tmp/JUCE bash tests/run.sh` : **5/5 étapes vertes**
+  (le nouveau fichier de tests est intégré aux étapes 2 et 4).
+- Syntaxe JUCE 8 `-Werror` : OK (vérification g++, **pas** une compilation
+  MSVC — celle-ci est faite par la CI Windows).
+- **Aucun test existant supprimé, contourné ni assoupli.** Le test `j2s` a
+  révélé un défaut réel du pont (champ `busId` vide inventé sur chaque
+  départ, qui aurait écrasé l'identité réelle du modèle lors d'un commit
+  partiel) : le **code** a été corrigé puis la suite relancée verte.
+- **Non testé** : inchangé — carte audio matérielle et MIDI physique
+  (W-1/W-3), `.alpha` avec médias + VST3 réels (C3), installateur sur
+  machine utilisateur (W-2), vidéo (V-1), audit visuel dans un vrai
+  navigateur (N-2), et l'interface dans WebView2 réel avec le moteur natif en
+  ligne (N-5).
+
 ### Corrections
 
 - **Types de canaux différenciés dans le moteur** : `TrackSource` à modes de

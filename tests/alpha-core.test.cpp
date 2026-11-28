@@ -1994,6 +1994,118 @@ static void testPoint1ComplementaryArchitecture()
         std::cout << "  12.10 routage structurel (boucles, destinations, reload exact) : OK\n";
     }
 
+    // ------------------------------------------------------------------ 12.11
+    // Volet 5 — commandes telles que l'INTERFACE les émet : bus visé par
+    // identité stable (menus de canal et « Connexions VST »), création et
+    // suppression de bus, départ auxiliaire par identité, sortie de dossier.
+    {
+        ProjectCore core;
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Voix") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Piano") } })));
+        assert (core.command ("addTrack", commandPayload ({ { "name", JsonValue ("Dossier") }, { "channelType", JsonValue ("folder") } })));
+        assert (core.state.buses.size() >= 2);
+        const std::string bus0 = core.state.buses[0].id, bus1 = core.state.buses[1].id;
+        assert (! bus0.empty() && ! bus1.empty() && bus0 != bus1);
+
+        // création d'un bus depuis l'interface : identité stable unique, jamais l'indice
+        assert (core.command ("addBus", commandPayload ({ { "name", JsonValue ("Bus E") } })));
+        const std::string busC = core.state.buses.back().id;
+        assert (! busC.empty() && busC != bus0 && busC != bus1);
+        const size_t nbAvant = core.state.buses.size();
+        // nom déjà porté : refus explicite (deux bus homonymes = destinations indiscernables)
+        assert (! core.command ("addBus", commandPayload ({ { "name", JsonValue ("Bus E") } })));
+        assert (core.state.buses.size() == nbAvant && ! core.lastError.empty());
+        // type invalide : un bus est un Groupe ou un FX, rien d'autre
+        assert (! core.command ("addBus", commandPayload ({ { "name", JsonValue ("Bus F") }, { "channelType", JsonValue ("audio") } })));
+        assert (core.state.buses.size() == nbAvant && ! core.lastError.empty());
+
+        // destination d'une piste demandée par busId (menu « Sortie » du canal)
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "busId", JsonValue (busC) }, { "outputTrackId", JsonValue ("") } })));
+        assert (core.state.tracks[0].busId == busC);
+        assert (core.state.tracks[0].bus == core.state.busIndexById (busC));
+        assert (core.state.tracks[0].outputDevice == "Bus E");   // libellé cohérent avec la structure réelle
+        // busId inconnu : refusé, rien ne bouge (jamais replié sur l'indice 0)
+        const std::string busAvant = core.state.tracks[1].busId;
+        assert (! core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (1) }, { "busId", JsonValue ("bus-inexistant") } })));
+        assert (core.state.tracks[1].busId == busAvant && ! core.lastError.empty());
+
+        // départ auxiliaire créé puis réglé par identité stable
+        assert (core.command ("addSend", commandPayload ({ { "index", JsonValue (0) }, { "busId", JsonValue (bus1) }, { "db", JsonValue (-6.0) } })));
+        assert (core.state.tracks[0].sends[0].busId == bus1);
+        assert (core.state.tracks[0].sends[0].bus == core.state.busIndexById (bus1));
+        assert (core.command ("setSend", commandPayload ({ { "index", JsonValue (0) }, { "sendIndex", JsonValue (0) }, { "busId", JsonValue (busC) }, { "db", JsonValue (-3.0) } })));
+        assert (core.state.tracks[0].sends[0].busId == busC && core.state.tracks[0].sends[0].db == -3.0);
+        assert (! core.command ("addSend", commandPayload ({ { "index", JsonValue (1) }, { "busId", JsonValue ("bus-inexistant") } })));
+        assert (core.state.tracks[1].sends.empty());
+
+        // réglage, renommage et routage d'un bus par identité stable
+        assert (core.command ("setBus", commandPayload ({ { "busId", JsonValue (busC) }, { "field", JsonValue ("volumeDb") }, { "value", JsonValue (-4.5) } })));
+        assert (core.state.buses[static_cast<size_t> (core.state.busIndexById (busC))].volumeDb == -4.5);
+        assert (core.command ("setBus", commandPayload ({ { "busId", JsonValue (busC) }, { "field", JsonValue ("name") }, { "value", JsonValue ("Bus E bis") } })));
+        assert (core.state.buses[static_cast<size_t> (core.state.busIndexById (busC))].name == "Bus E bis");
+        assert (core.state.tracks[0].busId == busC);              // renommer ne casse aucune référence
+        assert (core.command ("setBusRouting", commandPayload ({ { "busId", JsonValue (busC) }, { "outputChannel", JsonValue (4) } })));
+        assert (core.state.buses[static_cast<size_t> (core.state.busIndexById (busC))].outputChannel == 4);
+        assert (! core.command ("setBus", commandPayload ({ { "busId", JsonValue ("bus-inexistant") }, { "field", JsonValue ("mute") }, { "value", JsonValue (true) } })));
+        assert (! core.command ("setBusRouting", commandPayload ({ { "busId", JsonValue ("bus-inexistant") }, { "outputChannel", JsonValue (0) } })));
+        assert (! core.lastError.empty());
+
+        // réordonnancement des bus : les références suivent l'IDENTITÉ, pas l'indice
+        const int idxC = core.state.busIndexById (busC);
+        assert (idxC > 0);
+        std::swap (core.state.buses[0], core.state.buses[static_cast<size_t> (idxC)]);
+        core.state.normaliseMedia();                              // recalcul réel des caches d'indice
+        assert (core.state.tracks[0].busId == busC);
+        assert (core.state.tracks[0].bus == core.state.busIndexById (busC));
+        assert (core.state.tracks[0].bus == 0);                   // l'indice a suivi l'identité
+        assert (core.state.tracks[0].sends[0].busId == busC);
+        assert (core.state.tracks[0].sends[0].bus == core.state.busIndexById (busC));
+
+        // suppression du bus visé : TOUTES les références sont réaffectées et signalées
+        core.state.structureNotes.clear();
+        assert (core.command ("removeBus", commandPayload ({ { "busId", JsonValue (busC) } })));
+        assert (core.state.busIndexById (busC) < 0);
+        assert (! core.state.tracks[0].busId.empty() && core.state.tracks[0].busId != busC);
+        assert (core.state.tracks[0].bus == core.state.busIndexById (core.state.tracks[0].busId));
+        assert (! core.state.tracks[0].sends[0].busId.empty() && core.state.tracks[0].sends[0].busId != busC);
+        assert (! core.state.structureNotes.empty());             // réparation publiée, jamais silencieuse
+        // suppression par identité inconnue : refus explicite
+        assert (! core.command ("removeBus", commandPayload ({ { "busId", JsonValue ("bus-inexistant") } })));
+        // au moins un bus subsiste toujours
+        while (core.state.buses.size() > 1)
+            assert (core.command ("removeBus", commandPayload ({ { "busId", JsonValue (core.state.buses.back().id) } })));
+        assert (core.state.buses.size() == 1);
+        assert (! core.command ("removeBus", commandPayload ({ { "busId", JsonValue (core.state.buses[0].id) } })));
+        assert (core.state.buses.size() == 1 && ! core.lastError.empty());
+        assert (! core.state.tracks[0].busId.empty());
+        assert (core.state.tracks[0].bus == 0);
+
+        // rangement puis sortie de dossier, tels que les menus de piste les émettent
+        const std::string idDos = core.state.tracks[static_cast<size_t> (core.state.trackIndexById ("Dossier") >= 0
+            ? core.state.trackIndexById ("Dossier") : 2)].id;
+        assert (! idDos.empty());
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "parent", JsonValue (idDos) } })));
+        assert (core.state.tracks[0].parent == idDos);            // rangement réel dans le dossier
+        assert (core.command ("setTrackRouting", commandPayload ({ { "index", JsonValue (0) }, { "parent", JsonValue ("") } })));
+        assert (core.state.tracks[0].parent.empty());             // sortie de dossier réelle (racine)
+        assert (! anyParentCycle (core.state));
+
+        // reload : identité des bus et références conservées exactement
+        {
+            ProjectCore reload;
+            assert (reload.load (core.serialize()));
+            assert (reload.state.buses.size() == core.state.buses.size());
+            for (size_t i = 0; i < reload.state.buses.size(); ++i)
+                assert (reload.state.buses[i].id == core.state.buses[i].id);
+            assert (reload.state.tracks[0].busId == core.state.tracks[0].busId);
+            assert (reload.state.tracks[0].bus == core.state.tracks[0].bus);
+            assert (reload.state.tracks[0].sends.size() == core.state.tracks[0].sends.size());
+            assert (reload.state.tracks[0].sends[0].busId == core.state.tracks[0].sends[0].busId);
+            assert (! anyParentCycle (reload.state));
+        }
+        std::cout << "  12.11 commandes de l'interface : bus par identité stable, création/suppression, sortie de dossier : OK\n";
+    }
+
     std::cout << "corrections complémentaires du point 1 (architecture pistes/dossiers/références) :\n"
                  "  cycles de dossiers refusés et réparés, ids stables et uniques, suppressions\n"
                  "  nettoyées, bus à identité stable, 12 types vérifiés, instantanés et fusion : PASS\n";
